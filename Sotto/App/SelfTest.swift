@@ -385,6 +385,21 @@ enum SelfTest {
             $0.status = .done
         }
 
+        let markdown = model.meetings.markdown(id) ?? ""
+        check("a meeting exports as Markdown",
+            markdown.hasPrefix("# Budget review\n") && markdown.contains("- People: ")
+                && markdown.contains("### Summary") && markdown.contains("## Transcript")
+                && markdown.contains("**Dana** [0:05]: we should move the \(marker) to Friday morning")
+                && !markdown.contains("friday morning"), markdown)
+        let exportFolder = Paths.root.appendingPathComponent("exports", isDirectory: true)
+        model.settings.meetingExportFolderPath = exportFolder.path
+        let exported = model.meetings.exportMarkdown(id)
+        check("a finished meeting is saved to the chosen folder",
+            exported.flatMap { try? String(contentsOf: $0, encoding: .utf8) } == markdown
+                && exported?.lastPathComponent.hasSuffix(" Budget review.md") == true)
+        model.settings.meetingExportFolderPath = ""
+        check("no folder, no Markdown copy", model.meetings.exportMarkdown(id) == nil)
+
         let reopened = try? Store(vault: model.vault, url: Paths.database)
         let loaded = reopened?.meeting(id)
         let transcript = loaded?.transcript(reopened?.segments(of: id) ?? []) ?? ""

@@ -135,6 +135,45 @@ extension Meeting {
     }
 }
 
+extension Meeting {
+    /// The whole meeting as one Markdown document: what an AI assistant, a
+    /// notes app or a colleague needs to pick it up. `me` is what the user is
+    /// called ("Me" when empty).
+    func markdown(_ segments: [MeetingSegment], me: String = "") -> String {
+        let own = me.trimmingCharacters(in: .whitespaces)
+        func label(_ speaker: String) -> String {
+            speaker == MeetingSegment.me && !own.isEmpty && details.speakerNames[speaker] == nil
+                ? own : name(for: speaker)
+        }
+        let turns = Meeting.turns(segments)
+        var people: [String] = []
+        for turn in turns where !people.contains(label(turn.speaker)) { people.append(label(turn.speaker)) }
+        for person in details.people where !people.contains(person) { people.append(person) }
+
+        var lines = ["# \(title)", ""]
+        lines.append("- Date: \(createdAt.formatted(date: .long, time: .shortened))")
+        lines.append("- Length: \(formatClock(duration))")
+        if !people.isEmpty { lines.append("- People: \(people.joined(separator: ", "))") }
+        lines.append("- Recorded and transcribed on device with Sotto. Names and words can contain recognition mistakes.")
+        if let notes = details.notes, !notes.isEmpty {
+            lines += ["", "## Notes", ""]
+            // The notes' own headings sit one level below.
+            lines += notes.components(separatedBy: "\n").map { $0.hasPrefix("## ") ? "#" + $0 : $0 }
+        }
+        lines += ["", "## Transcript", ""]
+        lines += turns.map { "**\(label($0.speaker))** [\(formatClock($0.start))]: \($0.text)" }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// "2026-12-11 Weekly sync.md": sorts by date and is safe as a file name.
+    var markdownFileName: String {
+        let day = createdAt.formatted(.iso8601.year().month().day())
+        let safe = title.map { "/:\\?%*|\"<>".contains($0) ? "-" : $0 }
+        let name = String(safe).trimmingCharacters(in: .whitespaces)
+        return "\(day) \(name.isEmpty ? "Meeting" : String(name.prefix(80))).md"
+    }
+}
+
 /// 75 seconds reads as "1:15", an hour and a bit as "1:02:03".
 func formatClock(_ seconds: Double) -> String {
     let total = max(0, Int(seconds))

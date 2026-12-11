@@ -267,10 +267,23 @@ struct SettingsView: View {
     private var meetingsSection: some View {
         Section {
             TextField("Your name in notes", text: $settings.meetingName, prompt: Text("Me"))
+            LabeledContent("Save each meeting as Markdown") {
+                HStack {
+                    Text(settings.meetingExportFolderPath.isEmpty
+                        ? "Off" : (settings.meetingExportFolderPath as NSString).abbreviatingWithTildeInPath)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Choose…") { chooseMeetingFolder() }
+                    if !settings.meetingExportFolderPath.isEmpty {
+                        Button("Turn Off") { settings.meetingExportFolderPath = "" }
+                    }
+                }
+            }
         } header: {
             Text("Meetings")
         } footer: {
-            Text("Meeting notes use this name for what you said and for your action items. The transcript always labels you Me.")
+            Text("Meeting notes use this name for what you said and for your action items. The transcript always labels you Me. A Markdown copy is a plain, unencrypted file that other apps and AI assistants can read: choose a folder only if you want that.")
         }
     }
 
@@ -430,6 +443,15 @@ struct SettingsView: View {
         } catch {
             message = error.localizedDescription
         }
+    }
+
+    private func chooseMeetingFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Meetings Here"
+        if panel.runModal() == .OK, let url = panel.url { settings.meetingExportFolderPath = url.path }
     }
 
     private func chooseBackupFolder() {

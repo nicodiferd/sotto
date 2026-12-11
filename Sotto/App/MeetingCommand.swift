@@ -6,6 +6,7 @@ import Foundation
 ///     Sotto --meetings                        list meetings, newest first
 ///     Sotto --meetings --notes [id]           print a meeting's notes (the newest by default)
 ///     Sotto --meetings --transcript [id]      print its transcript with timestamps
+///     Sotto --meetings --markdown [id]        print notes and transcript as one Markdown document
 ///     Sotto --meetings --draft-notes [id] [--with "Ana, Ben"]
 ///                                             write notes again and print them, saving nothing
 ///
@@ -27,7 +28,8 @@ enum MeetingCommand {
         let wantsNotes = args.contains("--notes")
         let wantsTranscript = args.contains("--transcript")
         let wantsDraft = args.contains("--draft-notes")
-        guard wantsNotes || wantsTranscript || wantsDraft else {
+        let wantsMarkdown = args.contains("--markdown")
+        guard wantsNotes || wantsTranscript || wantsDraft || wantsMarkdown else {
             if store.meetings.isEmpty { print("No meetings yet.") }
             for meeting in store.meetings {
                 let segments = store.segments(of: meeting.id)
@@ -40,7 +42,8 @@ enum MeetingCommand {
             }
             return 0
         }
-        let prefix = (value(after: "--notes") ?? value(after: "--transcript") ?? value(after: "--draft-notes") ?? "")
+        let prefix = (value(after: "--notes") ?? value(after: "--transcript") ?? value(after: "--draft-notes")
+            ?? value(after: "--markdown") ?? "")
             .uppercased()
         guard let meeting = store.meetings.first(where: { prefix.isEmpty || $0.id.hasPrefix(prefix) }) else {
             print("No meeting matches.")
@@ -49,6 +52,10 @@ enum MeetingCommand {
         guard !meeting.unreadable else {
             print("This meeting cannot be read with the current key.")
             return 1
+        }
+        if wantsMarkdown {
+            print(meeting.markdown(store.segments(of: meeting.id), me: model.settings.meetingName))
+            return 0
         }
         print(meeting.title)
         if wantsNotes { print("\n" + (meeting.details.notes ?? "(no notes)")) }

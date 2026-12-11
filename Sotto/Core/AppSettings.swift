@@ -85,6 +85,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(projectsFolderPath, forKey: "projectsFolderPath") }
     }
 
+    /// Folder that every finished meeting is also saved to as Markdown. Empty means off.
+    @Published var meetingExportFolderPath: String {
+        didSet { defaults.set(meetingExportFolderPath, forKey: "meetingExportFolderPath") }
+    }
+
     /// What meeting notes call the user. The transcript itself says "Me".
     @Published var meetingName: String { didSet { defaults.set(meetingName, forKey: "meetingName") } }
 
@@ -114,6 +119,7 @@ final class AppSettings: ObservableObject {
         pauseMediaWhileDictating = defaults.bool(forKey: "pauseMediaWhileDictating")
         vocabularyBoost = defaults.bool(forKey: "vocabularyBoost")
         projectsFolderPath = defaults.string(forKey: "projectsFolderPath") ?? ""
+        meetingExportFolderPath = defaults.string(forKey: "meetingExportFolderPath") ?? ""
         meetingName = defaults.string(forKey: "meetingName")
             ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
     }

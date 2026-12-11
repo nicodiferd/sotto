@@ -227,7 +227,35 @@ final class MeetingController: ObservableObject {
         sweepAudio()
         if !segments.isEmpty { await writeNotes(id) }
         working[id] = nil
+        exportMarkdown(id)
         backups.scheduleSoon()
+    }
+
+    /// The meeting as Markdown, for the clipboard, a file or an AI assistant.
+    func markdown(_ id: String) -> String? {
+        guard let meeting = store.meeting(id) else { return nil }
+        return meeting.markdown(store.segments(of: id), me: settings.meetingName)
+    }
+
+    /// Keeps the Markdown copy in the folder chosen in Settings up to date.
+    /// It is a plain file by the user's own choice; nothing is written when no
+    /// folder is set.
+    @discardableResult
+    func exportMarkdown(_ id: String) -> URL? {
+        let path = settings.meetingExportFolderPath
+        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done,
+            let text = markdown(id)
+        else { return nil }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let url = folder.appendingPathComponent(meeting.markdownFileName)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            notesProblem[id] = "The Markdown copy could not be saved: \(error.localizedDescription)"
+            return nil
+        }
     }
 
     private func separateSpeakers(_ id: String, file: String, count: Int) async {
@@ -275,6 +303,7 @@ final class MeetingController: ObservableObject {
         Task {
             await writeNotes(id)
             working[id] = nil
+            exportMarkdown(id)
             backups.scheduleSoon()
         }
     }

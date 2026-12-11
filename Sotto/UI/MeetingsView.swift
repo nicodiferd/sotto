@@ -381,6 +381,13 @@ private struct MeetingDetail: View {
                     transcript(turns)
                 }
                 HStack {
+                    if !turns.isEmpty {
+                        CopyButton(what: "meeting for an AI assistant", title: "Copy for AI") {
+                            meetings.markdown(meeting.id) ?? ""
+                        }
+                        .help("Copies the notes and the full named transcript as Markdown, ready to paste into an assistant")
+                        Button("Save as Markdown…") { saveMarkdown() }
+                    }
                     Spacer()
                     Button("Delete", role: .destructive) { confirmDelete = true }
                 }
@@ -553,8 +560,21 @@ private struct BlockTitle<Actions: View>: View {
     }
 }
 
+extension MeetingDetail {
+    func saveMarkdown() {
+        guard let text = meetings.markdown(meeting.id) else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = meeting.markdownFileName
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
 private struct CopyButton: View {
     let what: String
+    var title = "Copy"
     let text: () -> String
     @State private var copied = false
 
@@ -567,7 +587,7 @@ private struct CopyButton: View {
                 copied = false
             }
         } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "doc.on.doc")
         }
         .accessibilityLabel("Copy \(what)")
     }
