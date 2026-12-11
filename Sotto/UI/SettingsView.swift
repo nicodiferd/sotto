@@ -174,14 +174,14 @@ struct SettingsView: View {
                 Text("Listen for my dictionary words while transcribing")
                 Text("Uses a second small speech model (about 100 MB, downloaded once from Hugging Face, runs on this Mac).")
             }
-            LabeledContent("Dictionary") {
+            LabeledContent("Directory") {
                 HStack {
                     Text("\(store.terms.filter(\.enabled).count) words").foregroundStyle(.secondary)
-                    Button("Open Dictionary") { navigation.tab = .dictionary }
+                    Button("Open Directory") { navigation.tab = .dictionary }
                 }
             }
         } header: {
-            Text("Dictionary")
+            Text("Directory")
         } footer: {
             Text("Misheard spellings in your dictionary are always fixed after transcription, and the cleanup model is told how to spell the words a dictation mentions. The original transcript is kept unchanged.")
         }

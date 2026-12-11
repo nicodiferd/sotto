@@ -1,11 +1,45 @@
 import AppKit
 import Foundation
 
-/// A word or name the speaker uses that a speech model would not know:
-/// projects, products, people. Stored encrypted, like the history.
+/// An entry in the Directory: a word or name the speaker uses that a speech
+/// model would not know. People, companies, software and other terms.
+/// Stored encrypted, like the history.
 struct VocabularyTerm: Identifiable, Hashable, Codable {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case term, person, company, software
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .term: return "Term"
+            case .person: return "Person"
+            case .company: return "Company"
+            case .software: return "Software"
+            }
+        }
+
+        var plural: String {
+            switch self {
+            case .term: return "Terms"
+            case .person: return "People"
+            case .company: return "Companies"
+            case .software: return "Software"
+            }
+        }
+
+        /// What the cleanup model is told the word is.
+        var hint: String? {
+            switch self {
+            case .term: return nil
+            case .person: return "a person's name"
+            case .company: return "a company"
+            case .software: return "software"
+            }
+        }
+    }
+
     enum Source: String, Codable, CaseIterable {
-        case manual, wisprFlow, sotto, conversations, projects
+        case manual, wisprFlow, sotto, conversations, projects, corrections, survey
 
         var title: String {
             switch self {
@@ -14,6 +48,8 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
             case .sotto: return "Sotto history"
             case .conversations: return "Claude Code"
             case .projects: return "Project folders"
+            case .corrections: return "Your corrections"
+            case .survey: return "This Mac"
             }
         }
     }
@@ -29,8 +65,30 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
     /// The lowercase form is not an everyday English word, so any casing of it
     /// can be rewritten to `text` without touching ordinary sentences.
     var fixCase = false
+    var kind: Kind = .term
+    /// Who or what this is, in the user's words ("my brother", "data pipelines at work").
+    var note = ""
+    /// The software whose vocabulary this word belongs to, when it came from a word pack.
+    var pack = ""
 
     var key: String { VocabularyText.key(text) }
+}
+
+extension VocabularyTerm {
+    /// Terms saved before a field existed still load: anything missing takes its default.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(text: try values.decode(String.self, forKey: .text))
+        id = try values.decodeIfPresent(String.self, forKey: .id) ?? id
+        aliases = try values.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        source = (try? values.decodeIfPresent(Source.self, forKey: .source)) ?? .manual
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? createdAt
+        fixCase = try values.decodeIfPresent(Bool.self, forKey: .fixCase) ?? false
+        kind = (try? values.decodeIfPresent(Kind.self, forKey: .kind)) ?? .term
+        note = try values.decodeIfPresent(String.self, forKey: .note) ?? ""
+        pack = try values.decodeIfPresent(String.self, forKey: .pack) ?? ""
+    }
 }
 
 /// Text-level dictionary logic: rewriting misheard spellings and picking the
@@ -128,7 +186,8 @@ enum VocabularyText {
     /// `isEveryday` says whether a word is ordinary English. Ordinary words only
     /// match a term exactly, so "nice" never brings in "Nico".
     static func glossary(
-        for text: String, terms: [VocabularyTerm], limit: Int = 12, isEveryday: (String) -> Bool = { _ in false }
+        for text: String, terms: [VocabularyTerm], limit: Int = 12, describe: Bool = false,
+        isEveryday: (String) -> Bool = { _ in false }
     ) -> [String] {
         let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { key(String($0)) }
             .filter { !$0.isEmpty }
@@ -136,13 +195,17 @@ enum VocabularyText {
         let everyday = words.map(isEveryday)
 
         var scored: [(text: String, score: Double)] = []
+        func line(_ term: VocabularyTerm) -> String {
+            guard describe, let hint = term.kind.hint else { return term.text }
+            return "\(term.text) (\(hint))"
+        }
         for term in terms where term.enabled {
             var best = 0.0
             for spelling in ([term.text] + term.aliases).map(key) where spelling.count >= 3 {
                 best = max(best, bestMatch(of: spelling, in: words, everyday: everyday))
                 if best == 1 { break }
             }
-            if best > 0 { scored.append((term.text, best)) }
+            if best > 0 { scored.append((line(term), best)) }
         }
         return scored.sorted { $0.score > $1.score }.prefix(limit).map(\.text)
     }
@@ -176,6 +239,98 @@ enum VocabularyText {
             }
         }
         return best
+    }
+}
+
+/// Finds what the user changed when they edited a delivered dictation, so
+/// Sotto can offer to always write it that way.
+enum Corrections {
+    struct Change: Identifiable, Hashable {
+        /// What Sotto wrote.
+        let heard: String
+        /// What the user changed it to.
+        let wanted: String
+        var id: String { heard + "\u{1F}" + wanted }
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).map {
+            $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"()[]\u{201C}\u{201D}"))
+        }.filter { !$0.isEmpty }
+    }
+
+    /// Replacements of one to three words by one to three words that still
+    /// sound alike. A sentence that was reworded is not a spelling lesson.
+    /// `isEveryday` says whether a word is ordinary English: a change between
+    /// two ordinary words ("there" to "their") is grammar, not vocabulary.
+    static func changes(from old: String, to new: String, isEveryday: (String) -> Bool) -> [Change] {
+        let before = words(old)
+        let after = words(new)
+        guard !before.isEmpty, !after.isEmpty else { return [] }
+        let difference = after.difference(from: before)
+        var removed = Set<Int>()
+        var inserted = Set<Int>()
+        for change in difference {
+            switch change {
+            case .remove(let offset, _, _): removed.insert(offset)
+            case .insert(let offset, _, _): inserted.insert(offset)
+            }
+        }
+        var result: [Change] = []
+        var i = 0
+        var j = 0
+        while i < before.count || j < after.count {
+            let gone = i < before.count && removed.contains(i)
+            let added = j < after.count && inserted.contains(j)
+            guard gone || added else {
+                i += 1
+                j += 1
+                continue
+            }
+            var heard: [String] = []
+            var wanted: [String] = []
+            while i < before.count, removed.contains(i) {
+                heard.append(before[i])
+                i += 1
+            }
+            while j < after.count, inserted.contains(j) {
+                wanted.append(after[j])
+                j += 1
+            }
+            guard (1...3).contains(heard.count), (1...3).contains(wanted.count) else { continue }
+            let heardText = heard.joined(separator: " ")
+            let wantedText = wanted.joined(separator: " ")
+            let a = VocabularyText.key(heardText)
+            let b = VocabularyText.key(wantedText)
+            guard a.count >= 2, b.count >= 3, a != b || heardText != wantedText else { continue }
+            // Same letters, different casing or spacing: always a spelling preference.
+            let soundsAlike = a == b || VocabularyText.similarity(a, b) >= 0.4
+            let ordinary = wanted.allSatisfy { isEveryday($0.lowercased()) } && wantedText == wantedText.lowercased()
+            guard soundsAlike, !ordinary else { continue }
+            let change = Change(heard: heardText, wanted: wantedText)
+            if !result.contains(change) { result.append(change) }
+        }
+        return result
+    }
+
+    /// The directory entries that teach these changes: the wanted spelling as
+    /// the word, what Sotto wrote as a misheard spelling. An existing entry
+    /// gains the spelling instead of being duplicated.
+    static func terms(for changes: [Change], existing: [VocabularyTerm], isEveryday: (String) -> Bool)
+        -> [VocabularyTerm]
+    {
+        var result: [String: VocabularyTerm] = [:]
+        for change in changes {
+            let key = VocabularyText.key(change.wanted)
+            var term = result[key] ?? existing.first { $0.key == key }
+                ?? VocabularyTerm(
+                    text: change.wanted, source: .corrections,
+                    fixCase: !change.wanted.lowercased().split(separator: " ").allSatisfy { isEveryday(String($0)) })
+            term.aliases = mergeAliases(term.aliases, [change.heard], excluding: term.text)
+            term.enabled = true
+            result[key] = term
+        }
+        return Array(result.values)
     }
 }
 

@@ -30,6 +30,7 @@ enum SelfTest {
         backupChecks(model)
         sanitizeChecks()
         vocabularyChecks(model)
+        directoryChecks()
         await minerChecks()
         meetingChecks(model)
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
@@ -255,6 +256,39 @@ enum SelfTest {
         store.deleteTerms([claw.id])
         check("dictionary delete", store.terms.count == terms.count - 1 && !store.terms.contains { $0.id == claw.id })
         store.deleteTerms(Set(store.terms.map(\.id)))
+    }
+
+    @MainActor private static func directoryChecks() {
+        // A term saved before kinds existed still loads.
+        let old = Data(#"{"id":"a","text":"Zedi","aliases":["Zeti"],"source":"manual","enabled":true,"createdAt":0,"fixCase":true}"#.utf8)
+        let term = try? JSONDecoder().decode(VocabularyTerm.self, from: old)
+        check("old directory entries load", term?.text == "Zedi" && term?.kind == .term && term?.aliases == ["Zeti"])
+        var person = VocabularyTerm(text: "Donato", kind: .person, note: "my brother")
+        person.aliases = ["Dinato"]
+        let again = (try? JSONEncoder().encode(person)).flatMap { try? JSONDecoder().decode(VocabularyTerm.self, from: $0) }
+        check("directory kinds round trip", again == person)
+
+        let glossary = VocabularyText.glossary(for: "I called dinato today", terms: [person], describe: true)
+        check("glossary says what a name is", glossary == ["Donato (a person's name)"], "\(glossary)")
+
+        let changes = Corrections.changes(
+            from: "We moved the sync to five tran and Dinato agreed. It was there idea.",
+            to: "We moved the sync to Fivetran and Donato agreed. It was their idea, honestly.",
+            isEveryday: English.isEverydayWord)
+        check("corrections find the fixed names",
+            changes == [.init(heard: "five tran", wanted: "Fivetran"), .init(heard: "Dinato", wanted: "Donato")],
+            "\(changes)")
+        let reworded = Corrections.changes(
+            from: "I think we should probably go there tomorrow", to: "Let's go tomorrow",
+            isEveryday: English.isEverydayWord)
+        check("a reworded sentence teaches nothing", reworded.isEmpty, "\(reworded)")
+        let learned = Corrections.terms(for: changes, existing: [person], isEveryday: English.isEverydayWord)
+        let donato = learned.first { $0.text == "Donato" }
+        let fivetran = learned.first { $0.text == "Fivetran" }
+        check("corrections extend an existing entry", donato?.id == person.id && donato?.aliases == ["Dinato"])
+        check("corrections add a new entry", fivetran?.aliases == ["five tran"] && fivetran?.fixCase == true)
+        let fixed = VocabularyText.apply(learned, to: "ask five tran support, said dinato")
+        check("learned corrections are applied", fixed == "ask Fivetran support, said Donato", fixed)
     }
 
     private static func minerChecks() async {

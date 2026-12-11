@@ -10,7 +10,7 @@ enum DashboardTab: String, CaseIterable, Identifiable {
         case .home: return "Home"
         case .meetings: return "Meetings"
         case .history: return "History"
-        case .dictionary: return "Dictionary"
+        case .dictionary: return "Directory"
         case .settings: return "Settings"
         }
     }
@@ -20,7 +20,7 @@ enum DashboardTab: String, CaseIterable, Identifiable {
         case .home: return "house"
         case .meetings: return "person.2.wave.2"
         case .history: return "clock.arrow.circlepath"
-        case .dictionary: return "character.book.closed"
+        case .dictionary: return "person.text.rectangle"
         case .settings: return "gearshape"
         }
     }

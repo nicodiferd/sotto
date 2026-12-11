@@ -399,7 +399,8 @@ final class DictationController: ObservableObject {
             return (fixed, nil, false)
         }
         if showProgress { phase = .polishing }
-        let glossary = VocabularyText.glossary(for: fixed, terms: terms, isEveryday: English.isEverydayWord)
+        let glossary = VocabularyText.glossary(
+            for: fixed, terms: terms, describe: true, isEveryday: English.isEverydayWord)
         guard let cleaned = try? await cleaner.clean(fixed, glossary: glossary) else { return (fixed, nil, true) }
         return (cleaned, await cleaner.loadedModelID, false)
     }
@@ -455,7 +456,7 @@ final class DictationController: ObservableObject {
                     $0.cleanText = fixed == item.rawText ? nil : fixed
                     $0.wordCount = fixed.wordCount
                 }
-                flash(.done(fixed == base ? "Nothing to change" : "Dictionary applied"))
+                flash(.done(fixed == base ? "Nothing to change" : "Directory applied"))
                 return
             }
             let result = await correct(item.rawText, showProgress: false)
@@ -468,8 +469,20 @@ final class DictationController: ObservableObject {
                 $0.wordCount = result.text.wordCount
                 $0.llmModel = result.model
             }
-            flash(.done(result.model == nil ? "Dictionary applied" : "Polished"))
+            flash(.done(result.model == nil ? "Directory applied" : "Polished"))
         }
+    }
+
+    /// Saves the user's own edit of a delivered dictation as its corrected
+    /// text. What the speech model heard is kept as it was.
+    func saveEdit(_ id: String, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let item = store.item(id) else { return }
+        store.update(id) {
+            $0.cleanText = trimmed == item.rawText ? nil : trimmed
+            $0.wordCount = trimmed.wordCount
+        }
+        backups.scheduleSoon()
     }
 
     /// Transcribes a dictation again from its saved audio.

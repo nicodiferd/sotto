@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The personal dictionary: words and names Sotto should hear and spell the
-/// way the user does, plus the spellings the speech model got wrong.
+/// The Directory: the people, companies, software and terms Sotto should hear
+/// and spell the way the user does, plus the spellings the speech model got wrong.
 struct DictionaryView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var store: Store
@@ -16,13 +16,19 @@ struct DictionaryView: View {
     @State private var selection = Set<String>()
     @State private var editing: VocabularyTerm?
     @State private var showLearn = false
+    /// nil shows every kind.
+    @State private var filter: VocabularyTerm.Kind?
+    @State private var newKind = VocabularyTerm.Kind.term
 
     private var terms: [VocabularyTerm] {
         let needle = query.trimmingCharacters(in: .whitespaces)
-        let all = store.terms.sorted { $0.text.localizedCaseInsensitiveCompare($1.text) == .orderedAscending }
+        let all = store.terms.filter { filter == nil || $0.kind == filter }
+            .sorted { $0.text.localizedCaseInsensitiveCompare($1.text) == .orderedAscending }
         guard !needle.isEmpty else { return all }
         return all.filter {
             $0.text.localizedCaseInsensitiveContains(needle)
+                || $0.note.localizedCaseInsensitiveContains(needle)
+                || $0.pack.localizedCaseInsensitiveContains(needle)
                 || $0.aliases.contains { $0.localizedCaseInsensitiveContains(needle) }
         }
     }
@@ -35,8 +41,8 @@ struct DictionaryView: View {
             Divider()
             list
         }
-        .navigationTitle("Dictionary")
-        .searchable(text: $query, placement: .toolbar, prompt: "Search your dictionary")
+        .navigationTitle("Directory")
+        .searchable(text: $query, placement: .toolbar, prompt: "Search your directory")
         .toolbar {
             ToolbarItem {
                 Button {
@@ -61,12 +67,12 @@ struct DictionaryView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Words Sotto should know")
+                    Text("Who and what you talk about")
                         .font(.title3.weight(.semibold))
                     // No vertical fixedSize here: outside a scroll view it would make
                     // the window's minimum height the text's height at zero width.
                     Text(
-                        "Project names, products and people you mention. Sotto listens for them while transcribing, rewrites the ways it misheard them, and tells the cleanup model how to spell them."
+                        "The people, companies, software and terms you mention. Sotto listens for them while transcribing, rewrites the ways it misheard them, and tells the cleanup model how to spell them."
                     )
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
@@ -78,6 +84,11 @@ struct DictionaryView: View {
                 }
             }
             HStack(spacing: 8) {
+                Picker("Kind", selection: $newKind) {
+                    ForEach(VocabularyTerm.Kind.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
                 TextField("Word or name, as you want it spelled", text: $newText)
                     .frame(minWidth: 180)
                     .onSubmit(add)
@@ -89,6 +100,18 @@ struct DictionaryView: View {
                     .keyboardShortcut(.defaultAction)
             }
             .textFieldStyle(.roundedBorder)
+            HStack {
+                Picker("Show", selection: $filter) {
+                    Text("All").tag(VocabularyTerm.Kind?.none)
+                    ForEach([VocabularyTerm.Kind.person, .company, .software, .term]) {
+                        Text($0.plural).tag(VocabularyTerm.Kind?.some($0))
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Spacer()
+            }
             boostStatus
                 .font(.callout)
         }
@@ -143,12 +166,12 @@ struct DictionaryView: View {
     @ViewBuilder private var list: some View {
         if terms.isEmpty {
             ContentUnavailableView(
-                query.isEmpty ? "Your dictionary is empty" : "No matches",
+                query.isEmpty ? (filter == nil ? "Your directory is empty" : "Nothing here yet") : "No matches",
                 systemImage: query.isEmpty ? "character.book.closed" : "magnifyingglass",
                 description: Text(
                     query.isEmpty
                         ? "Add a word above, or let Sotto find the ones you use in your Wispr Flow history, past dictations, Claude Code prompts and project folders."
-                        : "Nothing in your dictionary matches \u{201C}\(query)\u{201D}."))
+                        : "Nothing in your directory matches \u{201C}\(query)\u{201D}."))
         } else {
             Table(terms, selection: $selection) {
                 TableColumn("Word") { term in
@@ -156,6 +179,12 @@ struct DictionaryView: View {
                         .fontWeight(.medium)
                         .foregroundStyle(term.enabled ? .primary : .secondary)
                 }
+                TableColumn("Kind") { term in
+                    Text(term.pack.isEmpty ? term.kind.title : "\(term.kind.title) · \(term.pack)")
+                        .foregroundStyle(.secondary)
+                        .help(term.note)
+                }
+                .width(min: 70, ideal: 110, max: 180)
                 TableColumn("Also heard as") { term in
                     Text(term.aliases.joined(separator: ", "))
                         .foregroundStyle(.secondary)
@@ -177,7 +206,19 @@ struct DictionaryView: View {
                     if let id = ids.first { editing = store.terms.first { $0.id == id } }
                 }
                 .disabled(ids.count != 1)
-                Button(ids.count > 1 ? "Delete \(ids.count) Words" : "Delete", role: .destructive) {
+                Menu("Set Kind") {
+                    ForEach(VocabularyTerm.Kind.allCases) { kind in
+                        Button(kind.title) {
+                            store.saveTerms(
+                                store.terms.filter { ids.contains($0.id) }.map {
+                                    var term = $0
+                                    term.kind = kind
+                                    return term
+                                })
+                        }
+                    }
+                }
+                Button(ids.count > 1 ? "Delete \(ids.count) Entries" : "Delete", role: .destructive) {
                     store.deleteTerms(ids)
                     selection.subtract(ids)
                 }
@@ -190,7 +231,7 @@ struct DictionaryView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 HStack {
-                    Text("\(store.terms.count) words · double-click to edit · Delete removes the selection")
+                    Text("\(store.terms.count) entries · double-click to edit · Delete removes the selection")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -220,12 +261,13 @@ struct DictionaryView: View {
             existing.text = text
             existing.aliases = mergeAliases(existing.aliases, aliases, excluding: text)
             existing.fixCase = !English.isEveryday(text)
+            existing.kind = newKind
             store.saveTerms([existing])
         } else {
             store.saveTerms([
                 VocabularyTerm(
                     text: text, aliases: mergeAliases([], aliases, excluding: text), source: .manual,
-                    fixCase: !English.isEveryday(text))
+                    fixCase: !English.isEveryday(text), kind: newKind)
             ])
         }
         newText = ""
@@ -243,8 +285,12 @@ private struct TermEditor: View {
     @State private var text: String
     @State private var aliases: String
     @State private var enabled: Bool
+    @State private var kind: VocabularyTerm.Kind
+    @State private var note: String
 
     init(term: VocabularyTerm) {
+        _kind = State(initialValue: term.kind)
+        _note = State(initialValue: term.note)
         self.term = term
         _text = State(initialValue: term.text)
         _aliases = State(initialValue: term.aliases.joined(separator: ", "))
@@ -253,9 +299,13 @@ private struct TermEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Edit word").font(.title2.weight(.semibold))
+            Text("Edit entry").font(.title2.weight(.semibold))
             Form {
                 TextField("Spelled", text: $text)
+                Picker("Kind", selection: $kind) {
+                    ForEach(VocabularyTerm.Kind.allCases) { Text($0.title).tag($0) }
+                }
+                TextField("Note", text: $note, prompt: Text("Who or what this is, optional"))
                 TextField("Misheard as", text: $aliases, prompt: Text("Comma separated"))
                 Toggle("Use this word", isOn: $enabled)
                 LabeledContent("From", value: term.source.title)
@@ -287,6 +337,8 @@ private struct TermEditor: View {
         updated.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.aliases = mergeAliases([], splitAliases(aliases), excluding: updated.text)
         updated.enabled = enabled
+        updated.kind = kind
+        updated.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.fixCase = !English.isEveryday(updated.text)
         store.saveTerms([updated])
         dismiss()

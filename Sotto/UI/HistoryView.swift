@@ -104,6 +104,7 @@ private struct DictationDetail: View {
     let item: Dictation
     let onDelete: () -> Void
     @State private var confirmDelete = false
+    @State private var editing = false
 
     var body: some View {
         ScrollView {
@@ -129,6 +130,7 @@ private struct DictationDetail: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .sheet(isPresented: $editing) { CorrectionSheet(item: item) }
         .confirmationDialog("Delete this dictation?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 store.delete(item.id)
@@ -164,6 +166,10 @@ private struct DictationDetail: View {
                 Button("Polish Again") { controller.repolish(item.id) }
                     .disabled((models.polish != .ready && store.terms.isEmpty) || controller.phase.isBusy)
                     .help("Apply your dictionary and run grammar cleanup again on the original")
+            }
+            if !item.deliveredText.isEmpty {
+                Button("Correct…") { editing = true }
+                    .help("Fix what Sotto got wrong, and teach it the words")
             }
             if item.audioFile != nil {
                 Button(item.rawText.isEmpty ? "Transcribe" : "Transcribe Again") { controller.retranscribe(item.id) }
@@ -209,5 +215,103 @@ private struct TextBlock: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// The user fixes a delivered dictation by hand. Words they changed are
+/// offered as lessons for the Directory, so the same mistake is not made again.
+private struct CorrectionSheet: View {
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var controller: DictationController
+    @Environment(\.dismiss) private var dismiss
+
+    let item: Dictation
+    @State private var text: String
+    @State private var lessons: [Corrections.Change]?
+    @State private var chosen = Set<String>()
+
+    init(item: Dictation) {
+        self.item = item
+        _text = State(initialValue: item.deliveredText)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let lessons {
+                teach(lessons)
+            } else {
+                edit
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+    }
+
+    private var edit: some View {
+        Group {
+            Text("Correct this dictation").font(.title2.weight(.semibold))
+            Text("Fix the words Sotto got wrong. What it originally heard is kept.")
+                .foregroundStyle(.secondary)
+            TextEditor(text: $text)
+                .font(.body)
+                .frame(height: 220)
+                .padding(6)
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private func teach(_ lessons: [Corrections.Change]) -> some View {
+        Group {
+            Text("Remember these?").font(.title2.weight(.semibold))
+            Text("Sotto will write them your way from now on.")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(lessons) { lesson in
+                    Toggle(isOn: Binding(
+                        get: { chosen.contains(lesson.id) },
+                        set: { if $0 { chosen.insert(lesson.id) } else { chosen.remove(lesson.id) } })
+                    ) {
+                        Text("Always write \u{201C}\(lesson.wanted)\u{201D} for \u{201C}\(lesson.heard)\u{201D}")
+                        if English.isEveryday(lesson.heard) {
+                            Text("\u{201C}\(lesson.heard)\u{201D} is an ordinary word. It would be replaced every time you say it.")
+                        }
+                    }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Not Now") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Remember") {
+                    let picked = lessons.filter { chosen.contains($0.id) }
+                    store.saveTerms(
+                        Corrections.terms(for: picked, existing: store.terms, isEveryday: English.isEverydayWord))
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(chosen.isEmpty)
+            }
+        }
+    }
+
+    private func save() {
+        let before = item.deliveredText
+        controller.saveEdit(item.id, text: text)
+        let found = Corrections.changes(from: before, to: text, isEveryday: English.isEverydayWord)
+        guard !found.isEmpty else {
+            dismiss()
+            return
+        }
+        // An ordinary word is left unticked: rewriting it everywhere is rarely wanted.
+        chosen = Set(found.filter { !English.isEveryday($0.heard) }.map(\.id))
+        lessons = found
     }
 }
