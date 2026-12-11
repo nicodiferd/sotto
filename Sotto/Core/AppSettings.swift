@@ -44,6 +44,11 @@ final class AppSettings: ObservableObject {
     static let polishModels = [
         PolishModel(id: "mlx-community/Qwen3.5-4B-MLX-4bit", title: "Qwen3.5 4B, best quality (about 3 GB)"),
         PolishModel(id: "mlx-community/Qwen3.5-2B-MLX-4bit", title: "Qwen3.5 2B, faster (about 1.6 GB)"),
+        // Clearly better at rewrites and word packs, a little slower, and it
+        // holds about 20 GB of memory while loaded.
+        PolishModel(
+            id: "mlx-community/Qwen3.6-35B-A3B-4bit",
+            title: "Qwen3.6 35B, sharpest (about 20 GB, for Macs with 48 GB of memory or more)"),
     ]
 
     /// The self test keeps its own settings, so a test run never changes the user's.

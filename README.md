@@ -9,7 +9,7 @@ Private voice dictation for macOS. Hold a shortcut, speak, and clean text is cop
 | Job | Model | Runtime |
 |---|---|---|
 | Speech to text | [`FluidInference/parakeet-tdt-0.6b-v3-coreml`](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) (NVIDIA Parakeet TDT 0.6b v3, 25 European languages, about 0.5 GB) | CoreML through [FluidAudio](https://github.com/FluidInference/FluidAudio) |
-| Grammar cleanup | [`mlx-community/Qwen3.5-4B-MLX-4bit`](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit) (about 3 GB), or the 2B build for speed | MLX through [mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) |
+| Grammar cleanup | [`mlx-community/Qwen3.5-4B-MLX-4bit`](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit) (about 3 GB), the 2B build for speed, or [`mlx-community/Qwen3.6-35B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit) (about 20 GB, for Macs with 48 GB of memory or more) for the sharpest rewrites and word packs | MLX through [mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) |
 | Dictionary words | [`FluidInference/parakeet-ctc-110m-coreml`](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml) (about 100 MB), only once your dictionary has words | CoreML through FluidAudio's vocabulary boosting |
 | Voices on a call | [`FluidInference/speaker-diarization-coreml`](https://huggingface.co/FluidInference/speaker-diarization-coreml) (about 20 MB), only for meetings with more than one other person | CoreML through FluidAudio's offline diarizer |
 
