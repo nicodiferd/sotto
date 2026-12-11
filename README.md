@@ -57,7 +57,7 @@ The dashboard opens with a setup checklist:
 | Paste the last dictation again | `⌃⌥V` |
 | Copy a recent dictation | Menu bar icon, Recent |
 
-Shortcuts and the mode (hold, or press to start and stop) are in Settings.
+Hold the shortcut to talk and let go to finish, or tap it twice to record hands-free and tap once more to finish. Shortcuts and the microphone are in Settings.
 
 ### Music pauses while you talk
 

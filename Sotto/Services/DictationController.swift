@@ -31,6 +31,9 @@ final class DictationController: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var levels: [Float] = Array(repeating: 0, count: DictationController.levelCount)
     @Published private(set) var recordingStarted: Date?
+    /// Recording continues with no key held (started by a double tap or from
+    /// the menu). One more press of the shortcut stops it.
+    @Published private(set) var handsFree = false
 
     static let levelCount = 26
 
@@ -48,6 +51,23 @@ final class DictationController: ObservableObject {
     private var mediaPause: Task<Void, Never>?
     private var currentID: String?
     private var flashToken = 0
+
+    /// When the shortcut went down for the recording in progress.
+    private var pressedAt: Date?
+    /// A quick tap is waiting to see whether a second one follows.
+    private var secondTap: Task<Void, Never>?
+    /// The key that is down has already done its job; its release means nothing.
+    private var ignoreRelease = false
+    /// The shortcut was released and the last word is being let in.
+    private var stopping = false
+
+    /// A press shorter than this is a tap, not a hold.
+    private static let tapLength = 0.3
+    /// How long a tap waits for a second one.
+    private static let doubleTapWindow = 0.4
+    /// Recording runs on this long after the key lifts, so a word finished
+    /// right at the release is not clipped.
+    private static let tail = 0.2
 
     /// Fired when recording starts or stops, so the Escape shortcut is only
     /// claimed while it means something.
@@ -76,19 +96,59 @@ final class DictationController: ObservableObject {
 
     // MARK: Shortcut entry points
 
+    /// Hold the shortcut to talk and release to finish. Tap it twice to keep
+    /// recording hands-free, then tap once more to finish. A single tap does
+    /// nothing. The microphone opens on the first press either way, so nothing
+    /// said is lost while a second tap is waited for.
     func hotkeyDown() {
-        switch settings.hotkeyMode {
-        case .hold: start()
-        case .toggle: toggle()
+        if handsFree {
+            ignoreRelease = true
+            stop()
+            return
         }
+        if let waiting = secondTap {
+            waiting.cancel()
+            secondTap = nil
+            if isRecording {
+                handsFree = true
+                ignoreRelease = true
+                return
+            }
+        }
+        guard !isRecording else { return }
+        ignoreRelease = false
+        start()
+        pressedAt = isRecording ? Date() : nil
     }
 
     func hotkeyUp() {
-        if settings.hotkeyMode == .hold { stop() }
+        if ignoreRelease {
+            ignoreRelease = false
+            return
+        }
+        guard isRecording, !handsFree, !stopping, let pressed = pressedAt else { return }
+        pressedAt = nil
+        if Date().timeIntervalSince(pressed) >= Self.tapLength {
+            stop()
+            return
+        }
+        let id = currentID
+        secondTap = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.doubleTapWindow * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.secondTap = nil
+            if self.isRecording, !self.handsFree, self.currentID == id { self.discard() }
+        }
     }
 
+    /// The menu bar item: starts hands-free, or stops.
     func toggle() {
-        if isRecording { stop() } else { start() }
+        if isRecording {
+            stop()
+        } else {
+            start()
+            handsFree = isRecording
+        }
     }
 
     // MARK: Recording
@@ -120,8 +180,7 @@ final class DictationController: ObservableObject {
             try Paths.ensure()
             try store.beginRecording(id: id, targetApp: target, audioFile: file)
             let writer = try AudioJournalWriter(url: Paths.audioFile(file), vault: vault)
-            if settings.playSounds { NSSound(named: "Tink")?.play() }
-            try recorder.start(writer: writer)
+            try recorder.start(writer: writer, microphone: settings.microphoneUID)
         } catch {
             recorder.stop()
             store.delete(id)
@@ -135,17 +194,25 @@ final class DictationController: ObservableObject {
         flashToken += 1
         phase = .recording
         onRecordingChanged?(true)
-        pauseMediaSoon()
+        settleIn(id)
+        if !recorder.usedChosenMicrophone { missingMicrophone = true }
     }
 
-    /// Music is paused a moment after recording starts, so an accidental tap
-    /// (dropped below 0.35 s) never stutters playback.
-    private func pauseMediaSoon() {
-        guard settings.pauseMediaWhileDictating else { return }
+    /// The microphone chosen in Settings was not plugged in for this recording.
+    private var missingMicrophone = false
+
+    /// The start sound and pausing music wait until the press is clearly a
+    /// dictation, so a stray tap or another shortcut that begins with the
+    /// same keys is silent and never stutters playback.
+    private func settleIn(_ id: String) {
         mediaPause = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard let self, !Task.isCancelled, self.isRecording else { return }
-            self.media.pause()
+            try? await Task.sleep(nanoseconds: UInt64(Self.tapLength * 1_000_000_000))
+            while let self, !Task.isCancelled, self.secondTap != nil {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            guard let self, !Task.isCancelled, self.isRecording, self.currentID == id, !self.stopping else { return }
+            if self.settings.playSounds { NSSound(named: "Tink")?.play() }
+            if self.settings.pauseMediaWhileDictating { self.media.pause() }
         }
     }
 
@@ -155,7 +222,17 @@ final class DictationController: ObservableObject {
     }
 
     func stop() {
-        guard isRecording, let id = currentID else { return }
+        guard isRecording, !stopping, let id = currentID else { return }
+        stopping = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.tail * 1_000_000_000))
+            guard let self, self.stopping, self.currentID == id else { return }
+            self.finishStop(id)
+        }
+    }
+
+    private func finishStop(_ id: String) {
+        let usedDefault = missingMicrophone
         let samples = endRecording()
         let duration = Double(samples.count) / Double(AudioJournal.sampleRate)
 
@@ -171,7 +248,12 @@ final class DictationController: ObservableObject {
             $0.status = .transcribing
         }
         phase = .transcribing
-        Task { await process(id: id, samples: samples, deliver: true, showProgress: true) }
+        Task {
+            await process(id: id, samples: samples, deliver: true, showProgress: true)
+            if usedDefault, case .done = phase {
+                flash(.notice("Chosen microphone not found. Used the default."))
+            }
+        }
     }
 
     /// Stops without transcribing. The audio stays recoverable from History
@@ -210,6 +292,12 @@ final class DictationController: ObservableObject {
         media.resume()
         currentID = nil
         recordingStarted = nil
+        handsFree = false
+        stopping = false
+        pressedAt = nil
+        missingMicrophone = false
+        secondTap?.cancel()
+        secondTap = nil
         onRecordingChanged?(false)
         return samples
     }
@@ -220,7 +308,12 @@ final class DictationController: ObservableObject {
         id: String, samples: [Float], deliver: Bool, showProgress: Bool, recovered: Bool = false
     ) async {
         do {
-            let raw = try await transcriber.transcribe(samples)
+            var raw = try await transcriber.transcribe(samples)
+            // A short clip that clearly holds sound but came back empty gets a
+            // second try with more silence around it.
+            if raw.isEmpty, samples.count < AudioJournal.sampleRate * 6, Self.hasSound(samples) {
+                raw = try await transcriber.transcribe(samples, extraPadding: true)
+            }
             guard !raw.isEmpty else {
                 store.update(id) {
                     $0.status = .failed
@@ -264,6 +357,20 @@ final class DictationController: ObservableObject {
             }
             if showProgress { flash(.notice("Transcription failed. Audio is kept in History.")) }
         }
+    }
+
+    /// True when some 20 ms stretch is clearly louder than a quiet room.
+    static func hasSound(_ samples: [Float]) -> Bool {
+        let frame = AudioJournal.sampleRate / 50
+        var loud = 0
+        var index = 0
+        while index + frame <= samples.count {
+            var sum: Float = 0
+            for sample in samples[index..<index + frame] { sum += sample * sample }
+            if (sum / Float(frame)).squareRoot() > 0.01 { loud += 1 }
+            index += frame
+        }
+        return loud >= 5
     }
 
     /// Applies the dictionary, then cleanup when it is on and the model is

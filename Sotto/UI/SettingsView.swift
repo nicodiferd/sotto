@@ -23,11 +23,13 @@ struct SettingsView: View {
     @State private var importKeyText = ""
     @State private var restoreTarget: BackupService.Snapshot?
     @State private var message: String?
+    @State private var microphones: [AudioDevices.Input] = []
     @State private var mediaPermission: [String: MediaPauser.Permission] = [:]
 
     var body: some View {
         Form {
             shortcutSection
+            microphoneSection
             outputSection
             whileDictatingSection
             dictionarySection
@@ -61,9 +63,8 @@ struct SettingsView: View {
                 )
             }
             KeyboardShortcuts.Recorder("Dictate, custom shortcut", name: .dictate)
-            Picker("Mode", selection: $settings.hotkeyMode) {
-                ForEach(AppSettings.HotkeyMode.allCases) { Text($0.title).tag($0) }
-            }
+            LabeledContent("Hold") { Text("Records while held, finishes when you let go") }
+            LabeledContent("Tap twice") { Text("Records hands-free, one more tap finishes") }
             KeyboardShortcuts.Recorder("Paste last dictation", name: .pasteLast)
             LabeledContent("Cancel a recording", value: "Escape")
             Toggle("Play start and stop sounds", isOn: $settings.playSounds)
@@ -77,6 +78,23 @@ struct SettingsView: View {
                     }
                 }
         }
+    }
+
+    // MARK: Microphone
+
+    private var microphoneSection: some View {
+        Section {
+            Picker("Microphone", selection: $settings.microphoneUID) {
+                Text("System default").tag("")
+                ForEach(microphones) { Text($0.name).tag($0.uid) }
+                if !settings.microphoneUID.isEmpty, !microphones.contains(where: { $0.uid == settings.microphoneUID }) {
+                    Text("Not connected").tag(settings.microphoneUID)
+                }
+            }
+        } footer: {
+            Text("Used for dictation and meetings. If the chosen microphone is not connected, the system default is used.")
+        }
+        .onAppear { microphones = AudioDevices.inputs() }
     }
 
     // MARK: Output

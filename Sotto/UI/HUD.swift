@@ -73,9 +73,14 @@ struct HUDView: View {
                         .font(.system(.callout, design: .rounded).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.8))
                 }
+                if controller.handsFree {
+                    Text("Tap to finish")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Recording")
+            .accessibilityLabel(controller.handsFree ? "Recording hands-free. Tap the shortcut to finish." : "Recording")
         case .transcribing:
             working("Transcribing")
         case .polishing:

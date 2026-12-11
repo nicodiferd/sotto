@@ -93,9 +93,13 @@ final class MeetingCapture {
         commonFormat: .pcmFormatFloat32, sampleRate: Double(AudioJournal.sampleRate), channels: 1,
         interleaved: false)!
 
-    init(mic: MeetingTrack, system: MeetingTrack) {
+    /// Device uid of the microphone to use; empty means the system default.
+    private let microphone: String
+
+    init(mic: MeetingTrack, system: MeetingTrack, microphone: String = "") {
         self.mic = mic
         self.system = system
+        self.microphone = microphone
     }
 
     func start() throws {
@@ -119,6 +123,7 @@ final class MeetingCapture {
 
     private func startMicrophone() throws {
         let engine = AVAudioEngine()
+        AudioDevices.select(uid: microphone, on: engine)
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,

@@ -6,17 +6,6 @@ import Foundation
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
-    enum HotkeyMode: String, CaseIterable, Identifiable {
-        case hold, toggle
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .hold: return "Hold to talk"
-            case .toggle: return "Press to start, press to stop"
-            }
-        }
-    }
-
     enum AudioRetention: String, CaseIterable, Identifiable {
         case untilTranscribed, thirtyDays, forever
         var id: String { rawValue }
@@ -41,7 +30,8 @@ final class AppSettings: ObservableObject {
 
     private let defaults = UserDefaults.standard
 
-    @Published var hotkeyMode: HotkeyMode { didSet { defaults.set(hotkeyMode.rawValue, forKey: "hotkeyMode") } }
+    /// The microphone to record from, by Core Audio device uid. Empty means the system default.
+    @Published var microphoneUID: String { didSet { defaults.set(microphoneUID, forKey: "microphoneUID") } }
     /// Left Control + Left Option as a dictation trigger, alongside any custom shortcut.
     @Published var modifierChordEnabled: Bool {
         didSet { defaults.set(modifierChordEnabled, forKey: "modifierChordEnabled") }
@@ -82,7 +72,7 @@ final class AppSettings: ObservableObject {
             "pauseMediaWhileDictating": true,
             "vocabularyBoost": true,
         ])
-        hotkeyMode = HotkeyMode(rawValue: defaults.string(forKey: "hotkeyMode") ?? "") ?? .hold
+        microphoneUID = defaults.string(forKey: "microphoneUID") ?? ""
         modifierChordEnabled = defaults.bool(forKey: "modifierChordEnabled")
         playSounds = defaults.bool(forKey: "playSounds")
         autoPaste = defaults.bool(forKey: "autoPaste")

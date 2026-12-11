@@ -5,9 +5,8 @@ import Combine
 ///
 /// Ordinary shortcut recorders need a letter or symbol key, so this watches
 /// modifier changes directly. To stay out of the way of real shortcuts that
-/// begin with the same two keys (Control-Option-V, window tiling and so on):
-/// - hold mode waits a moment before recording, and backs out if another key follows,
-/// - toggle mode only fires on a clean press and release with no other key.
+/// begin with the same two keys (Control-Option-V, window tiling and so on),
+/// a recording that another key follows within a second is dropped silently.
 @MainActor
 final class ModifierHotkey {
     private let controller: DictationController
@@ -16,10 +15,9 @@ final class ModifierHotkey {
     private var subscription: AnyCancellable?
 
     private var chordDown = false
-    /// No other key has been pressed since the chord went down.
-    private var clean = false
     private var startedByChord = false
-    private var pendingStart: Task<Void, Never>?
+    /// The recording this chord started was dropped; its release means nothing.
+    private var backedOut = false
 
     // Device-specific modifier bits, which tell left keys from right keys.
     private static let leftControl: UInt = 0x0001
@@ -71,7 +69,6 @@ final class ModifierHotkey {
 
     private func handle(type: NSEvent.EventType, flags: NSEvent.ModifierFlags) {
         guard settings.modifierChordEnabled else {
-            pendingStart?.cancel()
             chordDown = false
             startedByChord = false
             return
@@ -81,56 +78,43 @@ final class ModifierHotkey {
             let down = Self.isChord(flags)
             if down, !chordDown {
                 chordDown = true
-                clean = true
                 chordBegan()
             } else if !down, chordDown {
                 chordDown = false
                 chordEnded()
             }
         case .keyDown:
-            if chordDown {
-                clean = false
-                otherKeyPressed()
-            }
+            if chordDown { otherKeyPressed() }
         default:
             break
         }
     }
 
     private func chordBegan() {
-        guard settings.hotkeyMode == .hold else { return }
-        pendingStart?.cancel()
-        pendingStart = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            guard let self, !Task.isCancelled, self.chordDown, self.clean else { return }
-            guard !self.controller.isRecording else { return }
-            self.controller.start()
-            self.startedByChord = self.controller.isRecording
-        }
+        // Recording starts at once, so the first word is never missed. If the
+        // chord turns out to be the start of another shortcut, it is dropped again.
+        let wasRecording = controller.isRecording
+        controller.hotkeyDown()
+        startedByChord = !wasRecording && controller.isRecording
     }
 
     private func chordEnded() {
-        pendingStart?.cancel()
-        switch settings.hotkeyMode {
-        case .hold:
-            if startedByChord {
-                startedByChord = false
-                controller.stop()
-            }
-        case .toggle:
-            if clean { controller.toggle() }
+        if backedOut {
+            backedOut = false
+            return
         }
+        controller.hotkeyUp()
     }
 
     /// Another key while the chord is held means the user is typing a normal
     /// shortcut. Back out, unless real speech has already been captured.
     private func otherKeyPressed() {
-        pendingStart?.cancel()
-        guard settings.hotkeyMode == .hold, startedByChord,
+        guard startedByChord, !controller.handsFree,
             let started = controller.recordingStarted,
             Date().timeIntervalSince(started) < 1.0
         else { return }
         startedByChord = false
+        backedOut = true
         controller.discard()
     }
 }

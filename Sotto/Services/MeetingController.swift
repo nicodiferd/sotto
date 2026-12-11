@@ -109,7 +109,7 @@ final class MeetingController: ObservableObject {
             let system = MeetingTrack(
                 track: .system, writer: try AudioJournalWriter(url: Paths.meetingAudioFile(systemFile), vault: vault),
                 started: now)
-            capture = MeetingCapture(mic: mic, system: system)
+            capture = MeetingCapture(mic: mic, system: system, microphone: settings.microphoneUID)
         } catch {
             store.deleteMeeting(id)
             startProblem = error.localizedDescription

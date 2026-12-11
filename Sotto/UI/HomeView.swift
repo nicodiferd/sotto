@@ -41,7 +41,7 @@ struct HomeView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(Hotkeys.dictateDescription)
                     .font(.title3.weight(.medium).monospaced())
-                Text(settings.hotkeyMode == .hold ? "Hold and speak" : "Press, speak, press again")
+                Text("Hold to talk, or tap twice")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

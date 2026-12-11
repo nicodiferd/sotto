@@ -87,13 +87,21 @@ actor Transcriber {
     // MARK: Transcription
 
     /// Transcribes 16 kHz mono samples. Returns trimmed text, possibly empty.
-    func transcribe(_ samples: [Float]) async throws -> String {
+    ///
+    /// A short clip gets silence on both sides: the model needs at least a
+    /// second of audio, and it drops a word that starts on the very first
+    /// sample. `extraPadding` adds more, for a second try at a clip that came
+    /// back empty.
+    func transcribe(_ samples: [Float], extraPadding: Bool = false) async throws -> String {
         guard let manager else { throw SottoError.modelNotReady }
         var audio = samples
-        // The model needs at least one second of audio; pad short clips with silence.
-        let minimum = AudioJournal.sampleRate
-        if audio.count < minimum {
-            audio.append(contentsOf: [Float](repeating: 0, count: minimum - audio.count))
+        let rate = AudioJournal.sampleRate
+        if extraPadding || audio.count < rate * 2 {
+            let lead = [Float](repeating: 0, count: extraPadding ? rate * 4 / 5 : rate * 3 / 10)
+            audio = lead + audio + lead
+        }
+        if audio.count < rate {
+            audio.append(contentsOf: [Float](repeating: 0, count: rate - audio.count))
         }
         var state = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let result = try await manager.transcribe(audio, decoderState: &state)
