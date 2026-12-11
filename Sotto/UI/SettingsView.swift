@@ -191,16 +191,14 @@ struct SettingsView: View {
 
     private var cleanupSection: some View {
         Section {
-            Toggle("Fix grammar and punctuation", isOn: $settings.cleanupEnabled)
-                .onChange(of: settings.cleanupEnabled) { _, enabled in
-                    Task {
-                        if enabled {
-                            if settings.isPolishModelDownloaded(settings.polishModelID) { await model.loadPolishModel() }
-                        } else {
-                            await model.unloadPolishModel()
-                        }
-                    }
-                }
+            Picker("Cleanup", selection: cleanupChoice) {
+                Text("Off").tag("off")
+                ForEach(AppSettings.CleanupStyle.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            Text(settings.cleanupEnabled ? settings.cleanupStyle.summary : "Dictations are delivered exactly as heard.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             if settings.cleanupEnabled {
                 Picker("Model", selection: $settings.polishModelID) {
                     ForEach(AppSettings.polishModels) { Text($0.title).tag($0.id) }
@@ -220,6 +218,20 @@ struct SettingsView: View {
         } footer: {
             Text("Both models run on this Mac. They are downloaded once from Hugging Face and nothing you say is sent anywhere. The original transcript is always kept next to the corrected one.")
         }
+    }
+
+    /// Off, Tidy or Rewrite as one choice.
+    private var cleanupChoice: Binding<String> {
+        Binding(
+            get: { settings.cleanupEnabled ? settings.cleanupStyle.rawValue : "off" },
+            set: { value in
+                if let style = AppSettings.CleanupStyle(rawValue: value) {
+                    settings.cleanupStyle = style
+                    settings.cleanupEnabled = true
+                } else {
+                    settings.cleanupEnabled = false
+                }
+            })
     }
 
     @ViewBuilder private var polishStatus: some View {

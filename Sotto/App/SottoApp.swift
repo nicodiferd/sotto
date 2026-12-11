@@ -92,6 +92,7 @@ struct MenuBarContent: View {
     @ObservedObject var controller: DictationController
     @ObservedObject var meetings: MeetingController
     @ObservedObject var store: Store
+    @ObservedObject var settings = AppSettings.shared
 
     private var recent: [Dictation] {
         Array(store.items.filter { $0.status == .done && !$0.deliveredText.isEmpty }.prefix(5))
@@ -121,6 +122,21 @@ struct MenuBarContent: View {
                 }
             }
             Button("Paste Last Dictation") { controller.pasteLast() }
+        }
+
+        Picker("Cleanup", selection: Binding(
+            get: { settings.cleanupEnabled ? settings.cleanupStyle.rawValue : "off" },
+            set: { value in
+                if let style = AppSettings.CleanupStyle(rawValue: value) {
+                    settings.cleanupStyle = style
+                    settings.cleanupEnabled = true
+                } else {
+                    settings.cleanupEnabled = false
+                }
+            })
+        ) {
+            Text("Off").tag("off")
+            ForEach(AppSettings.CleanupStyle.allCases) { Text($0.title).tag($0.rawValue) }
         }
 
         Divider()

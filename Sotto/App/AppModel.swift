@@ -22,6 +22,7 @@ final class AppModel: ObservableObject {
     let meetings: MeetingController
     private var modifierHotkey: ModifierHotkey?
     private var vocabularyWatch: AnyCancellable?
+    private var cleanupWatch: AnyCancellable?
 
     private init() {
         // FluidAudio logs transcripts and replacements at debug and info level.
@@ -87,6 +88,18 @@ final class AppModel: ObservableObject {
             await polish.value
             await meetings.recoverUnfinished()
         }
+        // Turning cleanup on or off, from Settings or the menu bar, loads or frees its model.
+        cleanupWatch = settings.$cleanupEnabled.dropFirst().removeDuplicates()
+            .sink { [weak self] enabled in
+                Task {
+                    guard let self else { return }
+                    if !enabled {
+                        await self.unloadPolishModel()
+                    } else if self.settings.isPolishModelDownloaded(self.settings.polishModelID) {
+                        await self.loadPolishModel()
+                    }
+                }
+            }
         // Dictionary edits and the boost setting reach the speech model shortly after they happen.
         vocabularyWatch = store.$terms.map { _ in () }
             .merge(with: settings.$vocabularyBoost.map { _ in () })

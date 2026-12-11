@@ -12,19 +12,54 @@ actor Cleaner {
     private var container: ModelContainer?
     private(set) var loadedModelID: String?
 
-    static let systemPrompt = """
-        You are a transcription editor. The user message contains a raw speech-to-text \
-        transcript inside <transcript> tags. Rewrite it as clean written text.
+    static let systemPrompt = prompt(for: .tidy)
 
-        Rules:
-        - Fix punctuation, capitalization, spelling and grammar.
-        - Remove filler words (um, uh, you know, "like" used as filler), false starts and \
-        accidentally repeated words.
-        - When the speaker corrects themselves ("no wait", "I mean", "sorry", "actually"), \
-        drop the abandoned words and the correction phrase and keep only what they settled on. \
-        Example: "let's meet at five no wait six pm" becomes "Let's meet at 6 PM."
-        - Keep the speaker's own wording, meaning, tone and language. Do not rephrase more \
-        than needed. Do not add information, remove information or summarize.
+    /// Tidy keeps the speaker's wording. Rewrite may reshape sentences that
+    /// came out tangled, and nothing else: every fact and request stays.
+    static func prompt(for style: AppSettings.CleanupStyle) -> String {
+        let task: String
+        switch style {
+        case .tidy:
+            task = """
+                You are a transcription editor. The user message contains a raw speech-to-text \
+                transcript inside <transcript> tags. Rewrite it as clean written text.
+
+                Rules:
+                - Fix punctuation, capitalization, spelling and grammar.
+                - Remove filler words (um, uh, you know, "like" used as filler), false starts and \
+                accidentally repeated words.
+                - When the speaker corrects themselves ("no wait", "I mean", "sorry", "actually"), \
+                drop the abandoned words and the correction phrase and keep only what they settled on. \
+                Example: "let's meet at five no wait six pm" becomes "Let's meet at 6 PM."
+                - Keep the speaker's own wording, meaning, tone and language. Do not rephrase more \
+                than needed. Do not add information, remove information or summarize.
+                """
+        case .rewrite:
+            task = """
+                You are a transcription editor. The user message contains a raw speech-to-text \
+                transcript inside <transcript> tags. The speaker was thinking out loud. Rewrite it \
+                as the clear written message they meant to send.
+
+                Rules:
+                - Fix punctuation, capitalization, spelling and grammar.
+                - Remove filler words (um, uh, you know, "like" used as filler), hedges that carry \
+                no meaning ("I guess", "kind of", "or whatever"), false starts and repeated words.
+                - When the speaker corrects themselves ("no wait", "I mean", "sorry", "actually"), \
+                keep only what they settled on. Example: "let's meet at five no wait six pm" \
+                becomes "Let's meet at 6 PM."
+                - Untangle sentences that came out twisted: fix the word order, split run-ons into \
+                sentences, and when the speaker says the same thing twice, say it once.
+                - Start a new paragraph when the speaker moves to a new topic.
+                - Keep every fact, name, number, request and question the speaker gave. Do not \
+                summarize, do not drop a detail, and do not add anything they did not say.
+                - Keep the speaker's voice: first person stays first person, casual stays casual, \
+                and their own words are used wherever they were already clear.
+                """
+        }
+        return task + "\n" + commonRules
+    }
+
+    private static let commonRules = """
         - Keep swearing and crude words exactly as spoken, spelled out in full ("fuck", \
         "fucking", "shit"). A swear word is never filler. Do not remove it, soften it, \
         swap it for a milder word or replace letters with asterisks.
@@ -63,7 +98,10 @@ actor Cleaner {
     /// times out or produces something that fails the safety checks.
     /// `glossary` lists dictionary terms the transcript probably mentions
     /// (see `VocabularyText.glossary`), so the model can spell them right.
-    func clean(_ raw: String, glossary: [String] = []) async throws -> String {
+    func clean(
+        _ raw: String, glossary: [String] = [], style: AppSettings.CleanupStyle = .tidy
+    ) async throws -> String {
+        let instructions = Cleaner.prompt(for: style)
         guard let container else { throw SottoError.modelNotReady }
         let words = raw.wordCount
         let parameters = GenerateParameters(maxTokens: min(4096, words * 3 + 96), temperature: 0)
@@ -77,7 +115,7 @@ actor Cleaner {
             group.addTask {
                 let session = ChatSession(
                     container,
-                    instructions: Cleaner.systemPrompt,
+                    instructions: instructions,
                     generateParameters: parameters,
                     additionalContext: ["enable_thinking": false])
                 return try await session.respond(to: prompt)
@@ -91,7 +129,7 @@ actor Cleaner {
             return first
         }
 
-        guard let cleaned = Cleaner.sanitize(output, raw: raw) else {
+        guard let cleaned = Cleaner.sanitize(output, raw: raw, style: style) else {
             throw SottoError.message("Cleanup result was rejected.")
         }
         return cleaned
@@ -148,7 +186,7 @@ actor Cleaner {
 
     /// Small models drift, so nothing reaches the clipboard without passing here.
     /// Returns nil when the output does not look like an edit of the input.
-    static func sanitize(_ output: String, raw: String) -> String? {
+    static func sanitize(_ output: String, raw: String, style: AppSettings.CleanupStyle = .tidy) -> String? {
         var text = output
         if let end = text.range(of: "</think>") {
             text = String(text[end.upperBound...])
@@ -177,7 +215,8 @@ actor Cleaner {
         let rawWords = Double(raw.wordCount)
         let newWords = Double(text.wordCount)
         if newWords > rawWords * 1.4 + 4 { return nil }
-        if rawWords >= 8, newWords < rawWords * 0.4 { return nil }
+        // A rewrite of rambling speech is shorter, but never a summary.
+        if rawWords >= 8, newWords < rawWords * (style == .rewrite ? 0.3 : 0.4) { return nil }
 
         let lowered = text.lowercased()
         let rawLowered = raw.lowercased()

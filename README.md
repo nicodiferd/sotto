@@ -121,6 +121,7 @@ The encryption key is a generic password in your login Keychain ("Sotto encrypti
 - The raw transcript is committed before cleanup runs, and cleanup never overwrites it.
 - On the next launch, anything unfinished is transcribed from its journal and appears in History marked Recovered.
 - Swearing is yours to keep. The cleanup model is told to leave it spelled out, and an edit that drops or masks a swear word you said is thrown away in favor of the original.
+- Cleanup has two strengths, chosen in Settings or the menu bar: Tidy fixes punctuation, grammar and filler and keeps your wording; Rewrite also untangles sentences you tripped over, keeping every fact and your tone.
 - Cleanup output is checked before use. If the model answers instead of editing, adds text, or summarizes, Sotto delivers the original.
 
 ## Making a download for other Macs

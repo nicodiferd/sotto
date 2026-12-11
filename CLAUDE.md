@@ -15,7 +15,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 ## Rules
 
 - Never log what the user said. FluidAudio logs transcripts at debug and info level, so `AppModel` caps `AppLogger.minimumLevel` at `.warning`; keep it.
-- Never censor the user's words. `Cleaner.censors` rejects a cleanup that drops or masks swearing; keep it when changing the cleanup prompt.
+- Never censor the user's words. `Cleaner.censors` rejects a cleanup that drops or masks swearing; keep it when changing the cleanup prompt. Both cleanup styles (Tidy, Rewrite) share `Cleaner.commonRules`.
 - `raw_text` is never overwritten. Dictionary fixes and cleanup only ever produce `clean_text`.
 - The self test never opens the real Keychain, history or settings (it uses its own defaults suite). `Sotto --learn` does (like a normal launch), and refuses to write if existing history is unreadable.
 - Meeting audio lives in `meetings/`, not `audio/`: the dictation sweep deletes anything in `audio/` that no dictation row points to.

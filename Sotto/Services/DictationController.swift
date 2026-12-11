@@ -401,7 +401,9 @@ final class DictationController: ObservableObject {
         if showProgress { phase = .polishing }
         let glossary = VocabularyText.glossary(
             for: fixed, terms: terms, describe: true, isEveryday: English.isEverydayWord)
-        guard let cleaned = try? await cleaner.clean(fixed, glossary: glossary) else { return (fixed, nil, true) }
+        guard let cleaned = try? await cleaner.clean(fixed, glossary: glossary, style: settings.cleanupStyle) else {
+            return (fixed, nil, true)
+        }
         return (cleaned, await cleaner.loadedModelID, false)
     }
 

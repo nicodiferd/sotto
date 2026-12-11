@@ -190,6 +190,15 @@ enum SelfTest {
     // MARK: Cleanup guardrails
 
     private static func sanitizeChecks() {
+        let rambling = Array(repeating: "so what i mean is we should really look at it again", count: 3).joined(separator: " ")
+        let short = "We should really look at it again, and I do mean it."
+        check("a rewrite may be much shorter than rambling speech",
+            Cleaner.sanitize(short, raw: rambling, style: .rewrite) != nil
+                && Cleaner.sanitize(short, raw: rambling, style: .tidy) == nil)
+        check("a rewrite still keeps swearing",
+            Cleaner.sanitize("The sync is broken until we fix it.", raw: "the sync is fucked until we fix it", style: .rewrite) == nil)
+        check("both cleanup prompts keep the swearing rule",
+            AppSettings.CleanupStyle.allCases.allSatisfy { Cleaner.prompt(for: $0).contains("Keep swearing") })
         check("sanitize rejects a masked swear word",
             Cleaner.sanitize("What the f*** is this build doing?", raw: "what the fuck is this build doing") == nil)
         check("sanitize rejects dropped swearing",
@@ -837,8 +846,11 @@ enum SelfTest {
         // `--polish-text "a|b"` cleans the given texts and prints the results.
         if let custom = argument(after: "--polish-text") {
             for raw in custom.split(separator: "|").map(String.init) {
-                let cleaned = (try? await model.cleaner.clean(raw)) ?? "(rejected)"
-                print("raw:   \(raw)\nclean: \(cleaned)")
+                for style in AppSettings.CleanupStyle.allCases {
+                    let started = Date()
+                    let cleaned = (try? await model.cleaner.clean(raw, style: style)) ?? "(rejected)"
+                    print("\(style.rawValue) (\(String(format: "%.1f", Date().timeIntervalSince(started))) s, \(raw.wordCount) to \(cleaned.wordCount) words):\n\(cleaned)\n")
+                }
             }
             return
         }

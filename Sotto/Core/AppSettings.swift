@@ -18,6 +18,24 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// How much the cleanup model may change.
+    enum CleanupStyle: String, CaseIterable, Identifiable {
+        case tidy, rewrite
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .tidy: return "Tidy"
+            case .rewrite: return "Rewrite"
+            }
+        }
+        var summary: String {
+            switch self {
+            case .tidy: return "Fixes punctuation, grammar and filler words. Your wording stays."
+            case .rewrite: return "Also untangles sentences you tripped over. Same meaning, your tone."
+            }
+        }
+    }
+
     struct PolishModel: Identifiable, Hashable {
         let id: String
         let title: String
@@ -45,6 +63,9 @@ final class AppSettings: ObservableObject {
     @Published var playSounds: Bool { didSet { defaults.set(playSounds, forKey: "playSounds") } }
     @Published var autoPaste: Bool { didSet { defaults.set(autoPaste, forKey: "autoPaste") } }
     @Published var cleanupEnabled: Bool { didSet { defaults.set(cleanupEnabled, forKey: "cleanupEnabled") } }
+    @Published var cleanupStyle: CleanupStyle {
+        didSet { defaults.set(cleanupStyle.rawValue, forKey: "cleanupStyle") }
+    }
     @Published var polishModelID: String { didSet { defaults.set(polishModelID, forKey: "polishModelID") } }
     @Published var audioRetention: AudioRetention {
         didSet { defaults.set(audioRetention.rawValue, forKey: "audioRetention") }
@@ -83,6 +104,7 @@ final class AppSettings: ObservableObject {
         playSounds = defaults.bool(forKey: "playSounds")
         autoPaste = defaults.bool(forKey: "autoPaste")
         cleanupEnabled = defaults.bool(forKey: "cleanupEnabled")
+        cleanupStyle = CleanupStyle(rawValue: defaults.string(forKey: "cleanupStyle") ?? "") ?? .tidy
         polishModelID = defaults.string(forKey: "polishModelID") ?? AppSettings.polishModels[0].id
         audioRetention = AudioRetention(rawValue: defaults.string(forKey: "audioRetention") ?? "") ?? .untilTranscribed
         backupsEnabled = defaults.bool(forKey: "backupsEnabled")
