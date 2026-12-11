@@ -267,6 +267,10 @@ struct SettingsView: View {
     private var meetingsSection: some View {
         Section {
             TextField("Your name in notes", text: $settings.meetingName, prompt: Text("Me"))
+            Toggle(isOn: $settings.meetingEchoCancellation) {
+                Text("Keep the call out of my microphone")
+                Text("For calls on speakers: what the Mac plays is removed from your microphone, so the others' words are not labelled as yours. Turn it off if your side sounds cut off.")
+            }
             LabeledContent("Save each meeting as Markdown") {
                 HStack {
                     Text(settings.meetingExportFolderPath.isEmpty

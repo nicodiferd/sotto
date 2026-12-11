@@ -39,7 +39,7 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
     }
 
     enum Source: String, Codable, CaseIterable {
-        case manual, wisprFlow, sotto, conversations, projects, corrections, survey
+        case manual, wisprFlow, sotto, conversations, projects, corrections, survey, meetings
 
         var title: String {
             switch self {
@@ -50,6 +50,7 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
             case .projects: return "Project folders"
             case .corrections: return "Your corrections"
             case .survey: return "This Mac"
+            case .meetings: return "Meetings"
             }
         }
     }
@@ -70,6 +71,11 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
     var note = ""
     /// The software whose vocabulary this word belongs to, when it came from a word pack.
     var pack = ""
+    /// For a person: what their voice sounds like, learned from meetings
+    /// where one of the voices was given this name. Numbers only, no audio.
+    var voice: [Float]?
+    /// How many meetings the voice print was learned from.
+    var voiceCount: Int?
 
     var key: String { VocabularyText.key(text) }
 }
@@ -88,6 +94,8 @@ extension VocabularyTerm {
         kind = (try? values.decodeIfPresent(Kind.self, forKey: .kind)) ?? .term
         note = try values.decodeIfPresent(String.self, forKey: .note) ?? ""
         pack = try values.decodeIfPresent(String.self, forKey: .pack) ?? ""
+        voice = try values.decodeIfPresent([Float].self, forKey: .voice)
+        voiceCount = try values.decodeIfPresent(Int.self, forKey: .voiceCount)
     }
 }
 
@@ -239,6 +247,64 @@ enum VocabularyText {
             }
         }
         return best
+    }
+}
+
+/// Recognizing a voice heard before. A voice print is a list of numbers
+/// that is close to another print of the same person's voice.
+enum VoicePrints {
+    /// Prints closer than this are taken to be the same person. On test
+    /// calls the same voice in two recordings measured about 0.3, two
+    /// different voices 1.0 to 1.3, and two voices the separation had mixed
+    /// into one 0.6 to 0.7. A wrong name is worse than no name, so the line
+    /// sits below the mixed case.
+    static let sameVoice: Float = 0.5
+
+    static func normalized(_ vector: [Float]) -> [Float] {
+        let length = vector.reduce(Float(0)) { $0 + $1 * $1 }.squareRoot()
+        return length > 0 ? vector.map { $0 / length } : vector
+    }
+
+    /// 0 for the same direction, 2 for opposite. Infinite when they cannot be compared.
+    static func distance(_ a: [Float], _ b: [Float]) -> Float {
+        guard a.count == b.count, !a.isEmpty else { return .infinity }
+        let x = normalized(a)
+        let y = normalized(b)
+        var sum: Float = 0
+        for index in x.indices { sum += (x[index] - y[index]) * (x[index] - y[index]) }
+        return sum.squareRoot()
+    }
+
+    /// Adds one more hearing of a voice to its print.
+    static func merged(_ old: [Float]?, count: Int, with new: [Float]) -> [Float] {
+        guard let old, old.count == new.count, count > 0 else { return normalized(new) }
+        let fresh = normalized(new)
+        let weight = Float(min(count, 8))
+        return normalized(old.indices.map { (old[$0] * weight + fresh[$0]) / (weight + 1) })
+    }
+
+    /// Which known person each voice is, closest pairs first. Each person is
+    /// one voice at most, and a voice that is close to two people is left
+    /// for the user to name.
+    static func match(_ voices: [String: [Float]], people: [VocabularyTerm]) -> [String: VocabularyTerm] {
+        var pairs: [(voice: String, person: VocabularyTerm, distance: Float)] = []
+        for (key, voice) in voices {
+            let near = people.compactMap { person -> (VocabularyTerm, Float)? in
+                guard let print = person.voice else { return nil }
+                let distance = distance(voice, print)
+                return distance < sameVoice ? (person, distance) : nil
+            }.sorted { $0.1 < $1.1 }
+            guard let best = near.first else { continue }
+            if near.count > 1, near[1].1 - best.1 < 0.1 { continue }
+            pairs.append((key, best.0, best.1))
+        }
+        var result: [String: VocabularyTerm] = [:]
+        var taken = Set<String>()
+        for pair in pairs.sorted(by: { $0.distance < $1.distance }) where !taken.contains(pair.person.id) {
+            result[pair.voice] = pair.person
+            taken.insert(pair.person.id)
+        }
+        return result
     }
 }
 

@@ -7,6 +7,7 @@ struct MeetingsView: View {
 
     @State private var query = ""
     @State private var selection: String?
+    @State private var planning = false
 
     private var results: [Meeting] { store.searchMeetings(query) }
 
@@ -31,10 +32,10 @@ struct MeetingsView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
-                    meetings.toggle()
+                    if meetings.isRecording { meetings.stop() } else { planning = true }
                 } label: {
                     Label(
-                        meetings.isRecording ? "Stop Meeting" : "Start Meeting",
+                        meetings.isRecording ? "Stop Meeting" : "New Meeting",
                         systemImage: meetings.isRecording ? "stop.fill" : "record.circle"
                     )
                     .frame(maxWidth: .infinity)
@@ -43,7 +44,8 @@ struct MeetingsView: View {
                 .controlSize(.large)
                 .tint(meetings.isRecording ? Theme.recording : Theme.accent)
                 .keyboardShortcut("r", modifiers: [.command])
-                .help(meetings.isRecording ? "Stop recording and write the notes" : "Record your microphone and the call audio")
+                .help(meetings.isRecording ? "Stop recording and write the notes" : "Say who is on the call, then record your microphone and the call audio")
+                .sheet(isPresented: $planning) { NewMeetingSheet() }
 
                 if let problem = meetings.startProblem {
                     Text(problem)
@@ -193,7 +195,7 @@ private struct LiveMeeting: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 MeetingHeading(meeting: meeting)
-                Text("One name labels the call audio as that person. With more, Sotto tells their voices apart when the meeting ends.")
+                Text("When the meeting ends, Sotto tells the voices on the call apart and names the ones it has heard before.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 controls
@@ -459,27 +461,62 @@ private struct MeetingDetail: View {
     /// Voices Sotto told apart get a name here. "Me" and a single named guest need none.
     @ViewBuilder private var voices: some View {
         let keys = Array(Set(segments.spoken.map(\.speaker))).filter { $0 != MeetingSegment.me }.sorted()
-        if keys.count > 1 {
+        let recognized = Set(meeting.details.recognized ?? [])
+        if keys.count > 1 || !recognized.isEmpty {
+            // People expected on the call that no voice has been given to yet.
+            let taken = Set(meeting.details.speakerNames.values.map(VocabularyText.key))
+            let waiting = meeting.details.people.filter { !taken.contains(VocabularyText.key($0)) }
             Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    BlockTitle(title: "Voices", caption: "Name each voice Sotto told apart on the call") { EmptyView() }
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                        ForEach(keys, id: \.self) { key in
-                            GridRow {
+                VStack(alignment: .leading, spacing: 12) {
+                    BlockTitle(
+                        title: "Voices",
+                        caption: "Sotto tells the voices on the call apart by how they sound. Name one and it is remembered for the next meeting."
+                    ) { EmptyView() }
+                    ForEach(keys, id: \.self) { key in
+                        let named = !(meeting.details.speakerNames[key] ?? "").isEmpty
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 10) {
                                 Text(defaultName(key))
                                     .foregroundStyle(.secondary)
+                                    .frame(width: 84, alignment: .leading)
                                 CommitField(prompt: "Name", value: meeting.details.speakerNames[key] ?? "") {
                                     meetings.setSpeakerName(meeting.id, speaker: key, name: $0)
                                 }
                                 .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 220)
+                                .frame(maxWidth: 200)
                                 .accessibilityLabel("Name for \(defaultName(key))")
+                                if recognized.contains(key) {
+                                    Label("Recognized by voice", systemImage: "waveform.badge.checkmark")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .help("Sotto heard this voice in an earlier meeting. Change the name if it is wrong.")
+                                } else if !named {
+                                    ForEach(waiting, id: \.self) { person in
+                                        Button(person) { meetings.setSpeakerName(meeting.id, speaker: key, name: person) }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .accessibilityLabel("\(defaultName(key)) is \(person)")
+                                    }
+                                }
+                            }
+                            if !named, let line = sample(of: key) {
+                                Text("\u{201C}\(line)\u{201D}")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .padding(.leading, 94)
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    /// Something this voice said, long enough to tell who it is.
+    private func sample(of key: String) -> String? {
+        let lines = segments.spoken.filter { $0.speaker == key }.map(\.text)
+        return lines.first { $0.wordCount >= 8 } ?? lines.max { $0.count < $1.count }
     }
 
     private func defaultName(_ key: String) -> String {
@@ -569,6 +606,66 @@ extension MeetingDetail {
         if panel.runModal() == .OK, let url = panel.url {
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
+    }
+}
+
+/// Who is on the call, before it starts. Nothing here is required: Return starts the recording.
+struct NewMeetingSheet: View {
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var meetings: MeetingController
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var title = ""
+    @State private var people = ""
+
+    /// People in the Directory, the ones with a known voice first.
+    private var known: [VocabularyTerm] {
+        let chosen = Set(Meeting.parsePeople(people).map(VocabularyText.key))
+        return store.terms.filter { $0.kind == .person && $0.enabled && !chosen.contains($0.key) }
+            .sorted { (($0.voice == nil ? 1 : 0), $0.text.lowercased()) < (($1.voice == nil ? 1 : 0), $1.text.lowercased()) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New meeting").font(.title2.weight(.semibold))
+            Form {
+                TextField("Title", text: $title, prompt: Text("Optional"))
+                TextField("With", text: $people, prompt: Text("Names, separated by commas"))
+            }
+            .formStyle(.grouped)
+            if !known.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(known.prefix(12)) { person in
+                            Button {
+                                people = (Meeting.parsePeople(people) + [person.text]).joined(separator: ", ")
+                            } label: {
+                                Label(person.text, systemImage: person.voice == nil ? "person" : "waveform")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help(person.voice == nil ? "Add to this meeting" : "Add to this meeting. Sotto knows this voice.")
+                        }
+                    }
+                }
+            }
+            Text("Naming people now lets Sotto match each voice to a name. You can also add them during or after the call.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Start Recording") {
+                    meetings.start(title: title, people: people)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
     }
 }
 

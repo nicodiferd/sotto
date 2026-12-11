@@ -90,6 +90,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(meetingExportFolderPath, forKey: "meetingExportFolderPath") }
     }
 
+    /// Remove the call's sound from the microphone during a meeting, for calls on speakers.
+    @Published var meetingEchoCancellation: Bool {
+        didSet { defaults.set(meetingEchoCancellation, forKey: "meetingEchoCancellation") }
+    }
+
     /// What meeting notes call the user. The transcript itself says "Me".
     @Published var meetingName: String { didSet { defaults.set(meetingName, forKey: "meetingName") } }
 
@@ -103,6 +108,7 @@ final class AppSettings: ObservableObject {
             "backupKeepCount": 30,
             "pauseMediaWhileDictating": true,
             "vocabularyBoost": true,
+            "meetingEchoCancellation": true,
         ])
         microphoneUID = defaults.string(forKey: "microphoneUID") ?? ""
         modifierChordEnabled = defaults.bool(forKey: "modifierChordEnabled")
@@ -120,6 +126,7 @@ final class AppSettings: ObservableObject {
         vocabularyBoost = defaults.bool(forKey: "vocabularyBoost")
         projectsFolderPath = defaults.string(forKey: "projectsFolderPath") ?? ""
         meetingExportFolderPath = defaults.string(forKey: "meetingExportFolderPath") ?? ""
+        meetingEchoCancellation = defaults.bool(forKey: "meetingEchoCancellation")
         meetingName = defaults.string(forKey: "meetingName")
             ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
     }

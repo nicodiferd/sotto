@@ -19,6 +19,11 @@ struct Meeting: Identifiable, Hashable {
         var speakerNames: [String: String] = [:]
         var notes: String?
         var notesModel: String?
+        /// What each voice on the call sounds like, by speaker key. Numbers
+        /// only. Optional so meetings saved before it existed still load.
+        var voices: [String: [Float]]?
+        /// Speaker keys Sotto named on its own, from a voice heard before.
+        var recognized: [String]?
     }
 
     let id: String

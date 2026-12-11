@@ -31,6 +31,7 @@ enum SelfTest {
         sanitizeChecks()
         vocabularyChecks(model)
         directoryChecks()
+        voiceChecks()
         surveyChecks()
         await minerChecks()
         meetingChecks(model)
@@ -271,6 +272,28 @@ enum SelfTest {
         store.deleteTerms(Set(store.terms.map(\.id)))
     }
 
+    private static func voiceChecks() {
+        let ana: [Float] = [1, 0, 0, 0]
+        let ben: [Float] = [0, 1, 0, 0]
+        check("voice distance", VoicePrints.distance(ana, [2, 0, 0, 0]) < 0.001 && VoicePrints.distance(ana, ben) > 1.4)
+        var anaTerm = VocabularyTerm(text: "Ana", kind: .person)
+        anaTerm.voice = ana
+        var benTerm = VocabularyTerm(text: "Ben", kind: .person)
+        benTerm.voice = ben
+        let matches = VoicePrints.match(
+            ["s1": [0.1, 0.99, 0, 0], "s2": [0.97, 0.2, 0, 0], "s3": [0, 0, 1, 0]], people: [anaTerm, benTerm])
+        check("known voices are matched, strangers are not",
+            matches["s1"]?.text == "Ben" && matches["s2"]?.text == "Ana" && matches["s3"] == nil)
+        let unsure = VoicePrints.match(["s1": [0.7, 0.71, 0, 0]], people: [anaTerm, benTerm])
+        check("a voice close to two people is left to the user", unsure.isEmpty)
+        let merged = VoicePrints.merged(ana, count: 1, with: [0.8, 0.6, 0, 0])
+        check("a voice print learns from another hearing",
+            VoicePrints.distance(merged, ana) < VoicePrints.distance([0.8, 0.6, 0, 0], ana) && merged[1] > 0)
+        let old = Data(#"{"title":"Sync","autoTitle":false,"people":["Ana"],"speakerNames":{}}"#.utf8)
+        let details = try? JSONDecoder().decode(Meeting.Details.self, from: old)
+        check("meetings saved before voice prints still load", details?.title == "Sync" && details?.voices == nil)
+    }
+
     @MainActor private static func directoryChecks() {
         // A term saved before kinds existed still loads.
         let old = Data(#"{"id":"a","text":"Zedi","aliases":["Zeti"],"source":"manual","enabled":true,"createdAt":0,"fixCase":true}"#.utf8)
@@ -472,7 +495,7 @@ enum SelfTest {
         let store = model.store
         let id = UUID().uuidString
         _ = try? store.beginMeeting(id: id, micFile: id + ".mic.sjournal", systemFile: id + ".call.sjournal")
-        model.meetings.setPeople(id, "Chris")
+        model.meetings.setPeople(id, "Chris, Dana")
         let lines: [(MeetingSegment.Track, Double, String)] = [
             (.mic, 2, "Thanks for making time. I wanted to walk through the dictation latency numbers before we pick a date."),
             (.system, 11, "Sure. I looked at the build you sent on Friday, the first word shows up fast but long recordings stall near the end."),
@@ -485,10 +508,12 @@ enum SelfTest {
             store.addSegment(
                 MeetingSegment(
                     id: UUID().uuidString, meetingID: id, track: track,
-                    speaker: track == .mic ? MeetingSegment.me : MeetingSegment.them, start: start, end: start + 6,
-                    text: text))
+                    speaker: track == .mic ? MeetingSegment.me : (start == 33 ? "s2" : "s1"), start: start,
+                    end: start + 6, text: text))
         }
         store.updateMeeting(id) {
+            $0.details.speakerNames = ["s1": "Chris"]
+            $0.details.recognized = ["s1"]
             $0.status = .done
             $0.duration = 54
             $0.micFile = nil
@@ -510,7 +535,12 @@ enum SelfTest {
 
     /// Runs real audio through the meeting pipeline the way a crash would
     /// leave it: both journals on disk, the meeting still marked as recording.
-    private static func meetingPipelineChecks(_ model: AppModel, call: URL, mic: URL?, people: String) async {
+    /// `--name-voices "Ana, Ben"` names the voices of the first call in the
+    /// order they are heard; `--meeting-again <file>` then runs a second call
+    /// with nobody named, to see who is recognized.
+    private static func meetingPipelineChecks(
+        _ model: AppModel, call: URL, mic: URL?, people: String, isSecond: Bool = false
+    ) async {
         await model.loadSpeechModel()
         guard model.models.speech == .ready, let callAudio = try? loadAudio(call) else {
             check("meeting test audio and speech model", false)
@@ -557,6 +587,19 @@ enum SelfTest {
         check("both sides are transcribed",
             segments.contains { $0.track == .system } && (micAudio.isEmpty || segments.contains { $0.track == .mic }))
         print("speakers: \(Set(segments.map(\.speaker)).sorted())")
+        let details = meeting?.details ?? Meeting.Details()
+        let prints = details.voices ?? [:]
+        print("voices: \(prints.keys.sorted()), named: \(details.speakerNames), recognized: \(details.recognized ?? []), people: \(details.people)")
+        for person in model.store.terms where person.voice != nil {
+            for (key, print) in prints.sorted(by: { $0.key < $1.key }) {
+                Swift.print("  distance \(key) to \(person.text): \(String(format: "%.2f", VoicePrints.distance(print, person.voice ?? [])))")
+            }
+        }
+        check("each voice on the call has a print", !prints.isEmpty)
+        if isSecond, let expected = argument(after: "--expect-recognized") {
+            let got = Set((details.recognized ?? []).compactMap { details.speakerNames[$0] })
+            check("voices heard before are named", got == Set(splitAliases(expected)), "\(got.sorted())")
+        }
         print(meeting?.transcript(segments, timestamps: true) ?? "")
         if Meeting.parsePeople(people).count >= 2 {
             check("voices on the call are told apart", Set(segments.filter { $0.track == .system }.map(\.speaker)).count >= 2)
@@ -577,6 +620,20 @@ enum SelfTest {
         check("meeting audio is deleted once the transcript is safe",
             !FileManager.default.fileExists(atPath: Paths.meetingAudioFile(files.call).path)
                 && model.store.meeting(id)?.systemFile == nil)
+
+        guard !isSecond else { return }
+        if let names = argument(after: "--name-voices") {
+            let keys = (model.store.meeting(id)?.details.voices ?? [:]).keys.sorted()
+            for (key, name) in zip(keys, splitAliases(names)) {
+                model.meetings.setSpeakerName(id, speaker: key, name: name)
+            }
+            let learned = model.store.terms.filter { $0.kind == .person && $0.voice != nil }.map(\.text).sorted()
+            check("naming a voice teaches it", learned == splitAliases(names).prefix(keys.count).sorted(), "\(learned)")
+        }
+        if let again = argument(after: "--meeting-again") {
+            print("second call:")
+            await meetingPipelineChecks(model, call: URL(fileURLWithPath: again), mic: nil, people: "", isSecond: true)
+        }
     }
 
     // MARK: Models
@@ -776,6 +833,11 @@ enum SelfTest {
             .environmentObject(model.store)
             .environmentObject(model.settings)
         render(AnyView(sheet), size: NSSize(width: 640, height: 600), to: folder.appendingPathComponent("learn.png"))
+        var chris = VocabularyTerm(text: "Chris", kind: .person)
+        chris.voice = [1, 0]
+        model.store.saveTerms([chris, VocabularyTerm(text: "Dana", kind: .person)])
+        let planning = NewMeetingSheet().environmentObject(model.store).environmentObject(model.meetings)
+        render(AnyView(planning), size: NSSize(width: 480, height: 330), to: folder.appendingPathComponent("new-meeting.png"))
         var fivetran = MacSurvey.Software(key: "fivetran", name: "Fivetran")
         fivetran.isApp = true
         fivetran.said = 12

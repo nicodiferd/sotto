@@ -208,26 +208,53 @@ enum MeetingNotes {
 /// one, the call audio is that person.
 actor SpeakerSeparator {
     private var manager: OfflineDiarizerManager?
-    private var maxSpeakers = 0
+    private var maxSpeakers: Int?
 
-    /// Returns a speaker key ("s1", "s2"...) for each stretch of the call
-    /// audio, numbered in the order the voices are first heard. Downloads the
-    /// models (once) on first use.
-    func speakers(in samples: [Float], maxSpeakers: Int) async throws -> [(start: Double, end: Double, speaker: String)] {
+    struct Voices {
+        /// A speaker key ("s1", "s2"...) for each stretch of the audio,
+        /// numbered in the order the voices are first heard.
+        var spans: [(start: Double, end: Double, speaker: String)] = []
+        /// What each voice sounds like, by speaker key.
+        var prints: [String: [Float]] = [:]
+        /// Seconds each voice spoke.
+        var seconds: [String: Double] = [:]
+    }
+
+    /// Tells the voices in the audio apart. `maxSpeakers` is how many people
+    /// are expected at most; nil lets the audio decide. Downloads the models
+    /// (once) on first use.
+    func voices(in samples: [Float], maxSpeakers: Int?) async throws -> Voices {
         if manager == nil || self.maxSpeakers != maxSpeakers {
-            let config = OfflineDiarizerConfig.default.withSpeakers(max: maxSpeakers)
+            let config = maxSpeakers.map { OfflineDiarizerConfig.default.withSpeakers(max: $0) } ?? .default
             let fresh = OfflineDiarizerManager(config: config)
             try await fresh.prepareModels()
             manager = fresh
             self.maxSpeakers = maxSpeakers
         }
-        guard let manager else { return [] }
+        guard let manager else { return Voices() }
         let result = try await manager.process(audio: samples)
         var keys: [String: String] = [:]
-        return result.segments.sorted { $0.startTimeSeconds < $1.startTimeSeconds }.map { segment in
+        var voices = Voices()
+        var sums: [String: [Float]] = [:]
+        for segment in result.segments.sorted(by: { $0.startTimeSeconds < $1.startTimeSeconds }) {
             if keys[segment.speakerId] == nil { keys[segment.speakerId] = "s\(keys.count + 1)" }
-            return (Double(segment.startTimeSeconds), Double(segment.endTimeSeconds), keys[segment.speakerId]!)
+            let key = keys[segment.speakerId]!
+            voices.spans.append((Double(segment.startTimeSeconds), Double(segment.endTimeSeconds), key))
+            let length = max(0, segment.endTimeSeconds - segment.startTimeSeconds)
+            voices.seconds[key, default: 0] += Double(length)
+            // Longer stretches say more about a voice than a short "yeah".
+            guard !segment.embedding.isEmpty else { continue }
+            var sum = sums[key] ?? [Float](repeating: 0, count: segment.embedding.count)
+            guard sum.count == segment.embedding.count else { continue }
+            let unit = VoicePrints.normalized(segment.embedding)
+            for index in sum.indices { sum[index] += unit[index] * length }
+            sums[key] = sum
         }
+        for (id, print) in result.speakerDatabase ?? [:] {
+            if let key = keys[id], sums[key] == nil, !print.isEmpty { sums[key] = print }
+        }
+        voices.prints = sums.mapValues(VoicePrints.normalized)
+        return voices
     }
 
     /// The voice that talks for most of a transcript segment.
