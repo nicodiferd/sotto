@@ -16,6 +16,7 @@ struct DictionaryView: View {
     @State private var selection = Set<String>()
     @State private var editing: VocabularyTerm?
     @State private var showLearn = false
+    @State private var showSurvey = false
     /// nil shows every kind.
     @State private var filter: VocabularyTerm.Kind?
     @State private var newKind = VocabularyTerm.Kind.term
@@ -52,12 +53,23 @@ struct DictionaryView: View {
                 }
                 .help("Find the words you use in Wispr Flow, Sotto, Claude Code and your project folders")
             }
+            ToolbarItem {
+                Button {
+                    showSurvey = true
+                } label: {
+                    Label("Survey This Mac", systemImage: "desktopcomputer")
+                }
+                .help("Find the software you work with and the words that go with it")
+            }
         }
         .sheet(item: $editing) { term in
             TermEditor(term: term)
         }
         .sheet(isPresented: $showLearn) {
             LearnSheet()
+        }
+        .sheet(isPresented: $showSurvey) {
+            SurveySheet()
         }
     }
 
@@ -553,5 +565,246 @@ struct LearnSheet: View {
         let chosen = suggestions.filter { selected.contains($0.id) }
         store.saveTerms(VocabularyMiner.terms(from: chosen, existing: store.terms))
         dismiss()
+    }
+}
+
+// MARK: - Survey
+
+/// Finds the software on this Mac, lets the user pick what they work with,
+/// and builds a word pack for each. Nothing is added without review.
+struct SurveySheet: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var models: ModelStatus
+    @Environment(\.dismiss) private var dismiss
+
+    private enum Stage {
+        case reading
+        case inventory
+        case building(done: Int, total: Int, current: String)
+        case review
+    }
+
+    @State private var stage = Stage.reading
+    @State private var software: [MacSurvey.Software] = []
+    @State private var counts = VocabularyMiner.Counts()
+    @State private var chosen = Set<String>()
+    @State private var query = ""
+    @State private var showUnmentioned = false
+    @State private var packs: [WordPack.Entry] = []
+    @State private var chosenWords = Set<String>()
+    @State private var building: Task<Void, Never>?
+
+    init() {}
+
+    /// Opens straight on a list (self-test screenshots).
+    init(software: [MacSurvey.Software], packs: [WordPack.Entry] = []) {
+        _software = State(initialValue: software)
+        _chosen = State(initialValue: Set(software.filter { $0.mentions >= 2 && !$0.known }.map(\.id)))
+        _packs = State(initialValue: packs)
+        _chosenWords = State(initialValue: Set(packs.filter(\.used).map(\.id)))
+        _stage = State(initialValue: packs.isEmpty ? .inventory : .review)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Survey this Mac").font(.title2.weight(.semibold))
+            switch stage {
+            case .reading: reading
+            case .inventory: inventory
+            case .building(let done, let total, let current): progress(done, total, current)
+            case .review: review
+            }
+        }
+        .padding(20)
+        .frame(width: 660, height: 620)
+        .task { if software.isEmpty { await read() } }
+    }
+
+    private var reading: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            ProgressView()
+            Text("Looking at your apps, Homebrew tools and project dependencies. Only names are read, and nothing leaves this Mac.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Inventory
+
+    private var shown: [MacSurvey.Software] {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        return software.filter {
+            (showUnmentioned || $0.mentions > 0 || chosen.contains($0.id))
+                && (needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle))
+        }
+    }
+
+    private var inventory: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Tick the software you work with. Sotto adds each name to your Directory and can build the words that go with it.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                TextField("Filter", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+                Toggle("Show software I have not mentioned", isOn: $showUnmentioned)
+                Spacer()
+                Text("\(chosen.count) ticked").foregroundStyle(.secondary)
+            }
+            List(shown) { item in
+                Toggle(isOn: Binding(
+                    get: { chosen.contains(item.id) },
+                    set: { if $0 { chosen.insert(item.id) } else { chosen.remove(item.id) } })
+                ) {
+                    HStack(spacing: 6) {
+                        Text(item.name).fontWeight(.medium)
+                        if item.known {
+                            Text("in your Directory").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(item.evidence)
+                }
+            }
+            .listStyle(.inset(alternatesRowBackgrounds: true))
+            if models.polish != .ready {
+                Label("Word packs need the cleanup model. Load it in Settings, or add just the names.",
+                    systemImage: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add Names Only") {
+                    addNames()
+                    dismiss()
+                }
+                .disabled(chosen.isEmpty)
+                Button("Build Word Packs", action: build)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(chosen.isEmpty || models.polish != .ready)
+            }
+        }
+    }
+
+    // MARK: Packs
+
+    private func progress(_ done: Int, _ total: Int, _ current: String) -> some View {
+        VStack(spacing: 12) {
+            Spacer()
+            ProgressView(value: Double(done), total: Double(max(total, 1)))
+                .frame(width: 320)
+            Text("Building the word pack for \(current) (\(done + 1) of \(total))")
+                .foregroundStyle(.secondary)
+            Button("Stop and Review") {
+                building?.cancel()
+                stage = .review
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var review: some View {
+        let groups = Dictionary(grouping: packs, by: \.software)
+        let names = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("These came from the language model on this Mac, which can be wrong. Words you have said or typed yourself are ticked.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if packs.isEmpty {
+                ContentUnavailableView(
+                    "No words to add", systemImage: "checkmark.circle",
+                    description: Text("The software names were added to your Directory."))
+            } else {
+                HStack {
+                    Text("\(chosenWords.count) of \(packs.count) selected").font(.callout)
+                    Spacer()
+                    Button("Select All") { chosenWords = Set(packs.map(\.id)) }
+                    Button("Select None") { chosenWords.removeAll() }
+                }
+                List {
+                    ForEach(names, id: \.self) { name in
+                        Section(name) {
+                            ForEach(groups[name] ?? []) { entry in
+                                Toggle(isOn: Binding(
+                                    get: { chosenWords.contains(entry.id) },
+                                    set: { if $0 { chosenWords.insert(entry.id) } else { chosenWords.remove(entry.id) } })
+                                ) {
+                                    HStack(spacing: 6) {
+                                        Text(entry.text)
+                                        if entry.used {
+                                            Text("you use this").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            }
+            HStack {
+                Spacer()
+                Button(packs.isEmpty ? "Done" : "Skip") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                if !packs.isEmpty {
+                    Button("Add \(chosenWords.count) Words") {
+                        store.saveTerms(WordPack.terms(from: packs.filter { chosenWords.contains($0.id) }))
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(chosenWords.isEmpty)
+                }
+            }
+        }
+    }
+
+    // MARK: Actions
+
+    private func read() async {
+        let folder = settings.projectsFolder
+        let sources = VocabularyMiner.Sources(projectsFolder: folder)
+        let sotto = store.items.filter { !$0.unreadable && !$0.rawText.isEmpty }
+            .map { VocabularyMiner.SottoText(raw: $0.rawText, delivered: $0.deliveredText) }
+        let (found, counted) = await Task.detached(priority: .userInitiated) {
+            let corpus = VocabularyMiner.read(sources, sotto: sotto)
+            return (MacSurvey.read(projectsFolder: folder), VocabularyMiner.count(corpus))
+        }.value
+        counts = counted
+        software = MacSurvey.rank(found, counts: counted, existing: store.terms)
+        chosen = Set(software.filter { $0.mentions >= 2 && !$0.known }.map(\.id))
+        stage = .inventory
+    }
+
+    private func addNames() {
+        let picked = software.filter { chosen.contains($0.id) }
+        store.saveTerms(MacSurvey.terms(from: picked, existing: store.terms, isEveryday: English.isEveryday))
+    }
+
+    private func build() {
+        addNames()
+        let picked = software.filter { chosen.contains($0.id) }
+        packs = []
+        building = Task {
+            for (index, item) in picked.enumerated() {
+                if Task.isCancelled { return }
+                stage = .building(done: index, total: picked.count, current: item.name)
+                let existing = Set(store.terms.map(\.key)).union(packs.map { VocabularyText.key($0.text) })
+                let pack = await WordPack.build(
+                    for: item.name, existing: existing, counts: counts, cleaner: model.cleaner)
+                if Task.isCancelled { return }
+                packs.append(contentsOf: pack)
+            }
+            chosenWords = Set(packs.filter(\.used).map(\.id))
+            stage = .review
+        }
     }
 }

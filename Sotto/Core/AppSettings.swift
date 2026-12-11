@@ -28,7 +28,13 @@ final class AppSettings: ObservableObject {
         PolishModel(id: "mlx-community/Qwen3.5-2B-MLX-4bit", title: "Qwen3.5 2B, faster (about 1.6 GB)"),
     ]
 
-    private let defaults = UserDefaults.standard
+    /// The self test keeps its own settings, so a test run never changes the user's.
+    private let defaults: UserDefaults = {
+        guard CommandLine.arguments.contains("--selftest"), let scratch = UserDefaults(suiteName: "app.sotto.selftest")
+        else { return .standard }
+        scratch.removePersistentDomain(forName: "app.sotto.selftest")
+        return scratch
+    }()
 
     /// The microphone to record from, by Core Audio device uid. Empty means the system default.
     @Published var microphoneUID: String { didSet { defaults.set(microphoneUID, forKey: "microphoneUID") } }

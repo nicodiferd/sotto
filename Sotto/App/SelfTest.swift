@@ -31,6 +31,7 @@ enum SelfTest {
         sanitizeChecks()
         vocabularyChecks(model)
         directoryChecks()
+        surveyChecks()
         await minerChecks()
         meetingChecks(model)
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
@@ -41,10 +42,13 @@ enum SelfTest {
                 await boostChecks(model, audio: URL(fileURLWithPath: path), words: splitAliases(words))
             }
         }
+        if CommandLine.arguments.contains("--polish"), let id = argument(after: "--model") {
+            model.settings.polishModelID = id
+        }
         if CommandLine.arguments.contains("--mine") { await mineRealSources() }
+        if CommandLine.arguments.contains("--survey") { await surveyRealMac(model) }
         if let folder = argument(after: "--snapshot") { await snapshots(model, to: URL(fileURLWithPath: folder)) }
         if CommandLine.arguments.contains("--polish") {
-            if let id = argument(after: "--model") { model.settings.polishModelID = id }
             await polishChecks(model)
         }
         if let call = argument(after: "--meeting") {
@@ -640,6 +644,72 @@ enum SelfTest {
     /// Prints what "Learn from my data" would suggest from this Mac's Wispr
     /// Flow, Claude Code and project folders. Sotto's own history is left out:
     /// the self test never opens the real Keychain.
+    private static func surveyChecks() {
+        check("package names", MacSurvey.packageName("postgresql@16") == "postgresql"
+            && MacSurvey.packageName("@anthropic-ai/sdk") == "anthropic-ai"
+            && MacSurvey.packageName("ghcr.io/immich-app/immich-server:release") == "immich-server")
+        check("python requirement names", MacSurvey.pythonRequirement("pandas>=2.0  # data") == "pandas"
+            && MacSurvey.pythonRequirement("-r base.txt") == nil)
+        let root = Paths.root.appendingPathComponent("survey", isDirectory: true)
+        let project = root.appendingPathComponent("projects/app", isDirectory: true)
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        try? FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: apps.appendingPathComponent("Fivetran.app"), withIntermediateDirectories: true)
+        try? #"{"dependencies":{"drizzle-orm":"1","@types/node":"1"},"devDependencies":{"vitest":"1"}}"#
+            .write(to: project.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        try? "snowflake-connector-python==3.1\n# note\n".write(
+            to: project.appendingPathComponent("requirements.txt"), atomically: true, encoding: .utf8)
+        try? "services:\n  db:\n    image: postgres:16\n".write(
+            to: project.appendingPathComponent("compose.yml"), atomically: true, encoding: .utf8)
+        let found = MacSurvey.read(
+            projectsFolder: root.appendingPathComponent("projects"), appFolders: [apps], brewPrefixes: [])
+        check("survey reads apps and manifests",
+            Set(found.keys) == ["fivetran", "drizzleorm", "vitest", "snowflakeconnectorpython", "postgres"],
+            "\(found.keys.sorted())")
+        try? #"{"dependencies":{"next":"1","wait-on":"1"}}"#
+            .write(to: project.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        let plain = MacSurvey.read(
+            projectsFolder: root.appendingPathComponent("projects"), appFolders: [], brewPrefixes: [])
+        let kept = MacSurvey.rank(plain, counts: VocabularyMiner.Counts(), existing: []).map(\.key)
+        check("packages named with ordinary words are left out",
+            !kept.contains("next") && !kept.contains("waiton") && kept.contains("postgres"), "\(kept)")
+        var corpus = VocabularyMiner.Corpus()
+        corpus.spoken = [
+            "The Fivetran connector for Snowflake failed again", "Check the Fivetran connector sync",
+            "Lunch was good today",
+        ]
+        let counts = VocabularyMiner.count(corpus)
+        let ranked = MacSurvey.rank(found, counts: counts, existing: [])
+        check("survey ranks what is talked about first", ranked.first?.name == "Fivetran" && ranked.first?.said == 2)
+        let parsed = WordPack.parse("- HVR\n2. dbt Core\n`Fivetran Transformations`\nthis line is a whole sentence about it\nHVR\n")
+        check("word pack lines are cleaned", parsed == ["HVR", "dbt Core", "Fivetran Transformations"], "\(parsed)")
+        check("an unknown software gives no pack", WordPack.parse("UNKNOWN").isEmpty)
+    }
+
+    /// `--survey` lists the software found on this Mac; with `--polish` it
+    /// also builds word packs for the most talked about, or for `--packs "A,B"`.
+    private static func surveyRealMac(_ model: AppModel) async {
+        let folder = AppSettings.shared.projectsFolder
+        let sources = VocabularyMiner.Sources(projectsFolder: folder)
+        let corpus = await Task.detached { VocabularyMiner.read(sources, sotto: []) }.value
+        let counts = await Task.detached { VocabularyMiner.count(corpus) }.value
+        let found = await Task.detached { MacSurvey.read(projectsFolder: folder) }.value
+        let ranked = MacSurvey.rank(found, counts: counts, existing: [])
+        print("\(ranked.count) pieces of software, \(ranked.filter { $0.mentions > 0 }.count) mentioned")
+        for item in ranked.prefix(80) { print("  \(item.name)  \(item.evidence)") }
+        guard CommandLine.arguments.contains("--polish") else { return }
+        await model.loadPolishModel()
+        guard model.models.polish == .ready else { return }
+        print("word packs by \(await model.cleaner.loadedModelID ?? "no model")")
+        let named = splitAliases(argument(after: "--packs") ?? "")
+        let chosen = named.isEmpty ? ranked.prefix(6).map(\.name) : named
+        for name in chosen {
+            let started = Date()
+            let pack = await WordPack.build(for: name, existing: [], counts: counts, cleaner: model.cleaner)
+            print("pack \(name) (\(String(format: "%.1f", Date().timeIntervalSince(started))) s): \(pack.map { $0.used ? $0.text + "*" : $0.text }.joined(separator: ", "))")
+        }
+    }
+
     private static func mineRealSources() async {
         let started = Date()
         let sources = VocabularyMiner.Sources(projectsFolder: AppSettings.shared.projectsFolder)
@@ -682,6 +752,30 @@ enum SelfTest {
             .environmentObject(model.store)
             .environmentObject(model.settings)
         render(AnyView(sheet), size: NSSize(width: 640, height: 600), to: folder.appendingPathComponent("learn.png"))
+        var fivetran = MacSurvey.Software(key: "fivetran", name: "Fivetran")
+        fivetran.isApp = true
+        fivetran.said = 12
+        var snowflake = MacSurvey.Software(key: "snowflake", name: "Snowflake")
+        snowflake.projects = 3
+        snowflake.said = 4
+        snowflake.typed = 9
+        var proxmox = MacSurvey.Software(key: "proxmox", name: "Proxmox")
+        proxmox.isTool = true
+        proxmox.typed = 6
+        proxmox.known = true
+        for (name, sheet) in [
+            ("survey.png", SurveySheet(software: [fivetran, snowflake, proxmox])),
+            ("survey-packs.png", SurveySheet(software: [fivetran, snowflake], packs: [
+                .init(software: "Fivetran", text: "HVR", used: true),
+                .init(software: "Fivetran", text: "Quickstart", used: false),
+                .init(software: "Snowflake", text: "Snowpipe", used: true),
+                .init(software: "Snowflake", text: "Snowsight", used: false),
+            ])),
+        ] {
+            let view = sheet.environmentObject(model).environmentObject(model.store)
+                .environmentObject(model.settings).environmentObject(model.models)
+            render(AnyView(view), size: NSSize(width: 660, height: 620), to: folder.appendingPathComponent(name))
+        }
         model.store.deleteTerms(Set(model.store.terms.map(\.id)))
         model.store.deleteMeeting(meetingID)
         print("snapshots: \(folder.path)")

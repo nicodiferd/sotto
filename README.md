@@ -65,7 +65,7 @@ When you start dictating, Sotto pauses Spotify or Apple Music if it is playing, 
 
 ### Dictionary
 
-The Dictionary tab holds the names and terms you use that a speech model would not know (project names, products, people), each with the ways Sotto has misheard it ("Zedi", misheard as "Zeti"). Every dictation goes through three layers:
+The Directory tab holds the people, companies, software and terms you mention that a speech model would not know, each with the ways Sotto has misheard it ("Zedi", misheard as "Zeti"). Survey This Mac finds the software you work with (apps, Homebrew tools, project dependencies; names only, nothing leaves the Mac) and suggests the words that go with each. In History, Correct lets you fix a dictation by hand, and Sotto offers to remember each word you changed. Every dictation goes through three layers:
 
 1. **Listening.** A second small model listens for your dictionary words in the same audio, and a transcript word is swapped for a dictionary word only when the audio supports it. Needs the 100 MB model above, downloaded the first time your dictionary has words. Turn it off under Settings, Dictionary.
 2. **Spelling rules.** Misheard spellings are rewritten to your spelling, as whole words, in any letter case. Names that are not everyday English also get their capitals fixed ("zedi" becomes "Zedi"); lowercase terms never lower a capital.

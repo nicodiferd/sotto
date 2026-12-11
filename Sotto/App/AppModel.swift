@@ -181,7 +181,19 @@ final class AppModel: ObservableObject {
     }
 
     private func applyVocabulary() async {
-        let terms = settings.vocabularyBoost ? store.terms.filter(\.enabled) : []
+        // The speech model listens for a limited number of words, so the ones
+        // the user chose or corrected come first, and word pack entries last.
+        func rank(_ term: VocabularyTerm) -> Int {
+            if !term.pack.isEmpty { return 3 }
+            switch term.source {
+            case .manual, .corrections: return 0
+            case .wisprFlow, .sotto: return 1
+            default: return 2
+            }
+        }
+        let enabled = store.terms.filter(\.enabled).enumerated()
+            .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+        let terms = settings.vocabularyBoost ? enabled : []
         do {
             models.boostedTerms = try await transcriber.setVocabulary(terms)
         } catch {
