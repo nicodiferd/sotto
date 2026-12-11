@@ -1,0 +1,33 @@
+# Sotto
+
+Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md` is the user guide, `MASTER_PROMPT.md` the original spec and its non-negotiable guarantees (section 2). Remote: `nicodiferd/sotto` (private).
+
+<!-- gstack:verify: xcodegen generate && xcodebuild -project Sotto.xcodeproj -scheme Sotto -configuration Debug -derivedDataPath build -destination 'platform=macOS,arch=arm64' -skipMacroValidation -skipPackagePluginValidation -quiet build && build/Build/Products/Debug/Sotto.app/Contents/MacOS/Sotto --selftest -->
+
+## Build and verify
+
+- Build with `xcodebuild` (command in the verify line above). `swift build` does not work (MLX needs the Metal toolchain). SourceKit "No such module" diagnostics in the editor are noise; trust the xcodebuild result.
+- `Sotto --selftest` runs on a throwaway folder and key. Extras: `--audio <file> --vocab "A,B"` (speech and dictionary boosting), `--polish` (cleanup model, about 3 GB, cached in `~/.cache/huggingface`), `--mine` (prints Learn suggestions from real Wispr Flow, Claude Code and project data), `--snapshot <dir>` (renders tabs to PNG).
+- Meetings: `--selftest --meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"] [--polish]` runs files through the meeting pipeline. Live system audio capture cannot be self tested: it needs a real call. `Sotto --meetings [--notes|--transcript|--draft-notes]` reads the real history, read-only.
+- UI checks: no browser tool. Use `--snapshot` and read the PNGs. Renders are light mode and offscreen; the sidebar material and toolbar do not appear in them.
+- Test speech: `say -v Samantha -o file.aiff "..."` works as `--audio` input.
+
+## Rules
+
+- Never log what the user said. FluidAudio logs transcripts at debug and info level, so `AppModel` caps `AppLogger.minimumLevel` at `.warning`; keep it.
+- Never censor the user's words. `Cleaner.censors` rejects a cleanup that drops or masks swearing; keep it when changing the cleanup prompt.
+- `raw_text` is never overwritten. Dictionary fixes and cleanup only ever produce `clean_text`.
+- The self test never opens the real Keychain or history. `Sotto --learn` does (like a normal launch), and refuses to write if existing history is unreadable.
+- Meeting audio lives in `meetings/`, not `audio/`: the dictation sweep deletes anything in `audio/` that no dictation row points to.
+- Reading other apps' data (Wispr Flow `flow.sqlite`, `~/.claude`) is read-only. Do not leave copies of it on disk.
+
+## Running app
+
+- The user runs the Debug build from `build/Build/Products/Debug/Sotto.app`. Rebuilding while it runs is fine; relaunch to pick up changes.
+- The app reads the dictionary at launch. Quit it (`osascript -e 'tell application id "app.sotto.Sotto" to quit'`) before `Sotto --learn`, then `open` it again.
+
+## Gotchas
+
+- Wispr Flow's database is WAL. A read-only open fails while Wispr Flow is closed (no `-shm`), so the miner falls back to `immutable=1`.
+- `NSSpellChecker` accepts capitalized words macOS learned from the user ("Zedi"), so everyday-word checks use the lowercase form plus `/usr/share/dict/words` and `propernames`.
+- `.fixedSize(horizontal: false, vertical: true)` on text outside a ScrollView inflates the window's minimum height.

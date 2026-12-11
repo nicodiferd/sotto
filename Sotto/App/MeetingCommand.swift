@@ -1,0 +1,79 @@
+import Foundation
+
+/// `Sotto --meetings` reads recorded meetings from the terminal, then quits.
+/// Read-only. Uses the real history and Keychain key, like a normal launch.
+///
+///     Sotto --meetings                        list meetings, newest first
+///     Sotto --meetings --notes [id]           print a meeting's notes (the newest by default)
+///     Sotto --meetings --transcript [id]      print its transcript with timestamps
+///     Sotto --meetings --draft-notes [id] [--with "Ana, Ben"]
+///                                             write notes again and print them, saving nothing
+///
+/// `id` is the start of a meeting id, as shown in the list.
+@MainActor
+enum MeetingCommand {
+    static var isRequested: Bool { CommandLine.arguments.contains("--meetings") }
+
+    private static func value(after flag: String) -> String? {
+        let args = CommandLine.arguments
+        guard let index = args.firstIndex(of: flag), index + 1 < args.count, !args[index + 1].hasPrefix("--")
+        else { return nil }
+        return args[index + 1]
+    }
+
+    static func run(model: AppModel) async -> Int32 {
+        let store = model.store
+        let args = CommandLine.arguments
+        let wantsNotes = args.contains("--notes")
+        let wantsTranscript = args.contains("--transcript")
+        let wantsDraft = args.contains("--draft-notes")
+        guard wantsNotes || wantsTranscript || wantsDraft else {
+            if store.meetings.isEmpty { print("No meetings yet.") }
+            for meeting in store.meetings {
+                let segments = store.segments(of: meeting.id)
+                let words = segments.spoken.reduce(0) { $0 + $1.text.wordCount }
+                let people = meeting.details.people.isEmpty ? "nobody named" : meeting.details.people.joined(separator: ", ")
+                print(
+                    "\(meeting.id.prefix(8))  \(meeting.createdAt.formatted(date: .abbreviated, time: .shortened))  "
+                        + "\(formatDuration(meeting.duration))  \(meeting.status.rawValue)  \(meeting.title)  "
+                        + "[with: \(people); \(words) words; notes: \(meeting.details.notes == nil ? "no" : "yes")]")
+            }
+            return 0
+        }
+        let prefix = (value(after: "--notes") ?? value(after: "--transcript") ?? value(after: "--draft-notes") ?? "")
+            .uppercased()
+        guard let meeting = store.meetings.first(where: { prefix.isEmpty || $0.id.hasPrefix(prefix) }) else {
+            print("No meeting matches.")
+            return 1
+        }
+        guard !meeting.unreadable else {
+            print("This meeting cannot be read with the current key.")
+            return 1
+        }
+        print(meeting.title)
+        if wantsNotes { print("\n" + (meeting.details.notes ?? "(no notes)")) }
+        if wantsTranscript { print("\n" + meeting.transcript(store.segments(of: meeting.id), timestamps: true)) }
+        if wantsDraft {
+            var draft = meeting
+            if let people = value(after: "--with") { draft.details.people = Meeting.parsePeople(people) }
+            await model.loadPolishModel()
+            guard model.models.polish == .ready else {
+                print("The polish model could not be loaded.")
+                return 1
+            }
+            let material = MeetingNotes.material(
+                draft, store.segments(of: meeting.id), terms: store.terms, me: model.settings.meetingName)
+            let started = Date()
+            do {
+                let notes = try await MeetingNotes.write(
+                    transcript: material.transcript, people: material.people, cleaner: model.cleaner)
+                print("\n" + notes)
+                print("\n(\(Int(Date().timeIntervalSince(started))) s, nothing saved)")
+            } catch {
+                print(error.localizedDescription)
+                return 1
+            }
+        }
+        return 0
+    }
+}

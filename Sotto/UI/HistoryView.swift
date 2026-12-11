@@ -1,0 +1,213 @@
+import SwiftUI
+
+struct HistoryView: View {
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var controller: DictationController
+
+    @State private var query = ""
+    @State private var selection: String?
+
+    private var results: [Dictation] { store.search(query) }
+
+    var body: some View {
+        HSplitView {
+            list
+                .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
+            detail
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle("History")
+        .searchable(text: $query, placement: .toolbar, prompt: "Search everything you have said")
+    }
+
+    private var list: some View {
+        Group {
+            if results.isEmpty {
+                ContentUnavailableView(
+                    query.isEmpty ? "No dictations yet" : "No matches",
+                    systemImage: query.isEmpty ? "waveform" : "magnifyingglass",
+                    description: Text(
+                        query.isEmpty
+                            ? "Press \(Hotkeys.dictateDescription) and speak. Everything you dictate is kept here."
+                            : "Nothing in your history matches \u{201C}\(query)\u{201D}."))
+            } else {
+                List(results, selection: $selection) { item in
+                    HistoryRow(item: item).tag(item.id)
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let id = selection, let item = store.item(id) {
+            DictationDetail(item: item) { selection = nil }
+                .id(item.id)
+        } else {
+            ContentUnavailableView(
+                "Select a dictation",
+                systemImage: "text.quote",
+                description: Text("The corrected text and what you originally said are kept separately."))
+        }
+    }
+}
+
+private struct HistoryRow: View {
+    let item: Dictation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(preview)
+                .lineLimit(2)
+                .foregroundStyle(item.status == .done ? .primary : .secondary)
+            HStack(spacing: 6) {
+                Text(item.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                if let app = item.targetApp { Text("· \(app)") }
+                Spacer()
+                if item.recovered { Badge(text: "Recovered", color: Theme.accent) }
+                if item.status == .failed { Badge(text: item.error == "Cancelled" ? "Cancelled" : "Failed", color: Theme.warning) }
+                if !item.status.isFinished { Badge(text: "In progress", color: .secondary) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var preview: String {
+        if item.unreadable { return "Encrypted with a different key" }
+        let text = item.deliveredText
+        if !text.isEmpty { return text }
+        return item.error ?? "No text yet"
+    }
+}
+
+private struct Badge: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
+    }
+}
+
+private struct DictationDetail: View {
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var controller: DictationController
+    @EnvironmentObject private var models: ModelStatus
+
+    let item: Dictation
+    let onDelete: () -> Void
+    @State private var confirmDelete = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                meta
+                if let error = item.error, item.status == .failed {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.warning)
+                }
+                if let clean = item.cleanText {
+                    TextBlock(title: "Corrected", caption: "What was put on your clipboard", text: clean)
+                }
+                if !item.rawText.isEmpty {
+                    TextBlock(
+                        title: "Original",
+                        caption: item.cleanText == nil
+                            ? "Exactly what the speech model heard. This is what was delivered."
+                            : "Exactly what the speech model heard, before any correction",
+                        text: item.rawText)
+                }
+                actions
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .confirmationDialog("Delete this dictation?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                store.delete(item.id)
+                onDelete()
+            }
+        } message: {
+            Text("The text and any saved audio are removed from this Mac. Existing backups still contain it until they rotate out.")
+        }
+    }
+
+    private var meta: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.createdAt, format: .dateTime.weekday(.wide).month(.wide).day().hour().minute())
+                .font(.title3.weight(.semibold))
+            Text(metaLine)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var metaLine: String {
+        var parts = ["\(item.wordCount) words", formatDuration(item.duration)]
+        if let app = item.targetApp { parts.append("in \(app)") }
+        if item.pasted { parts.append("pasted") }
+        if item.recovered { parts.append("recovered after a crash") }
+        if item.audioFile != nil { parts.append("audio saved") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var actions: some View {
+        HStack {
+            if !item.rawText.isEmpty {
+                Button("Polish Again") { controller.repolish(item.id) }
+                    .disabled((models.polish != .ready && store.terms.isEmpty) || controller.phase.isBusy)
+                    .help("Apply your dictionary and run grammar cleanup again on the original")
+            }
+            if item.audioFile != nil {
+                Button(item.rawText.isEmpty ? "Transcribe" : "Transcribe Again") { controller.retranscribe(item.id) }
+                    .disabled(models.speech != .ready || controller.phase.isBusy)
+                    .help("Transcribe the saved audio")
+            }
+            Spacer()
+            Button("Delete", role: .destructive) { confirmDelete = true }
+        }
+    }
+}
+
+private struct TextBlock: View {
+    let title: String
+    let caption: String
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(.headline)
+                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        OutputService.copy(text)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_200_000_000)
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .accessibilityLabel("Copy \(title.lowercased()) text")
+                }
+                Text(text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}

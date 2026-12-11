@@ -1,0 +1,125 @@
+import Foundation
+
+/// User preferences. Nothing secret is stored here: the encryption key lives
+/// in the Keychain and transcripts live in the encrypted database.
+@MainActor
+final class AppSettings: ObservableObject {
+    static let shared = AppSettings()
+
+    enum HotkeyMode: String, CaseIterable, Identifiable {
+        case hold, toggle
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .hold: return "Hold to talk"
+            case .toggle: return "Press to start, press to stop"
+            }
+        }
+    }
+
+    enum AudioRetention: String, CaseIterable, Identifiable {
+        case untilTranscribed, thirtyDays, forever
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .untilTranscribed: return "Delete once the text is saved"
+            case .thirtyDays: return "Keep for 30 days"
+            case .forever: return "Keep forever"
+            }
+        }
+    }
+
+    struct PolishModel: Identifiable, Hashable {
+        let id: String
+        let title: String
+    }
+
+    static let polishModels = [
+        PolishModel(id: "mlx-community/Qwen3.5-4B-MLX-4bit", title: "Qwen3.5 4B, best quality (about 3 GB)"),
+        PolishModel(id: "mlx-community/Qwen3.5-2B-MLX-4bit", title: "Qwen3.5 2B, faster (about 1.6 GB)"),
+    ]
+
+    private let defaults = UserDefaults.standard
+
+    @Published var hotkeyMode: HotkeyMode { didSet { defaults.set(hotkeyMode.rawValue, forKey: "hotkeyMode") } }
+    /// Left Control + Left Option as a dictation trigger, alongside any custom shortcut.
+    @Published var modifierChordEnabled: Bool {
+        didSet { defaults.set(modifierChordEnabled, forKey: "modifierChordEnabled") }
+    }
+    @Published var playSounds: Bool { didSet { defaults.set(playSounds, forKey: "playSounds") } }
+    @Published var autoPaste: Bool { didSet { defaults.set(autoPaste, forKey: "autoPaste") } }
+    @Published var cleanupEnabled: Bool { didSet { defaults.set(cleanupEnabled, forKey: "cleanupEnabled") } }
+    @Published var polishModelID: String { didSet { defaults.set(polishModelID, forKey: "polishModelID") } }
+    @Published var audioRetention: AudioRetention {
+        didSet { defaults.set(audioRetention.rawValue, forKey: "audioRetention") }
+    }
+    @Published var backupsEnabled: Bool { didSet { defaults.set(backupsEnabled, forKey: "backupsEnabled") } }
+    @Published var backupFolderPath: String { didSet { defaults.set(backupFolderPath, forKey: "backupFolderPath") } }
+    @Published var backupKeepCount: Int { didSet { defaults.set(backupKeepCount, forKey: "backupKeepCount") } }
+    @Published var hasLaunchedBefore: Bool { didSet { defaults.set(hasLaunchedBefore, forKey: "hasLaunchedBefore") } }
+    /// Pause Spotify and Apple Music while the microphone is open.
+    @Published var pauseMediaWhileDictating: Bool {
+        didSet { defaults.set(pauseMediaWhileDictating, forKey: "pauseMediaWhileDictating") }
+    }
+    /// Listen for dictionary words during transcription (needs the 100 MB helper model).
+    @Published var vocabularyBoost: Bool { didSet { defaults.set(vocabularyBoost, forKey: "vocabularyBoost") } }
+    /// Folder whose project names "Learn from my data" reads. Empty means ~/Developer.
+    @Published var projectsFolderPath: String {
+        didSet { defaults.set(projectsFolderPath, forKey: "projectsFolderPath") }
+    }
+
+    /// What meeting notes call the user. The transcript itself says "Me".
+    @Published var meetingName: String { didSet { defaults.set(meetingName, forKey: "meetingName") } }
+
+    private init() {
+        defaults.register(defaults: [
+            "modifierChordEnabled": true,
+            "playSounds": true,
+            "autoPaste": true,
+            "cleanupEnabled": true,
+            "backupsEnabled": true,
+            "backupKeepCount": 30,
+            "pauseMediaWhileDictating": true,
+            "vocabularyBoost": true,
+        ])
+        hotkeyMode = HotkeyMode(rawValue: defaults.string(forKey: "hotkeyMode") ?? "") ?? .hold
+        modifierChordEnabled = defaults.bool(forKey: "modifierChordEnabled")
+        playSounds = defaults.bool(forKey: "playSounds")
+        autoPaste = defaults.bool(forKey: "autoPaste")
+        cleanupEnabled = defaults.bool(forKey: "cleanupEnabled")
+        polishModelID = defaults.string(forKey: "polishModelID") ?? AppSettings.polishModels[0].id
+        audioRetention = AudioRetention(rawValue: defaults.string(forKey: "audioRetention") ?? "") ?? .untilTranscribed
+        backupsEnabled = defaults.bool(forKey: "backupsEnabled")
+        backupFolderPath = defaults.string(forKey: "backupFolderPath") ?? ""
+        backupKeepCount = max(1, defaults.integer(forKey: "backupKeepCount"))
+        hasLaunchedBefore = defaults.bool(forKey: "hasLaunchedBefore")
+        pauseMediaWhileDictating = defaults.bool(forKey: "pauseMediaWhileDictating")
+        vocabularyBoost = defaults.bool(forKey: "vocabularyBoost")
+        projectsFolderPath = defaults.string(forKey: "projectsFolderPath") ?? ""
+        meetingName = defaults.string(forKey: "meetingName")
+            ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+    }
+
+    var projectsFolder: URL {
+        if !projectsFolderPath.isEmpty { return URL(fileURLWithPath: projectsFolderPath, isDirectory: true) }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer", isDirectory: true)
+    }
+
+    var backupFolder: URL {
+        backupFolderPath.isEmpty ? Paths.defaultBackupDir : URL(fileURLWithPath: backupFolderPath, isDirectory: true)
+    }
+
+    /// Remembers that a polish model finished downloading, so later launches
+    /// can load it without asking.
+    func isPolishModelDownloaded(_ id: String) -> Bool {
+        (defaults.stringArray(forKey: "downloadedPolishModels") ?? []).contains(id)
+    }
+
+    func markPolishModelDownloaded(_ id: String) {
+        var list = defaults.stringArray(forKey: "downloadedPolishModels") ?? []
+        if !list.contains(id) {
+            list.append(id)
+            defaults.set(list, forKey: "downloadedPolishModels")
+        }
+    }
+}

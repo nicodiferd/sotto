@@ -1,0 +1,348 @@
+import Foundation
+
+/// One recorded call: who was on it, what was said, and the notes written from it.
+struct Meeting: Identifiable, Hashable {
+    enum Status: String {
+        case recording, finishing, done, failed
+
+        var isFinished: Bool { self == .done || self == .failed }
+    }
+
+    /// The text that is sealed as one blob. Nothing in here reaches disk in the clear.
+    struct Details: Codable, Hashable {
+        var title = ""
+        /// True until the user types a title, so naming the people can still rename it.
+        var autoTitle = true
+        /// The other people on the call, as typed.
+        var people: [String] = []
+        /// Names the user gave to speakers, by speaker key.
+        var speakerNames: [String: String] = [:]
+        var notes: String?
+        var notesModel: String?
+    }
+
+    let id: String
+    var createdAt: Date
+    var duration: Double = 0
+    var status: Status = .recording
+    var details = Details()
+    var micFile: String?
+    var systemFile: String?
+    var sttModel: String?
+    var recovered = false
+    var error: String?
+    /// True when the row exists but could not be decrypted with the current key.
+    var unreadable = false
+
+    var title: String { details.title.isEmpty ? Meeting.defaultTitle(createdAt) : details.title }
+
+    static func defaultTitle(_ date: Date) -> String {
+        "Meeting, " + date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
+    static func title(with people: [String], at date: Date) -> String {
+        switch people.count {
+        case 0: return defaultTitle(date)
+        case 1: return "Meeting with \(people[0])"
+        case 2: return "Meeting with \(people[0]) and \(people[1])"
+        default: return "Meeting with \(people[0]) and \(people.count - 1) others"
+        }
+    }
+
+    /// Splits "Chris, Dana and Sam" into names.
+    static func parsePeople(_ text: String) -> [String] {
+        text.replacingOccurrences(of: " and ", with: ",")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// The name shown for a speaker key.
+    func name(for speaker: String) -> String {
+        if let custom = details.speakerNames[speaker], !custom.isEmpty { return custom }
+        switch speaker {
+        case MeetingSegment.me: return "Me"
+        case MeetingSegment.them:
+            if details.people.count == 1 { return details.people[0] }
+            return details.people.isEmpty ? "Them" : "Others"
+        default:
+            if speaker.hasPrefix("s"), let number = Int(speaker.dropFirst()) { return "Speaker \(number)" }
+            return speaker
+        }
+    }
+}
+
+/// One stretch of speech, exactly as the speech model heard it.
+struct MeetingSegment: Identifiable, Hashable {
+    enum Track: Int {
+        /// The user's microphone.
+        case mic = 0
+        /// What the Mac was playing: everyone else on the call.
+        case system = 1
+    }
+
+    static let me = "me"
+    static let them = "them"
+
+    let id: String
+    let meetingID: String
+    var track: Track
+    /// "me", "them", or "s1", "s2"... once voices on the call were told apart.
+    var speaker: String
+    /// Seconds from the start of the meeting.
+    var start: Double
+    var end: Double
+    var text: String
+    /// The microphone picked up the call from the speakers. Kept, but hidden.
+    var echo = false
+}
+
+extension Array where Element == MeetingSegment {
+    /// What is shown and summarized: in time order, without speaker echoes.
+    var spoken: [MeetingSegment] {
+        filter { !$0.echo }.sorted { ($0.start, $0.track.rawValue) < ($1.start, $1.track.rawValue) }
+    }
+}
+
+extension Meeting {
+    /// Consecutive segments by one speaker, joined into a turn.
+    struct Turn: Identifiable, Hashable {
+        let id: String
+        let speaker: String
+        let start: Double
+        var text: String
+    }
+
+    static func turns(_ segments: [MeetingSegment]) -> [Turn] {
+        var turns: [Turn] = []
+        for segment in segments.spoken {
+            if let last = turns.last, last.speaker == segment.speaker, segment.start - last.start < 90 {
+                turns[turns.count - 1].text += " " + segment.text
+            } else {
+                turns.append(Turn(id: segment.id, speaker: segment.speaker, start: segment.start, text: segment.text))
+            }
+        }
+        return turns
+    }
+
+    /// Plain text for the clipboard and for the notes model: "Name: what they said".
+    func transcript(_ segments: [MeetingSegment], timestamps: Bool = false) -> String {
+        Meeting.turns(segments).map { turn in
+            let stamp = timestamps ? "[\(formatClock(turn.start))] " : ""
+            return "\(stamp)\(name(for: turn.speaker)): \(turn.text)"
+        }
+        .joined(separator: "\n")
+    }
+}
+
+/// 75 seconds reads as "1:15", an hour and a bit as "1:02:03".
+func formatClock(_ seconds: Double) -> String {
+    let total = max(0, Int(seconds))
+    let (hours, minutes, secs) = (total / 3600, total % 3600 / 60, total % 60)
+    if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, secs) }
+    return String(format: "%d:%02d", minutes, secs)
+}
+
+// MARK: Storage
+
+extension Store {
+    static let meetingSchema = """
+        CREATE TABLE IF NOT EXISTS meeting (
+            id TEXT PRIMARY KEY,
+            created_at REAL NOT NULL,
+            duration REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            details_enc BLOB,
+            mic_file TEXT,
+            system_file TEXT,
+            stt_model TEXT,
+            recovered INTEGER NOT NULL DEFAULT 0,
+            error TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_meeting_created ON meeting(created_at DESC);
+        CREATE TABLE IF NOT EXISTS meeting_segment (
+            id TEXT PRIMARY KEY,
+            meeting_id TEXT NOT NULL,
+            track INTEGER NOT NULL,
+            speaker TEXT NOT NULL,
+            start REAL NOT NULL,
+            end REAL NOT NULL,
+            echo INTEGER NOT NULL DEFAULT 0,
+            text_enc BLOB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_segment_meeting ON meeting_segment(meeting_id, start);
+        """
+
+    func reloadMeetings() throws {
+        let vault = self.vault
+        meetings = try db.query(
+            """
+            SELECT id, created_at, duration, status, details_enc, mic_file, system_file, stt_model, recovered, error
+            FROM meeting ORDER BY created_at DESC
+            """
+        ) { row in
+            let id = row.text(0) ?? ""
+            var meeting = Meeting(id: id, createdAt: Date(timeIntervalSince1970: row.real(1)))
+            meeting.duration = row.real(2)
+            meeting.status = Meeting.Status(rawValue: row.text(3) ?? "") ?? .failed
+            if let blob = row.blob(4) {
+                if let data = try? vault.open(blob, context: id + ":meeting"),
+                    let details = try? JSONDecoder().decode(Meeting.Details.self, from: data)
+                {
+                    meeting.details = details
+                } else {
+                    meeting.unreadable = true
+                }
+            }
+            meeting.micFile = row.text(5)
+            meeting.systemFile = row.text(6)
+            meeting.sttModel = row.text(7)
+            meeting.recovered = row.int(8) != 0
+            meeting.error = row.text(9)
+            return meeting
+        }
+        var grouped: [String: [MeetingSegment]] = [:]
+        let rows = try db.query(
+            "SELECT id, meeting_id, track, speaker, start, end, echo, text_enc FROM meeting_segment ORDER BY start"
+        ) { row -> MeetingSegment? in
+            guard let id = row.text(0), let meetingID = row.text(1), let blob = row.blob(7),
+                let text = try? vault.openString(blob, context: id + ":segment")
+            else { return nil }
+            return MeetingSegment(
+                id: id, meetingID: meetingID, track: MeetingSegment.Track(rawValue: Int(row.int(2))) ?? .system,
+                speaker: row.text(3) ?? MeetingSegment.them, start: row.real(4), end: row.real(5), text: text,
+                echo: row.int(6) != 0)
+        }
+        for segment in rows.compactMap({ $0 }) {
+            grouped[segment.meetingID, default: []].append(segment)
+        }
+        meetingSegments = grouped
+    }
+
+    func meeting(_ id: String) -> Meeting? {
+        meetings.first { $0.id == id }
+    }
+
+    func segments(of id: String) -> [MeetingSegment] {
+        meetingSegments[id] ?? []
+    }
+
+    /// Case-insensitive search over titles, people, notes and everything said.
+    func searchMeetings(_ query: String) -> [Meeting] {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return meetings }
+        return meetings.filter { meeting in
+            meeting.title.localizedCaseInsensitiveContains(needle)
+                || meeting.details.people.contains { $0.localizedCaseInsensitiveContains(needle) }
+                || (meeting.details.notes?.localizedCaseInsensitiveContains(needle) ?? false)
+                || segments(of: meeting.id).contains { $0.text.localizedCaseInsensitiveContains(needle) }
+        }
+    }
+
+    /// Called before any audio is captured, so a row always exists.
+    @discardableResult
+    func beginMeeting(id: String, micFile: String, systemFile: String) throws -> Meeting {
+        var meeting = Meeting(id: id, createdAt: Date())
+        meeting.micFile = micFile
+        meeting.systemFile = systemFile
+        try persist(meeting)
+        meetings.insert(meeting, at: 0)
+        return meeting
+    }
+
+    /// Applies a change and commits it to disk before returning.
+    func updateMeeting(_ id: String, _ mutate: (inout Meeting) -> Void) {
+        guard let index = meetings.firstIndex(where: { $0.id == id }) else { return }
+        var meeting = meetings[index]
+        guard !meeting.unreadable else { return }
+        mutate(&meeting)
+        guard meeting != meetings[index] else { return }
+        do {
+            try persist(meeting)
+            meetings[index] = meeting
+        } catch {
+            NSLog("Sotto: could not save a meeting update (%@)", String(describing: type(of: error)))
+        }
+    }
+
+    private func persist(_ meeting: Meeting) throws {
+        let details = try vault.seal(try JSONEncoder().encode(meeting.details), context: meeting.id + ":meeting")
+        try db.run(
+            """
+            INSERT OR REPLACE INTO meeting
+            (id, created_at, duration, status, details_enc, mic_file, system_file, stt_model, recovered, error)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(meeting.id), .real(meeting.createdAt.timeIntervalSince1970), .real(meeting.duration),
+                .text(meeting.status.rawValue), .blob(details), .optional(meeting.micFile),
+                .optional(meeting.systemFile), .optional(meeting.sttModel), .bool(meeting.recovered),
+                .optional(meeting.error),
+            ])
+    }
+
+    /// Commits one piece of the transcript. Returns false when it could not be saved.
+    @discardableResult
+    func addSegment(_ segment: MeetingSegment) -> Bool {
+        do {
+            try persist(segment)
+        } catch {
+            NSLog("Sotto: could not save part of a meeting (%@)", String(describing: type(of: error)))
+            return false
+        }
+        var list = meetingSegments[segment.meetingID] ?? []
+        let index = list.firstIndex { $0.start > segment.start } ?? list.count
+        list.insert(segment, at: index)
+        meetingSegments[segment.meetingID] = list
+        return true
+    }
+
+    /// Changes who said a segment, or whether it is an echo. The text is never changed.
+    func relabelSegments(_ meetingID: String, _ changes: [String: (speaker: String, echo: Bool)]) {
+        guard !changes.isEmpty, var list = meetingSegments[meetingID] else { return }
+        do {
+            try db.exec("BEGIN IMMEDIATE")
+            for (id, change) in changes {
+                try db.run(
+                    "UPDATE meeting_segment SET speaker = ?, echo = ? WHERE id = ?",
+                    [.text(change.speaker), .bool(change.echo), .text(id)])
+            }
+            try db.exec("COMMIT")
+        } catch {
+            try? db.exec("ROLLBACK")
+            return
+        }
+        for index in list.indices {
+            if let change = changes[list[index].id] {
+                list[index].speaker = change.speaker
+                list[index].echo = change.echo
+            }
+        }
+        meetingSegments[meetingID] = list
+    }
+
+    private func persist(_ segment: MeetingSegment) throws {
+        let sealed = try vault.seal(segment.text, context: segment.id + ":segment")
+        try db.run(
+            """
+            INSERT OR REPLACE INTO meeting_segment (id, meeting_id, track, speaker, start, end, echo, text_enc)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            [
+                .text(segment.id), .text(segment.meetingID), .int(Int64(segment.track.rawValue)),
+                .text(segment.speaker), .real(segment.start), .real(segment.end), .bool(segment.echo),
+                .blob(sealed),
+            ])
+    }
+
+    func deleteMeeting(_ id: String) {
+        guard let meeting = meeting(id) else { return }
+        for file in [meeting.micFile, meeting.systemFile].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: Paths.meetingAudioFile(file))
+        }
+        try? db.run("DELETE FROM meeting_segment WHERE meeting_id = ?", [.text(id)])
+        try? db.run("DELETE FROM meeting WHERE id = ?", [.text(id)])
+        meetings.removeAll { $0.id == id }
+        meetingSegments[id] = nil
+    }
+}

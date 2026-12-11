@@ -1,0 +1,165 @@
+# Sotto
+
+Private voice dictation for macOS. Hold a shortcut, speak, and clean text is copied to the clipboard and pasted at the cursor. Speech recognition and grammar cleanup both run on this Mac. Every dictation is kept in an encrypted, searchable history, with the original transcript stored next to the corrected one.
+
+*Say it quietly. Keep it all.*
+
+## Models (Hugging Face)
+
+| Job | Model | Runtime |
+|---|---|---|
+| Speech to text | [`FluidInference/parakeet-tdt-0.6b-v3-coreml`](https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml) (NVIDIA Parakeet TDT 0.6b v3, 25 European languages, about 0.5 GB) | CoreML through [FluidAudio](https://github.com/FluidInference/FluidAudio) |
+| Grammar cleanup | [`mlx-community/Qwen3.5-4B-MLX-4bit`](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit) (about 3 GB), or the 2B build for speed | MLX through [mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) |
+| Dictionary words | [`FluidInference/parakeet-ctc-110m-coreml`](https://huggingface.co/FluidInference/parakeet-ctc-110m-coreml) (about 100 MB), only once your dictionary has words | CoreML through FluidAudio's vocabulary boosting |
+| Voices on a call | [`FluidInference/speaker-diarization-coreml`](https://huggingface.co/FluidInference/speaker-diarization-coreml) (about 20 MB), only for meetings with more than one other person | CoreML through FluidAudio's offline diarizer |
+
+Models download once on first use. After that Sotto makes no network requests.
+
+## Install
+
+Download `Sotto-<version>.dmg` from the [latest release](https://github.com/nicodiferd/sotto/releases/latest), open it and drag Sotto to Applications. It needs an Apple Silicon Mac with macOS 14.2 or later. The download is signed and notarized, so it opens like any other app, with no Xcode and no developer account.
+
+On first launch Sotto asks for the microphone and Accessibility, and downloads its models from Hugging Face (about 3.5 GB in total). Recording a meeting asks once more, for system audio.
+
+## Build from source
+
+Requires Apple Silicon, macOS 14.2 or later, Xcode with the Metal toolchain, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```bash
+xcodegen generate
+```
+
+```bash
+xcodebuild -project Sotto.xcodeproj -scheme Sotto -configuration Debug -derivedDataPath build -destination 'platform=macOS,arch=arm64' -skipMacroValidation -skipPackagePluginValidation build
+```
+
+```bash
+open build/Build/Products/Debug/Sotto.app
+```
+
+Or open `Sotto.xcodeproj` in Xcode and press Run. The project signs with the local "Apple Development" identity so macOS remembers the permissions between builds. Set `DEVELOPMENT_TEAM` in `project.yml` to your own team ID first.
+
+## First run
+
+The dashboard opens with a setup checklist:
+
+1. **Microphone**: click Allow.
+2. **Paste at the cursor**: click Allow, then enable Sotto under System Settings, Privacy & Security, Accessibility. Without it Sotto still copies to the clipboard.
+3. **Speech model**: downloads automatically.
+4. **Polish model**: click Download (about 3 GB). Until it is ready, dictations are delivered as transcribed.
+
+## Using it
+
+| Action | Default |
+|---|---|
+| Dictate | Hold `⌃⌥Space`, speak, release |
+| Cancel a recording | `Escape` |
+| Paste the last dictation again | `⌃⌥V` |
+| Copy a recent dictation | Menu bar icon, Recent |
+
+Shortcuts and the mode (hold, or press to start and stop) are in Settings.
+
+### Music pauses while you talk
+
+When you start dictating, Sotto pauses Spotify or Apple Music if it is playing, and resumes it when you stop (also on cancel). A player that was already paused stays paused, and taps shorter than a third of a second never touch playback. macOS asks once for permission to control each player; open the player and click Check under Settings, While dictating, to answer that up front. Turn it off with "Pause Spotify and Music while I dictate".
+
+### Dictionary
+
+The Dictionary tab holds the names and terms you use that a speech model would not know (project names, products, people), each with the ways Sotto has misheard it ("Zedi", misheard as "Zeti"). Every dictation goes through three layers:
+
+1. **Listening.** A second small model listens for your dictionary words in the same audio, and a transcript word is swapped for a dictionary word only when the audio supports it. Needs the 100 MB model above, downloaded the first time your dictionary has words. Turn it off under Settings, Dictionary.
+2. **Spelling rules.** Misheard spellings are rewritten to your spelling, as whole words, in any letter case. Names that are not everyday English also get their capitals fixed ("zedi" becomes "Zedi"); lowercase terms never lower a capital.
+3. **Cleanup hint.** The cleanup model is shown the dictionary words that the dictation probably mentions (closest spellings only, never everyday-word look-alikes) and told to use your spelling.
+
+The original transcript is still stored untouched; the corrected text is what gets pasted. After adding a word, **Polish Again** in History re-applies the dictionary to an old dictation.
+
+**Learn from My Data** (toolbar of the Dictionary tab) builds the list for you. It reads, on this Mac and read-only:
+
+- **Wispr Flow**: your Wispr Flow dictionary and the text of your dictations (`~/Library/Application Support/Wispr Flow/flow.sqlite`).
+- **Sotto history**: your dictations, plus the speech model's own mistakes in them, which become misheard spellings of the word they were meant to be.
+- **Claude Code conversations**: the prompts you wrote (`~/.claude/history.jsonl` and `~/.claude/projects`). Tool output, subagent prompts, pasted blocks, compaction summaries and pasted lists are skipped, and a word counts once per session.
+- **Project folder names**: repositories under a folder you choose (default `~/Developer`).
+
+The same from the terminal (quit Sotto first, it reads the dictionary at launch):
+
+```bash
+build/Build/Products/Debug/Sotto.app/Contents/MacOS/Sotto --learn --dry-run
+build/Build/Products/Debug/Sotto.app/Contents/MacOS/Sotto --learn --skip "word,other" --add "Railway; gstack=G stack"
+```
+
+`--dry-run` only lists; without it the recommended words are added, minus `--skip`, plus `--add` entries (misheard spellings after `=`).
+
+It suggests words that are not everyday English and that you said or wrote often enough, with the best spelling it found (dictation formatting beats lazy lowercase typing; deliberate mixed case such as "SimpleFIN" wins). Rare spellings sitting next to a far more common word ("Zeti" next to "Zedi") are offered as misheard spellings instead of new words. Recommended words are ticked; nothing is added until you click Add.
+
+## Meetings
+
+Open Meetings and click Start Meeting when a call begins (or use Start Meeting in the menu bar). Sotto records two things until you click Stop Meeting: your microphone, and what the Mac is playing, which is everyone else on the call. It works with any app (Discord, Zoom, Meet in a browser), with no bot joining the call. The menu bar icon shows the recording symbol the whole time.
+
+- **Live transcript.** Each sentence appears a moment after it is said, labelled with who said it. Your microphone is "Me"; the call audio is the other side.
+- **Who is on the call.** Type names in the With field, during or after the meeting. One name ("Chris") labels the call audio as that person. With two or more, Sotto tells their voices apart when the meeting ends and labels them Speaker 1, Speaker 2: give each a name under Voices.
+- **Notes.** When the meeting ends, the polish model writes a summary, decisions, action items and open questions from the transcript. They are written again on their own when you name someone after the meeting, and Write Again does it on demand. Notes use your name from Settings, Meetings, and your dictionary's spellings. They come from a small local model reading a speech transcript: check anything that matters against the transcript below them. Without the polish model there are no notes, only the transcript.
+- **Permission.** The first meeting makes macOS ask to let Sotto record system audio. If you decline, the call side stays silent: allow Sotto under System Settings, Privacy & Security, Screen & System Audio Recording (the "System Audio Recording Only" list). Sotto never records the screen.
+- **Use headphones when you can.** On speakers the microphone hears the call too. Sotto hides microphone lines that repeat what the call just said, but headphones give a cleaner transcript.
+
+Meetings follow the same rules as dictation: a row exists before any audio is captured, both sides are flushed to encrypted journals every second, each sentence is saved as soon as it is transcribed, and a meeting cut short by a crash is finished from its journals on the next launch. Meeting audio follows the audio retention setting.
+
+## Where your data lives
+
+`~/Library/Application Support/Sotto/`
+
+- `sotto.sqlite`: history and dictionary. Transcript text and every dictionary word are AES-256-GCM encrypted before they are written; the file contains no readable speech.
+- `meetings/`: encrypted meeting audio, two files per meeting (microphone and call), deleted by the same retention setting. Titles, names, notes and transcripts are in `sotto.sqlite`, encrypted like everything else.
+- `audio/`: encrypted recordings, flushed to disk every second while you speak. By default a recording is deleted as soon as its text is saved. Cancelled or failed recordings are kept for 7 days so they can be transcribed from History.
+- `backups/`: rolling encrypted snapshots (default location, changeable in Settings).
+
+The encryption key is a generic password in your login Keychain ("Sotto encryption key"). Settings, Backups, Recovery key shows it so you can save it in a password manager. Without that key, backups cannot be read on another Mac.
+
+## Nothing is lost
+
+- A history row is committed before the microphone starts.
+- Audio is written to the encrypted journal while recording, so a crash or force quit loses at most the last second.
+- The raw transcript is committed before cleanup runs, and cleanup never overwrites it.
+- On the next launch, anything unfinished is transcribed from its journal and appears in History marked Recovered.
+- Swearing is yours to keep. The cleanup model is told to leave it spelled out, and an edit that drops or masks a swear word you said is thrown away in favor of the original.
+- Cleanup output is checked before use. If the model answers instead of editing, adds text, or summarizes, Sotto delivers the original.
+
+## Making a download for other Macs
+
+`scripts/release.sh` builds a Release copy, signs it with a Developer ID certificate, packs it into a DMG, has Apple notarize it and staples the result. The DMG in `dist/` opens on any Apple Silicon Mac with macOS 14.2 or later: no Xcode, no developer account. The one-time setup (certificate and notarization credentials, both kept in the Keychain) is described at the top of the script.
+
+```bash
+scripts/release.sh              # signed and notarized
+scripts/release.sh --unsigned   # test the script without a certificate
+scripts/release.sh --publish    # also attach the DMG to a GitHub release
+```
+
+The build goes to `build/release`, so the Debug app you run from `build/` is left alone.
+
+## Self test
+
+Runs the storage, encryption, journal, backup and guardrail checks on a throwaway folder and key. It never reads the real history or Keychain.
+
+```bash
+build/Build/Products/Debug/Sotto.app/Contents/MacOS/Sotto --selftest
+```
+
+Add `--audio <file>` to transcribe a recording and simulate crash recovery, and `--polish` to load the cleanup model and run sample edits (including dictionary hints). Developer extras:
+
+- `--audio <file> --vocab "Zedi,Grafana"` transcribes the file with and without listening for those words.
+- `--polish --polish-text "first text|second text"` cleans the given texts and prints the results.
+- `--mine` prints what Learn from My Data would suggest from this Mac's Wispr Flow, Claude Code and project folders (not Sotto's history: the self test never opens the real Keychain).
+- `--snapshot <folder>` renders the Meetings, Dictionary, Settings and Home tabs and the Learn review list to PNG files.
+- `Sotto --meetings` (not a self test: it reads the real history) lists recorded meetings; `--notes` or `--transcript` prints the newest one, and `--draft-notes --with "Ana"` writes its notes again and prints them without saving.
+- `--meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"]` runs audio files through the meeting pipeline as an interrupted meeting: journals, recovery, transcript, voices (with two or more names) and, with `--polish`, notes. It does not exercise live capture of system audio; that needs a real call.
+
+## Not in this version
+
+- Languages outside Parakeet v3's 25 European languages (no Chinese, Japanese, Korean, Arabic or Hindi).
+- Live text while speaking: transcription happens when you stop.
+- A "do not save this dictation" mode.
+- Meetings: no calendar integration, no audio playback, and one voice per stretch of speech (two people talking over each other on the call get one label).
+- Notarized distribution. This is a local build for personal use.
+
+## License
+
+MIT, see `LICENSE`. The speech and language models are downloaded from Hugging Face under their own licenses, listed on each model's page.

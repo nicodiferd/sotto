@@ -1,0 +1,203 @@
+import AppKit
+import Combine
+import CryptoKit
+import FluidAudio
+import Foundation
+
+/// Builds and holds the app's long-lived objects.
+@MainActor
+final class AppModel: ObservableObject {
+    static let isSelfTest = CommandLine.arguments.contains("--selftest")
+    static let shared = AppModel()
+
+    let settings = AppSettings.shared
+    let models = ModelStatus()
+    let permissions = Permissions()
+    let transcriber = Transcriber()
+    let cleaner = Cleaner()
+    let vault: Vault
+    let store: Store
+    let backups: BackupService
+    let controller: DictationController
+    let meetings: MeetingController
+    private var modifierHotkey: ModifierHotkey?
+    private var vocabularyWatch: AnyCancellable?
+
+    private init() {
+        // FluidAudio logs transcripts and replacements at debug and info level.
+        // Sotto never logs what was said, so only warnings and errors get through.
+        AppLogger.minimumLevel = .warning
+        do {
+            if AppModel.isSelfTest {
+                // The self test runs on a throwaway folder and key. It never
+                // reads the Keychain or the real history.
+                let root = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("sotto-selftest-\(UUID().uuidString)", isDirectory: true)
+                Paths.overrideRoot = root
+                vault = Vault(key: SymmetricKey(size: .bits256))
+            } else {
+                vault = try Vault.fromKeychain()
+            }
+            try Paths.ensure()
+            store = try Store(vault: vault, url: Paths.database)
+        } catch {
+            AppModel.fail(error)
+        }
+        backups = BackupService(store: store, settings: settings)
+        controller = DictationController(
+            store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
+            cleaner: cleaner, backups: backups, permissions: permissions)
+        meetings = MeetingController(
+            store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
+            cleaner: cleaner, backups: backups, permissions: permissions)
+    }
+
+    private static func fail(_ error: Error) -> Never {
+        if !isSelfTest {
+            let alert = NSAlert()
+            alert.messageText = "Sotto could not open its encrypted history"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        } else {
+            print("SELFTEST FAIL startup: \(error.localizedDescription)")
+        }
+        exit(1)
+    }
+
+    /// Called once at launch in normal (not self test) mode.
+    func boot() {
+        Hotkeys.register(controller: controller)
+        modifierHotkey = ModifierHotkey(controller: controller, settings: settings, permissions: permissions)
+        permissions.startWatching()
+        backups.start()
+        Task.detached(priority: .utility) { English.warmUp() }
+        controller.sweepAudio()
+        meetings.sweepAudio()
+        // The polish model loads first when it is wanted, so a meeting
+        // recovered after a crash still gets its notes.
+        let polish = Task {
+            if settings.cleanupEnabled, settings.isPolishModelDownloaded(settings.polishModelID) {
+                await loadPolishModel()
+            }
+        }
+        Task {
+            await loadSpeechModel()
+            await controller.recoverUnfinished()
+            await syncVocabulary()
+            await polish.value
+            await meetings.recoverUnfinished()
+        }
+        // Dictionary edits and the boost setting reach the speech model shortly after they happen.
+        vocabularyWatch = store.$terms.map { _ in () }
+            .merge(with: settings.$vocabularyBoost.map { _ in () })
+            .dropFirst(2)
+            .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+            .sink { [weak self] in
+                Task { await self?.syncVocabulary() }
+            }
+    }
+
+    // MARK: Models
+
+    func loadSpeechModel() async {
+        guard !models.speech.isBusy, models.speech != .ready else { return }
+        models.speech = Transcriber.isDownloaded ? .loading : .downloading(0)
+        let status = models
+        do {
+            try await transcriber.prepare { fraction in
+                Task { @MainActor in
+                    if case .downloading = status.speech, fraction < 1 { status.speech = .downloading(fraction) }
+                }
+            }
+            models.speech = .ready
+        } catch {
+            models.speech = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Downloads (first time) and loads the cleanup model chosen in Settings.
+    func loadPolishModel() async {
+        guard !models.polish.isBusy else { return }
+        let id = settings.polishModelID
+        let known = settings.isPolishModelDownloaded(id)
+        models.polish = known ? .loading : .downloading(0)
+        let status = models
+        do {
+            try await cleaner.prepare(modelID: id) { fraction in
+                Task { @MainActor in
+                    if case .downloading = status.polish, fraction < 1 { status.polish = .downloading(fraction) }
+                }
+            }
+            settings.markPolishModelDownloaded(id)
+            models.polish = .ready
+        } catch {
+            models.polish = .failed(error.localizedDescription)
+        }
+    }
+
+    func unloadPolishModel() async {
+        await cleaner.unload()
+        models.polish = .notDownloaded
+    }
+
+    /// Downloads (first time, about 100 MB) and loads the model that listens
+    /// for dictionary words, then hands it the dictionary.
+    func loadBoostModel() async {
+        guard !models.boost.isBusy else { return }
+        if models.boost != .ready {
+            models.boost = Transcriber.isBoostModelDownloaded ? .loading : .downloading(0)
+            let status = models
+            do {
+                try await transcriber.prepareBoosting { fraction in
+                    Task { @MainActor in
+                        if case .downloading = status.boost, fraction < 1 { status.boost = .downloading(fraction) }
+                    }
+                }
+                models.boost = .ready
+            } catch {
+                models.boost = .failed(error.localizedDescription)
+                return
+            }
+        }
+        await applyVocabulary()
+    }
+
+    /// Brings the speech model in line with the dictionary and the boost
+    /// setting. The helper model is fetched the first time there is something
+    /// to listen for; a failed download waits for Retry instead of looping.
+    func syncVocabulary() async {
+        let wanted = settings.vocabularyBoost && store.terms.contains(where: \.enabled)
+        guard wanted else {
+            await transcriber.unloadBoosting()
+            models.boostedTerms = 0
+            if models.boost == .ready { models.boost = .notDownloaded }
+            return
+        }
+        switch models.boost {
+        case .ready: await applyVocabulary()
+        case .notDownloaded: await loadBoostModel()
+        default: break
+        }
+    }
+
+    private func applyVocabulary() async {
+        let terms = settings.vocabularyBoost ? store.terms.filter(\.enabled) : []
+        do {
+            models.boostedTerms = try await transcriber.setVocabulary(terms)
+        } catch {
+            models.boostedTerms = 0
+            models.boost = .failed(error.localizedDescription)
+        }
+    }
+
+    // MARK: Destructive
+
+    /// Removes the history, all audio, all backups and the Keychain key, then quits.
+    func deleteEverything() {
+        store.deleteAll()
+        backups.deleteAll()
+        try? FileManager.default.removeItem(at: Paths.root)
+        Vault.deleteKeychainKey()
+        NSApp.terminate(nil)
+    }
+}

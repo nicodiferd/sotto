@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Sotto logo">
+  <defs>
+    <linearGradient id="tile" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#8C6BFC"/>
+      <stop offset="0.5" stop-color="#5C45D6"/>
+      <stop offset="1" stop-color="#2E2485"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#tile)"/>
+  <g fill="#FFFFFF">
+    <rect x="236.6" y="433.7" width="67.6" height="156.6" rx="33.8"/>
+    <rect x="358.6" y="371.9" width="67.6" height="280.2" rx="33.8"/>
+    <rect x="478.2" y="306" width="67.6" height="412" rx="33.8"/>
+    <rect x="600.2" y="371.9" width="67.6" height="280.2" rx="33.8"/>
+    <rect x="722.2" y="433.7" width="67.6" height="156.6" rx="33.8"/>
+  </g>
+</svg>
