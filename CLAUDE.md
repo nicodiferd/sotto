@@ -28,6 +28,9 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 
 ## Gotchas
 
+- `Meeting.Details` and `VocabularyTerm` are sealed as JSON. A new field must be optional (or decoded with `decodeIfPresent`), or everything saved before it stops loading.
+- Call detection (`CallApps.usingMicrophone`), echo removal on the meeting microphone and the calendar cannot be self tested: they need a real call.
+
 - Wispr Flow's database is WAL. A read-only open fails while Wispr Flow is closed (no `-shm`), so the miner falls back to `immutable=1`.
 - `NSSpellChecker` accepts capitalized words macOS learned from the user ("Zedi"), so everyday-word checks use the lowercase form plus `/usr/share/dict/words` and `propernames`.
 - `.fixedSize(horizontal: false, vertical: true)` on text outside a ScrollView inflates the window's minimum height.

@@ -32,6 +32,7 @@ enum SelfTest {
         vocabularyChecks(model)
         directoryChecks()
         voiceChecks()
+        meetingWatchChecks()
         surveyChecks()
         await minerChecks()
         meetingChecks(model)
@@ -270,6 +271,27 @@ enum SelfTest {
         store.deleteTerms([claw.id])
         check("dictionary delete", store.terms.count == terms.count - 1 && !store.terms.contains { $0.id == claw.id })
         store.deleteTerms(Set(store.terms.map(\.id)))
+    }
+
+    private static func meetingWatchChecks() {
+        check("call apps are recognized, helpers included",
+            CallApps.name(for: "us.zoom.xos") == "Zoom" && CallApps.name(for: "com.google.Chrome.helper") == "Chrome"
+                && CallApps.name(for: "com.microsoft.teams2") == "Teams" && CallApps.name(for: "app.sotto.Sotto") == nil)
+        print("call apps using the microphone now: \(CallApps.usingMicrophone().sorted())")
+        var watch = CallWatch()
+        let start = Date(timeIntervalSince1970: 1_000)
+        check("a microphone just opened is not yet a call", watch.update(using: ["Zoom"], now: start).isEmpty)
+        check("a call is offered once it has lasted",
+            watch.update(using: ["Zoom"], now: start + 5) == [.callStarted(app: "Zoom")])
+        check("a call is offered only once", watch.update(using: ["Zoom"], now: start + 60).isEmpty)
+        check("the end of a call is noticed", watch.update(using: [], now: start + 90) == [.callEnded(app: "Zoom")])
+        var brief = CallWatch()
+        _ = brief.update(using: ["Chrome"], now: start)
+        check("a microphone test that stops early is ignored", brief.update(using: [], now: start + 2).isEmpty)
+        check("call links are found",
+            CalendarMeeting.hasCallLink(in: "Join: https://us02web.zoom.us/j/123") && !CalendarMeeting.hasCallLink(in: "Room 4B"))
+        check("an attendee with only an address has no name",
+            CalendarMeeting.personName("ana@example.com") == nil && CalendarMeeting.personName(" Ana Lopez ") == "Ana Lopez")
     }
 
     private static func voiceChecks() {
@@ -838,6 +860,10 @@ enum SelfTest {
         model.store.saveTerms([chris, VocabularyTerm(text: "Dana", kind: .person)])
         let planning = NewMeetingSheet().environmentObject(model.store).environmentObject(model.meetings)
         render(AnyView(planning), size: NSSize(width: 480, height: 330), to: folder.appendingPathComponent("new-meeting.png"))
+        model.watcher.preview(.init(kind: .call(app: "Zoom"), title: "Weekly sync", people: ["Chris", "Dana"]))
+        render(AnyView(MeetingPromptView(watcher: model.watcher)), size: NSSize(width: 380, height: 132),
+            to: folder.appendingPathComponent("prompt.png"))
+        model.watcher.dismiss()
         var fivetran = MacSurvey.Software(key: "fivetran", name: "Fivetran")
         fivetran.isApp = true
         fivetran.said = 12

@@ -20,6 +20,7 @@ struct SottoApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hud: HUDController?
+    private var meetingPrompt: MeetingPromptController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let model = AppModel.shared
@@ -39,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         hud = HUDController(controller: model.controller)
+        meetingPrompt = MeetingPromptController(watcher: model.watcher)
         model.boot()
 
         // First launch, or anything still needing setup, opens the dashboard.

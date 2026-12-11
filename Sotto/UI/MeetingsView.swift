@@ -666,6 +666,12 @@ struct NewMeetingSheet: View {
         }
         .padding(20)
         .frame(width: 480)
+        .onAppear {
+            // A calendar meeting happening now fills in the fields.
+            guard title.isEmpty, people.isEmpty, let now = AppModel.shared.watcher.currentCalendarMeeting() else { return }
+            title = now.title
+            people = now.people.joined(separator: ", ")
+        }
     }
 }
 

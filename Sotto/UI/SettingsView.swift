@@ -267,6 +267,31 @@ struct SettingsView: View {
     private var meetingsSection: some View {
         Section {
             TextField("Your name in notes", text: $settings.meetingName, prompt: Text("Me"))
+            Toggle(isOn: $settings.meetingPromptEnabled) {
+                Text("Offer to record when a call starts")
+                Text("A small panel appears when Zoom, Teams, Discord, Slack, FaceTime or a browser call starts using the microphone. Sotto never records on its own.")
+            }
+            if !settings.meetingPromptMutedApps.isEmpty {
+                LabeledContent("Never offered for") {
+                    HStack {
+                        Text(settings.meetingPromptMutedApps.joined(separator: ", ")).foregroundStyle(.secondary)
+                        Button("Reset") { settings.meetingPromptMutedApps = [] }
+                    }
+                }
+            }
+            Toggle(isOn: $settings.meetingCalendarEnabled) {
+                Text("Use my calendar")
+                Text("Fills in the meeting's title and attendees, and offers to record a minute before a meeting with a call link. Read on this Mac only.")
+            }
+            .onChange(of: settings.meetingCalendarEnabled) { _, enabled in
+                guard enabled, !model.watcher.calendarAllowed else { return }
+                Task {
+                    if !(await model.watcher.requestCalendar()) {
+                        settings.meetingCalendarEnabled = false
+                        message = "Calendar access was not given. You can allow it in System Settings, Privacy & Security, Calendars."
+                    }
+                }
+            }
             Toggle(isOn: $settings.meetingEchoCancellation) {
                 Text("Keep the call out of my microphone")
                 Text("For calls on speakers: what the Mac plays is removed from your microphone, so the others' words are not labelled as yours. Turn it off if your side sounds cut off.")

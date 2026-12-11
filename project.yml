@@ -39,6 +39,7 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSMicrophoneUsageDescription: Sotto records your voice only while you dictate or while a meeting you started is running, and transcribes it on this Mac.
         NSAudioCaptureUsageDescription: Sotto records the other side of a call only while a meeting you started is running, and transcribes it on this Mac.
+        NSCalendarsFullAccessUsageDescription: Sotto reads your calendar on this Mac to fill in a meeting's title and attendees, and to offer recording when one is about to start.
         NSAppleEventsUsageDescription: Sotto pauses Spotify or Music while you dictate and resumes it when you stop talking.
         NSHumanReadableCopyright: ""
     entitlements:
@@ -46,6 +47,7 @@ targets:
       properties:
         com.apple.security.device.audio-input: true
         com.apple.security.automation.apple-events: true
+        com.apple.security.personal-information.calendars: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sotto.Sotto

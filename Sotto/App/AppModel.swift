@@ -20,6 +20,7 @@ final class AppModel: ObservableObject {
     let backups: BackupService
     let controller: DictationController
     let meetings: MeetingController
+    let watcher: MeetingWatcher
     private var modifierHotkey: ModifierHotkey?
     private var vocabularyWatch: AnyCancellable?
     private var cleanupWatch: AnyCancellable?
@@ -51,6 +52,7 @@ final class AppModel: ObservableObject {
         meetings = MeetingController(
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
             cleaner: cleaner, backups: backups, permissions: permissions)
+        watcher = MeetingWatcher(meetings: meetings, dictation: controller, settings: settings)
     }
 
     private static func fail(_ error: Error) -> Never {
@@ -70,6 +72,7 @@ final class AppModel: ObservableObject {
         Hotkeys.register(controller: controller)
         modifierHotkey = ModifierHotkey(controller: controller, settings: settings, permissions: permissions)
         permissions.startWatching()
+        watcher.start()
         backups.start()
         Task.detached(priority: .utility) { English.warmUp() }
         controller.sweepAudio()

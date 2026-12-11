@@ -90,6 +90,19 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(meetingExportFolderPath, forKey: "meetingExportFolderPath") }
     }
 
+    /// Offer to record when a call app starts using the microphone.
+    @Published var meetingPromptEnabled: Bool {
+        didSet { defaults.set(meetingPromptEnabled, forKey: "meetingPromptEnabled") }
+    }
+    /// Call apps the user said never to offer for.
+    @Published var meetingPromptMutedApps: [String] {
+        didSet { defaults.set(meetingPromptMutedApps, forKey: "meetingPromptMutedApps") }
+    }
+    /// Read the calendar for a meeting's title and attendees, and offer a minute before it starts.
+    @Published var meetingCalendarEnabled: Bool {
+        didSet { defaults.set(meetingCalendarEnabled, forKey: "meetingCalendarEnabled") }
+    }
+
     /// Remove the call's sound from the microphone during a meeting, for calls on speakers.
     @Published var meetingEchoCancellation: Bool {
         didSet { defaults.set(meetingEchoCancellation, forKey: "meetingEchoCancellation") }
@@ -109,6 +122,7 @@ final class AppSettings: ObservableObject {
             "pauseMediaWhileDictating": true,
             "vocabularyBoost": true,
             "meetingEchoCancellation": true,
+            "meetingPromptEnabled": true,
         ])
         microphoneUID = defaults.string(forKey: "microphoneUID") ?? ""
         modifierChordEnabled = defaults.bool(forKey: "modifierChordEnabled")
@@ -127,6 +141,9 @@ final class AppSettings: ObservableObject {
         projectsFolderPath = defaults.string(forKey: "projectsFolderPath") ?? ""
         meetingExportFolderPath = defaults.string(forKey: "meetingExportFolderPath") ?? ""
         meetingEchoCancellation = defaults.bool(forKey: "meetingEchoCancellation")
+        meetingPromptEnabled = defaults.bool(forKey: "meetingPromptEnabled")
+        meetingPromptMutedApps = defaults.stringArray(forKey: "meetingPromptMutedApps") ?? []
+        meetingCalendarEnabled = defaults.bool(forKey: "meetingCalendarEnabled")
         meetingName = defaults.string(forKey: "meetingName")
             ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
     }
