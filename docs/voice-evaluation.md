@@ -35,6 +35,7 @@ The recordings are the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corp
 | Room, table mic | the far-field microphone on the table | nothing |
 | Room, near mics | all headsets mixed | nothing |
 | Mixed | two people, with a synthetic room | the other two, through Opus |
+| Met on a call, then in a room | first the call, later the table microphone | first the call, later nothing |
 
 | Method | Who said it | Who that is |
 |---|---|---|
@@ -45,9 +46,11 @@ The recordings are the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corp
 
 All methods get the same transcript, and run through the same store and finishing steps as a real meeting. Your voice is learned from short solo clips of another session, standing in for dictations. People are learned in the first session where they meet, and should be recognized in the later ones. Half of them are never introduced and must stay unnamed; a second pass swaps the halves.
 
-- **Words wrong**: heard words are paired with the reference (same word, within a second). Each label then stands for at most one person, chosen to favor the method. The rest is wrong.
+- **Words wrong**: heard words are paired with the reference (same word, within a second), each source on its own, so a call word shown twice counts twice. Each label then stands for at most one person, chosen to favor the method. The rest is wrong.
 - **People wrong**: meetings where the number of people is off.
-- **Right, wrong, unnamed**: per person and later meeting.
+- **Not me, missed me**: words shown as "Me" that someone else said, and your words shown as someone else's.
+- **Right, wrong, unnamed**: per person and later meeting. Someone whose words ended up in another person's named voice counts as wrong.
+- **Hidden**: words said at the microphone that were hidden as an echo by mistake.
 
 ## Limits of the comparison
 
