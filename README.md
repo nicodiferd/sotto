@@ -148,7 +148,7 @@ Everyone in your meetings has a page: the round arrow beside a person in the Dir
 - `sotto.sqlite`: history and dictionary. Transcript text and every dictionary word are AES-256-GCM encrypted before they are written; the file contains no readable speech.
 - `meetings/`: encrypted meeting audio, two files per meeting (microphone and call), deleted by the same retention setting. Titles, names, notes and transcripts are in `sotto.sqlite`, encrypted like everything else.
 - `audio/`: encrypted recordings, flushed to disk every second while you speak. By default a recording is deleted as soon as its text is saved. Cancelled or failed recordings are kept for 7 days so they can be transcribed from History.
-- `backups/`: rolling encrypted snapshots (default location, changeable in Settings). They hold text, not recordings of meetings. What a restore replaced is kept as `pre-restore-` and rotates out like the others.
+- `backups/`: rolling encrypted snapshots (default location, changeable in Settings). They hold text, not recordings of meetings. After a restore, recordings of meetings it does not know are kept for 7 days, or as long as Meeting recordings says. What a restore replaced is kept as `pre-restore-` and rotates out like the others.
 
 The encryption key is a generic password in your login Keychain ("Sotto encryption key"). Settings, Backups, Recovery key shows it so you can save it in a password manager. Without that key, backups cannot be read on another Mac.
 
@@ -161,7 +161,11 @@ Opening 0.2.0 again on the same history deletes the recordings of finished meeti
 So before the first launch of 3.0 changes anything, Sotto writes one snapshot of your history, `before-3-<date>.sqlite`, in the backup folder. It never rotates out: Settings, Backups shows it and can delete it. To go back:
 
 1. Quit Sotto and copy `~/Library/Application Support/Sotto` somewhere else, for the recordings and everything added since.
-2. Open 0.2.0. Its restore list only shows names that start with `sotto-`, so rename a copy of the snapshot, for example to `sotto-before-3.sqlite`, and restore it under Settings, Backups.
+2. Open 0.2.0. Its restore list only shows names that start with `sotto-`, newest first, so give a copy of the snapshot such a name and a new date, then restore it under Settings, Backups:
+
+   ```bash
+   cp before-3-<date>.sqlite sotto-before-3.sqlite && touch sotto-before-3.sqlite
+   ```
 
 ## Nothing is lost
 

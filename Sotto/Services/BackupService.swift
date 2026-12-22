@@ -145,6 +145,10 @@ final class BackupService: ObservableObject {
         _ = try store.validateSnapshot(snapshot)
         backupNow(prefix: Self.restorePrefix)
         try store.restore(from: snapshot)
+        // Recordings the restored history does not know are kept for a while, counted from now.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.meetingAudioDir.path)) ?? [] {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: Paths.meetingAudioFile(name).path)
+        }
         refresh()
     }
 
