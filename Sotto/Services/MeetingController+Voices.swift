@@ -507,8 +507,9 @@ extension MeetingController {
         let voices = self.voices
         let forgets = store.forgets
         let print = await Task.detached(priority: .utility) { () -> VoiceTrack.Print? in
-            guard let samples = try? AudioJournal.read(url: url, vault: vault) else { return nil }
-            return try? await voices.prints(samples, spans: [segment.start..<min(segment.end, segment.start + 10)]).first
+            // Only the line itself, however long the recording is.
+            guard let samples = try? AudioJournal.read(url: url, vault: vault, seconds: segment.start..<min(segment.end, segment.start + 10)) else { return nil }
+            return try? await voices.prints(samples, spans: [0..<Double(samples.count) / Double(AudioJournal.sampleRate)]).first
         }.value
         // Only if the correction still stands.
         guard let print, store.forgets == forgets, store.meeting(id)?.details.speakerNames[key] == name,

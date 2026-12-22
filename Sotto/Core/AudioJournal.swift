@@ -41,6 +41,39 @@ enum AudioJournal {
         return samples
     }
 
+    /// Only the samples between two times, without decrypting the rest. The
+    /// parts left out are skipped by their size: each chunk is 16-bit samples
+    /// plus what AES-GCM adds.
+    static func read(url: URL, vault: Vault, seconds: Range<Double>) throws -> [Float] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard try handle.read(upToCount: magic.count) == magic else {
+            throw SottoError.message("The audio file is not a Sotto recording.")
+        }
+        let wanted = max(0, Int((seconds.lowerBound * Double(sampleRate)).rounded()))..<max(0, Int((seconds.upperBound * Double(sampleRate)).rounded()))
+        let name = url.lastPathComponent
+        var samples: [Float] = []
+        var offset = UInt64(magic.count)
+        var position = 0
+        var index = 0
+        while position < wanted.upperBound {
+            try handle.seek(toOffset: offset)
+            guard let head = try handle.read(upToCount: 4), head.count == 4 else { break }
+            let length = head.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
+            let count = (length - Vault.overhead) / 2
+            guard count > 0 else { break }
+            if position + count > wanted.lowerBound {
+                guard let blob = try handle.read(upToCount: length), blob.count == length else { break }
+                let chunk = Self.samples(try vault.open(blob, context: context(chunk: index, file: name)))
+                samples += chunk[max(0, wanted.lowerBound - position)..<min(chunk.count, wanted.upperBound - position)]
+            }
+            position += count
+            offset += UInt64(4 + length)
+            index += 1
+        }
+        return samples
+    }
+
     /// 16-bit little endian PCM as -1...1.
     fileprivate static func samples(_ pcm: Data) -> [Float] {
         let whole = pcm.withUnsafeBytes { raw in
