@@ -58,6 +58,7 @@ enum SelfTest {
         }
         if argument(after: "--only") == "safety" {
             await SafetyTests.run(model) { check($0, $1, $2) }
+            if let folder = argument(after: "--snapshot") { await SafetyTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
             try? FileManager.default.removeItem(at: Paths.root)
             return failures == 0 ? 0 : 1
         }
@@ -901,6 +902,7 @@ enum SelfTest {
         let meetingID = sampleMeeting(model)
         await VoiceTests.snapshots(model, to: folder) { render($0, size: $1, to: $2) }
         await LiveTests.snapshots(model, to: folder)
+        await SafetyTests.snapshots(model, to: folder)
         for tab in [DashboardTab.meetings, .dictionary, .settings, .home] {
             render(AnyView(DashboardWindow.shared.makeRootView(tab: tab)), size: NSSize(width: 940, height: 640),
                 to: folder.appendingPathComponent("\(tab.rawValue).png"))

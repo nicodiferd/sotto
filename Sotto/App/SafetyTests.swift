@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// Nothing is lost, left behind or left unsaid: what happens to recordings,
 /// exported files and backups when something goes wrong or is corrected.
@@ -364,6 +365,37 @@ enum SafetyTests {
         settings.deleteAll()
         check("Delete everything forgets the settings", there && suite?.persistentDomain(forName: "app.sotto.selftest")?.isEmpty != false, "")
         settings.meetingName = name
+    }
+
+    // MARK: Screens
+
+    static func snapshots(_ model: AppModel, to folder: URL) async {
+        let store = model.store
+        let meetings = model.meetings
+        func screen(_ view: some View, _ name: String, _ size: NSSize) {
+            for dark in [false, true] {
+                let all = view.environmentObject(model).environmentObject(store).environmentObject(meetings).environmentObject(model.models)
+                    .environmentObject(model.settings).environmentObject(DashboardWindow.shared.navigation)
+                SelfTest.render(AnyView(all), size: size, to: folder.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"), dark: dark)
+            }
+        }
+        let id = SelfTest.sampleMeeting(model)
+        store.updateMeeting(id) {
+            $0.details.missed = [.init(track: 0, start: 60, end: 70)]
+            $0.details.notesStale = true
+            $0.error = "Part of this meeting could not be transcribed. Its recording is kept so you can try again."
+        }
+        if let meeting = store.meeting(id) { screen(MeetingDetail(meeting: meeting) {}, "safety-meeting", NSSize(width: 640, height: 560)) }
+        meetings.microphoneChanged(false)
+        if let meeting = store.meeting(id) { screen(LiveMeeting(meeting: meeting), "safety-microphone", NSSize(width: 640, height: 420)) }
+        meetings.microphoneChanged(true)
+        let older = model.settings.olderSnapshotPath
+        model.settings.olderSnapshotPath = nil
+        model.backups.keepOlderHistory()
+        screen(DashboardWindow.shared.makeRootView(tab: .settings), "safety-settings", NSSize(width: 940, height: 3_000))
+        model.backups.deleteOlderSnapshot()
+        model.settings.olderSnapshotPath = older
+        store.deleteMeeting(id)
     }
 
     // MARK: Trying again
