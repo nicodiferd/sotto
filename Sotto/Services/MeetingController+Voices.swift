@@ -502,9 +502,16 @@ extension MeetingController {
         }
     }
 
-    /// A speaker key nobody in the meeting has yet.
+    /// A speaker key nobody in the meeting has yet, nor had: a voice that
+    /// lost all its lines still has a print and answers under its key.
     func freshKey(_ id: String) -> String {
-        let used = Set(store.segments(of: id).map(\.speaker)).union(store.meeting(id)?.details.speakerNames.keys.map { $0 } ?? [])
+        var used = Set(store.segments(of: id).map(\.speaker))
+        if let meeting = store.meeting(id) {
+            used.formUnion(meeting.voiceKeys)
+            used.formUnion(meeting.details.speakerNames.keys)
+            used.formUnion(meeting.details.suggestions?.keys.map { $0 } ?? [])
+            used.formUnion(meeting.details.rejected?.keys.map { $0 } ?? [])
+        }
         var number = 1
         while used.contains("s\(number)") { number += 1 }
         return "s\(number)"
@@ -523,8 +530,14 @@ extension MeetingController {
         } else {
             key = freshKey(id)
         }
-        guard segments.contains(where: { $0.speaker != key }) else { return }
+        // Whoever was first taken for the user, and then named, keeps the lines but not the place.
+        let taken = !(store.meeting(id)?.details.speakerNames[MeetingSegment.me] ?? "").isEmpty
+        let makesRoom = taken && speaker == nil && key == MeetingSegment.me
+        let isMine = key == MeetingSegment.me && (makesRoom || !taken)
+        guard makesRoom || segments.contains(where: { $0.speaker != key }) else { return }
         correcting(id, "Line moved") {
+            if makesRoom { moveVoice(id, MeetingSegment.me, to: freshKey(id)) }
+            let segments = store.segments(of: id).filter { lines.contains($0.id) }
             var changes: [String: (speaker: String, echo: Bool)] = [:]
             for segment in segments { changes[segment.id] = (key, segment.echo) }
             store.relabelSegments(id, changes)
@@ -532,7 +545,7 @@ extension MeetingController {
             for segment in segments { unlearn(meeting: id, speaker: "\(segment.speaker)/\(segment.id)") }
             store.updateMeeting(id) {
                 var mine = Set($0.details.markedMine ?? [])
-                if key == MeetingSegment.me { mine.formUnion(lines) } else { mine.subtract(lines) }
+                if isMine { mine.formUnion(lines) } else { mine.subtract(lines) }
                 $0.details.markedMine = mine.isEmpty ? nil : mine.sorted()
             }
             if speaker == nil, key != MeetingSegment.me, !trimmed.isEmpty {
@@ -576,6 +589,13 @@ extension MeetingController {
     func mergeVoices(_ id: String, _ speaker: String, into target: String) {
         guard speaker != target, store.meeting(id) != nil else { return }
         correcting(id, target == MeetingSegment.me ? "Your voice" : "Voices merged") {
+            // The name typed for the only other voice was never written down for
+            // it, and has to count like any name the user gave.
+            if let meeting = store.meeting(id), let typed = meeting.onlyTypedPerson, [speaker, target].contains(MeetingSegment.them),
+                (meeting.details.speakerNames[MeetingSegment.them] ?? "").isEmpty
+            {
+                store.updateMeeting(id) { $0.details.speakerNames[MeetingSegment.them] = typed }
+            }
             if speaker == MeetingSegment.me { unmarkMine(id, speaker) }
             // What the picked voice sounds like, before it is mixed with anything.
             let picked = store.meeting(id)?.voiceSamples(speaker) ?? []
@@ -601,7 +621,8 @@ extension MeetingController {
                 var heard = $0.details.heard ?? [:]
                 heard[speaker] = nil
                 heard[target] = best.isEmpty ? nil : HeardVoice(samples: best)
-                $0.details.heard = heard
+                // A meeting nobody listened to yet stays one.
+                if !heard.isEmpty || $0.details.voices != nil { $0.details.heard = heard }
                 $0.details.voices?[speaker] = nil
                 $0.details.voices?[target] = nil
                 $0.details.done = Self.moved($0.details.done, [speaker: target])
@@ -614,7 +635,9 @@ extension MeetingController {
                         || (oldGiven && $0.details.recognized?.contains(target) == true)
                 {
                     $0.details.speakerNames[target] = old
-                    if oldGiven { $0.details.recognized?.removeAll { $0 == target } }
+                    $0.details.recognized?.removeAll { $0 == target }
+                    // A guess stays one: that two voices are one person says nothing about the name.
+                    if old != nil, !oldGiven { $0.details.recognized = (($0.details.recognized ?? []) + [target]).sorted() }
                 }
                 $0.details.speakerNames[speaker] = nil
                 $0.details.recognized?.removeAll { $0 == speaker }
@@ -646,7 +669,8 @@ extension MeetingController {
 
     /// Somebody was only assumed to be the user, and the user now says it is
     /// another voice: unless the two sound alike, the first becomes a speaker
-    /// of their own instead of being mixed into the user.
+    /// of their own instead of being mixed into the user. The same when the
+    /// user had picked the first one, and it clearly sounds like somebody else.
     private func giveWay(_ id: String, to speaker: String) {
         guard let meeting = store.meeting(id) else { return }
         // Lines the user marked themselves are not an assumption.
@@ -654,7 +678,17 @@ extension MeetingController {
         let mine = store.segments(of: id).filter { $0.speaker == MeetingSegment.me }
         let words = mine.reduce(0) { $0 + $1.text.wordCount }
         let theirs = mine.filter { marked.contains($0.id) }.reduce(0) { $0 + $1.text.wordCount }
-        guard words > 0, theirs * 2 < words else { return }
+        guard words > 0 else { return }
+        guard theirs * 2 < words else {
+            // Picked as a whole voice, not line by line: the last answer counts.
+            let old = meeting.voiceSamples(MeetingSegment.me), new = meeting.voiceSamples(speaker)
+            let picked = store.ownerVoice.samples.contains { $0.meetingID == id && $0.confirmed == true }
+            guard picked, let score = VoiceDecider.printScore(new, VoiceProfile(samples: old)), score < tuning.different,
+                [old, new].allSatisfy({ $0.reduce(0) { $0 + $1.seconds } >= tuning.enough })
+            else { return }
+            unmarkMine(id, MeetingSegment.me)
+            return moveVoice(id, MeetingSegment.me, to: freshKey(id))
+        }
         if !(meeting.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
             // The user already said who that is.
         } else if meeting.voiceSamples(MeetingSegment.me).isEmpty || meeting.voiceSamples(speaker).isEmpty {
@@ -696,12 +730,14 @@ extension MeetingController {
         }
         // And so does what it taught.
         store.saveTerms(store.terms.compactMap { person in
-            guard person.profile?.samples.contains(where: { $0.meetingID == id && $0.speaker == speaker }) == true else { return nil }
+            func moved(_ sample: VoiceSample) -> String? {
+                guard sample.meetingID == id, let from = sample.speaker, from == speaker || from.hasPrefix(speaker + "/") else { return nil }
+                return key + from.dropFirst(speaker.count)
+            }
+            guard person.profile?.samples.contains(where: { moved($0) != nil }) == true else { return nil }
             var person = person
             person.updateVoice { profile in
-                for index in profile.samples.indices where profile.samples[index].meetingID == id && profile.samples[index].speaker == speaker {
-                    profile.samples[index].speaker = key
-                }
+                for index in profile.samples.indices { profile.samples[index].speaker = moved(profile.samples[index]) ?? profile.samples[index].speaker }
             }
             return person
         })
