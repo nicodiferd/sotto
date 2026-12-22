@@ -949,7 +949,8 @@ extension MeetingController {
         }
         let new = Set(segments.map(\.id)).subtracting(known)
         guard store.splitSegments(id, outcome.splits.filter { new.contains($0.key) }) else { return }
-        let added = Set(store.segments(of: id).map(\.id)).subtracting(known)
+        // One recording may not have been heard at all: its lines stay a guess.
+        let added = Set(store.segments(of: id).map(\.id)).subtracting(known).intersection(outcome.labels.keys)
         setUnsure(id) { $0.subtracting(added).union(outcome.unsure.intersection(added)) }
         var keys = votes.compactMapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
         for segment in store.segments(of: id) where !known.contains(segment.id) {
@@ -1012,8 +1013,6 @@ extension MeetingController {
         }
         apply(outcome, to: id, forgotten: forgotten, owner: ownerGone)
         store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
-        // What the user said is theirs is not in doubt.
-        setUnsure(id) { $0.subtracting(mine) }
 
         // What the user said about a voice goes to the voice that now says most of the same words.
         var votes: [String: [String: Int]] = [:]
@@ -1079,6 +1078,12 @@ extension MeetingController {
                 clearTwins(id, of: key, called: given)
                 teach(given, samples, meeting: id, speaker: key)
             }
+        }
+        // Single lines the user said are theirs stay theirs, whatever voice they went to.
+        if (store.meeting(id)?.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
+            let strays = store.segments(of: id).filter { mine.contains($0.id) && $0.speaker != MeetingSegment.me }
+            store.relabelSegments(id, Dictionary(strays.map { ($0.id, (MeetingSegment.me, $0.echo)) }, uniquingKeysWith: { first, _ in first }))
+            setUnsure(id) { $0.subtracting(mine) }
         }
         askAboutLostNames(id, votes.mapValues { olds in
             Dictionary(olds.compactMap { old, words in given(old).map { ($0, words) } }, uniquingKeysWith: +)

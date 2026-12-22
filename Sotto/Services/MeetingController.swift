@@ -415,10 +415,12 @@ final class MeetingController: ObservableObject {
         recognizeExport(id)
         separating.insert(id)
         defer { lateSpots[id] = nil }
-        // A line that was saved right before Sotto was quit still has no voice.
+        // A line that was saved right before Sotto was quit still has no voice,
+        // unless the user gave it one since.
         let spots = meeting.details.missed ?? []
+        let claimed = Set(meeting.details.markedMine ?? [])
         let before = Set(store.segments(of: id).filter { line in
-            !spots.contains { $0.track == line.track.rawValue && abs($0.start - line.start) < 0.05 }
+            line.speaker != (line.track == .mic ? MeetingSegment.me : MeetingSegment.them) || claimed.contains(line.id) || !spots.contains { $0.track == line.track.rawValue && abs($0.start - line.start) < 0.05 }
         }.map(\.id))
         let (isGone, done) = await retryMissed(id, keeping: true)
         let hasMore = store.segments(of: id).contains { !before.contains($0.id) }

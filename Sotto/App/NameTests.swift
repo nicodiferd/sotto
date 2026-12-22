@@ -642,12 +642,28 @@ enum NameTests {
         meetings.savedSource = { _, _ in nil }
         await meetings.transcribeMissed(unheard)
         check("a line nobody listened to is not put under me as if it were sure", bench.source(unheard, store.meeting(unheard)!.marked(store.segments(of: unheard)).last!.speaker) == "maybe Me", "")
+        let deaf = cutShort()
+        let (caller, callerTimes) = VoiceTests.said(.system, 30, 38, "and I am the one on the call", meeting: deaf)
+        store.addSegment(caller)
+        store.saveWords(callerTimes, for: caller)
+        meetings.savedSource = { _, blank in
+            guard blank.track == .system else { return nil }
+            var source = blank
+            source.voices = VoiceTests.track(60, [(0, cho, [30..<39])])
+            return source
+        }
+        await meetings.transcribeMissed(deaf)
+        check("nor when only the other recording could be listened to", bench.details(deaf).unsure?.count == 1, "")
+        let moved = cutShort()
+        meetings.moveLines(moved, [store.segments(of: moved).last!.id], to: "s2")
         let quit = cutShort()
         meetings.savedSource = { _, blank in
             var source = blank
             source.voices = VoiceTests.track(60, [(0, ana, [0..<20, 40..<59]), (1, ben, [20..<30])])
             return source
         }
+        await meetings.transcribeMissed(moved)
+        check("a line I moved in the meantime stays where I put it", bench.speaker(moved, 40) == "s2", bench.speaker(moved, 40))
         await meetings.transcribeMissed(quit)
         check("and gets its voice at the next try", bench.speaker(quit, 40) == "s1" && bench.details(quit).unsure == nil && bench.details(quit).missed == nil, bench.speaker(quit, 40))
         bench.finish()
@@ -730,6 +746,15 @@ enum NameTests {
         bench.hear(call: [(0, ana, [0..<20]), (1, ben, [25..<45])])
         await meetings.separateAgain(parts)
         check("a forgotten voice that comes out in parts leaves no print", store.meeting(parts)?.voiceKeys.isEmpty == true, "\(store.meeting(parts)?.voiceKeys ?? [])")
+        bench.finish()
+
+        // One line of a longer voice that the user said is theirs.
+        let mineToo = bench.meeting([first, ("s1", .system, 25, 43, "I will bring the ladder to the shed on Friday")], ["s1": ana])
+        meetings.setSpeakerName(mineToo, speaker: "s1", name: "Dana")
+        meetings.moveLines(mineToo, [store.segments(of: mineToo)[1].id], to: nil, name: "me")
+        bench.hear(call: [(0, ana, [0..<45])])
+        await meetings.separateAgain(mineToo)
+        check("a line I said is mine does not go back to somebody else", bench.name(mineToo, 25) == "Me" && bench.name(mineToo, 0) == "Dana", "\(bench.name(mineToo, 0)), \(bench.name(mineToo, 25))")
         bench.finish()
 
         // Named without ever having had a print.
