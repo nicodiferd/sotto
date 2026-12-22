@@ -344,7 +344,9 @@ enum LiveTests {
         shot("live-question", NSSize(width: 640, height: 720))
         view.voices = ["s3": [LiveNamer.Voice(.system, 0)]]
         model.meetings.showLive(id, view)
-        guard let naming = LiveNaming("s3", in: model.meetings.shown(meeting), usual: []) else { return }
+        guard let turn = Meeting.turns(view.segments).first(where: { $0.speaker == "s3" }),
+            let naming = LiveNaming(turn, in: model.meetings.shown(meeting), usual: [])
+        else { return }
         for dark in [false, true] {
             let form = LiveNameForm(naming: naming).environmentObject(model.meetings)
             SelfTest.render(AnyView(form), size: NSSize(width: 480, height: 230), to: folder.appendingPathComponent("live-naming-\(dark ? "dark" : "light").png"), dark: dark)

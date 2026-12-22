@@ -39,10 +39,11 @@ extension MeetingController {
 /// is: the name goes to everything that voice said and will say.
 struct LiveSpeakerLabel: View {
     let meeting: Meeting
-    let speaker: String
+    let turn: Meeting.Turn
     /// Nil once the call is over and its names are being gone over.
-    let name: ((String) -> Void)?
+    let name: ((Meeting.Turn) -> Void)?
 
+    private var speaker: String { turn.speaker }
     private var isMe: Bool { speaker == MeetingSegment.me }
     private var shown: String { meeting.name(for: speaker) }
 
@@ -58,7 +59,7 @@ struct LiveSpeakerLabel: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(isMe ? Theme.accent : isNamed ? Color.primary : Color.secondary)
                 if let name {
-                    Button { name(speaker) } label: { label }
+                    Button { name(turn) } label: { label }
                         .buttonStyle(.plain)
                         .help(isNamed ? "Change who this is" : "Say who this is")
                         .accessibilityLabel("Said by \(shown). \(isNamed ? "Change" : "Say") who this is")
@@ -101,18 +102,22 @@ struct LiveSpeakerLabel: View {
 struct LiveNaming: Identifiable {
     let id = UUID()
     let voices: [LiveNamer.Voice]
+    /// The voice of the line that was clicked.
+    let clicked: LiveNamer.Voice?
     let isMe: Bool
     let title: String
     let current: String
     /// The guess first, then people expected here that no voice has yet.
     let likely: [String]
-    /// Something this voice said.
-    let sample: String?
+    /// The words that were clicked.
+    let sample: String
 
     @MainActor
-    init?(_ speaker: String, in shown: (meeting: Meeting, segments: [MeetingSegment], live: LiveNamer.View?), usual: [String]) {
+    init?(_ turn: Meeting.Turn, in shown: (meeting: Meeting, segments: [MeetingSegment], live: LiveNamer.View?), usual: [String]) {
+        let speaker = turn.speaker
         guard let voices = shown.live?.voices[speaker], !voices.isEmpty else { return nil }
         self.voices = voices
+        clicked = turn.segments.compactMap { shown.live?.lineVoices[$0] }.first
         isMe = speaker == MeetingSegment.me
         title = shown.meeting.name(for: speaker)
         current = shown.meeting.details.speakerNames[speaker] ?? ""
@@ -123,8 +128,7 @@ struct LiveNaming: Identifiable {
             names.append(person)
         }
         likely = Array(names.prefix(6))
-        let lines = shown.segments.filter { $0.speaker == speaker }.map(\.text)
-        sample = lines.last { $0.wordCount >= 6 } ?? lines.last
+        sample = turn.text
     }
 }
 
@@ -139,9 +143,7 @@ struct LiveNameForm: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Who is \(naming.title)?").font(.headline).accessibilityAddTraits(.isHeader)
-                if let sample = naming.sample {
-                    Text("\u{201C}\(sample)\u{201D}").font(.callout).foregroundStyle(.secondary).lineLimit(2)
-                }
+                Text("\u{201C}\(naming.sample)\u{201D}").font(.callout).foregroundStyle(.secondary).lineLimit(2)
             }
             TextField("Name", text: $text)
                 .textFieldStyle(.roundedBorder)
@@ -149,11 +151,11 @@ struct LiveNameForm: View {
             if !naming.likely.isEmpty || !naming.isMe {
                 HStack(spacing: 6) {
                     ForEach(naming.likely, id: \.self) { person in
-                        Button(person) { choose { meetings.nameLive(naming.voices, person) } }
+                        Button(person) { choose { meetings.nameLive(naming.voices, clicked: naming.clicked, person) } }
                             .accessibilityLabel("This is \(person)")
                     }
                     if !naming.isMe {
-                        Button("This Is Me") { choose { meetings.liveIsMe(naming.voices) } }
+                        Button("This Is Me") { choose { meetings.liveIsMe(naming.voices, clicked: naming.clicked) } }
                     }
                 }
                 .controlSize(.small)
@@ -176,7 +178,7 @@ struct LiveNameForm: View {
 
     private func save() {
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        choose { meetings.nameLive(naming.voices, text) }
+        choose { meetings.nameLive(naming.voices, clicked: naming.clicked, text) }
     }
 
     private func choose(_ action: () -> Void) {

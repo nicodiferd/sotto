@@ -227,7 +227,7 @@ struct LiveMeeting: View {
 
     var body: some View {
         let shown = meetings.shown(meeting)
-        let name: (String) -> Void = { naming = LiveNaming($0, in: shown, usual: meetings.usualPeople(for: meeting)) }
+        let name: (Meeting.Turn) -> Void = { naming = LiveNaming($0, in: shown, usual: meetings.usualPeople(for: meeting)) }
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 MeetingHeading(meeting: meeting, match: match)
@@ -386,7 +386,7 @@ private struct TranscriptLines: View {
     var editable = false
     /// Names that are still being worked out, while the meeting runs.
     var live = false
-    var name: ((String) -> Void)?
+    var name: ((Meeting.Turn) -> Void)?
 
     var body: some View {
         let speakers = turns.reduce(into: [String]()) { if !$0.contains($1.speaker) { $0.append($1.speaker) } }
@@ -399,7 +399,7 @@ private struct TranscriptLines: View {
                         .frame(width: 44, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 2) {
                         if live {
-                            LiveSpeakerLabel(meeting: meeting, speaker: turn.speaker, name: name)
+                            LiveSpeakerLabel(meeting: meeting, turn: turn, name: name)
                         } else {
                             SpeakerLabel(meeting: meeting, turn: turn, speakers: speakers, editable: editable)
                         }

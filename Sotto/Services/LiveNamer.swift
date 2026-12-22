@@ -52,6 +52,8 @@ struct LiveNamer {
         /// Voices the user can pick theirs from.
         var askMe: [String] = []
         var voices: [String: [Voice]] = [:]
+        /// The very voice each line was put down to, by line.
+        var lineVoices: [String: Voice] = [:]
         /// Seconds of recording not listened to yet.
         var behind = 0.0
 
@@ -291,7 +293,9 @@ struct LiveNamer {
         let match = decider.match(keyed)
         for group in open.sorted(by: { numbers[$0]! < numbers[$1]! }) {
             // A name already on the screen stays while it still fits.
-            if let held = named[group], !taken.contains(VocabularyText.key(held)),
+            // Kept by voice: who belongs together can still change.
+            let before = (members[group] ?? []).filter { named[$0] != nil }.max { (words[$0] ?? 0, $1.channel) < (words[$1] ?? 0, $0.channel) }
+            if let held = before.flatMap({ named[$0] }), !taken.contains(VocabularyText.key(held)),
                 match.sure[group.key]?.name ?? held == held,
                 let person = decider.people.first(where: { $0.name == held }),
                 let score = VoiceDecider.printScore(sounds[group] ?? [], person.profile), score >= tuning.maybe
@@ -303,7 +307,20 @@ struct LiveNamer {
         for group in open where names[group] == nil {
             if let person = match.sure[group.key], taken.insert(VocabularyText.key(person.name)).inserted { names[group] = person.name }
         }
-        named = names.filter { !given.contains($0.key) }
+        // Someone heard on the microphone and on the call is one person, also
+        // before the two sound alike enough to be joined.
+        func tracks(_ group: Voice) -> Set<Int> { Set((members[group] ?? []).map(\.track)) }
+        for group in open where names[group] == nil && seconds(group) >= tuning.enough {
+            let ranked = decider.people.compactMap { person in
+                VoiceDecider.printScore(sounds[group] ?? [], person.profile).map { (person.name, $0) }
+            }.sorted { $0.1 > $1.1 }
+            guard let best = ranked.first, best.1 >= tuning.sure, best.1 - (ranked.dropFirst().first?.1 ?? -1) >= tuning.lead,
+                let twin = names.first(where: { $0.value == best.0 && !given.contains($0.key) })?.key, tracks(twin).isDisjoint(with: tracks(group))
+            else { continue }
+            names[group] = best.0
+        }
+        named = [:]
+        for (group, name) in names where !given.contains(group) { for voice in members[group] ?? [] { named[voice] = name } }
         // One name typed, one other voice.
         let callers = others.filter { !microphone.contains($0) || total($0, .system) > 0 }
         if let only = knowledge.onlyTyped, others.count == 1, let one = callers.first, names[one] == nil,
@@ -327,6 +344,7 @@ struct LiveNamer {
             for piece in pieces[id] ?? [] {
                 var line = piece.segment
                 line.speaker = piece.voice.map { key(person($0)) } ?? Self.pending
+                view.lineVoices[line.id] = piece.voice
                 line.echo = likelyEchoes.contains(id) && line.speaker != MeetingSegment.me
                 lines.append(line)
             }

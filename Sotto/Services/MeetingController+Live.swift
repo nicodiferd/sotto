@@ -105,17 +105,17 @@ extension MeetingController {
     // MARK: Answers during the call
 
     /// Names a voice while the meeting runs, for what it said and will say.
-    func nameLive(_ voices: [LiveNamer.Voice], _ name: String) {
+    func nameLive(_ voices: [LiveNamer.Voice], clicked: LiveNamer.Voice? = nil, _ name: String) {
         guard let session = liveSession else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        session.answer(voices, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
+        session.answer(voices, clicked: clicked, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
         keepLiveNames(session.meetingID)
         publish(session)
     }
 
-    func liveIsMe(_ voices: [LiveNamer.Voice]) {
+    func liveIsMe(_ voices: [LiveNamer.Voice], clicked: LiveNamer.Voice? = nil) {
         guard let session = liveSession else { return }
-        session.answer(voices, .me)
+        session.answer(voices, clicked: clicked, .me)
         keepLiveNames(session.meetingID)
         publish(session)
     }

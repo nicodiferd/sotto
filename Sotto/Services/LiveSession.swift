@@ -130,10 +130,11 @@ final class LiveSession {
     // MARK: Answers
 
     /// Names a voice for its earlier and later lines. Nil takes the answer
-    /// back. The answer belongs to the voice that said most: should Sotto have
-    /// taken two people for one, the other does not keep the name.
-    func answer(_ voices: [LiveNamer.Voice], _ answer: LiveNamer.Answer?) {
-        guard let main = namer.main(of: voices) else { return }
+    /// back. The answer belongs to the voice of the line the user clicked, or
+    /// the one that said most: should Sotto have taken two people for one, the
+    /// other does not keep the name.
+    func answer(_ voices: [LiveNamer.Voice], clicked: LiveNamer.Voice? = nil, _ answer: LiveNamer.Answer?) {
+        guard let main = clicked ?? namer.main(of: voices) else { return }
         for voice in voices { answers[voice] = nil }
         // Only one voice at a time is the user's.
         if answer == .me { answers = answers.filter { $0.value != .me } }

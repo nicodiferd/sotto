@@ -369,7 +369,11 @@ extension MeetingController {
             // The same name again confirms one Sotto had recognized.
             guard !trimmed.isEmpty, meeting.details.recognized?.contains(speaker) == true else { return }
         }
-        if speaker != MeetingSegment.me, isOwnName(trimmed) { return mergeVoices(id, speaker, into: MeetingSegment.me) }
+        if isOwnName(trimmed) {
+            guard speaker == MeetingSegment.me else { return mergeVoices(id, speaker, into: MeetingSegment.me) }
+            // The user's own name on their own voice confirms it.
+            return correcting(id, "Your voice") { confirmMe(id) }
+        }
         // The same name on two voices means they are one person.
         let speakers = Set(store.segments(of: id).map(\.speaker))
         if !trimmed.isEmpty, let twin = speakers.first(where: {
@@ -405,19 +409,13 @@ extension MeetingController {
         }
     }
 
-    /// The user gives a name that Sotto had put on another voice. When the two
-    /// sound alike they are one person; otherwise Sotto was wrong there.
+    /// The user gives a name that Sotto had put on another voice. That voice
+    /// already was somebody else by how it sounds, so it loses the name.
     private func clearTwins(_ id: String, of speaker: String, called name: String) {
-        guard let meeting = store.meeting(id) else { return }
         let key = VocabularyText.key(name)
-        for twin in meeting.details.recognized ?? []
-        where twin != speaker && VocabularyText.key(meeting.details.speakerNames[twin] ?? "") == key {
-            if sameSound(meeting, speaker, twin) {
-                var changes: [String: (speaker: String, echo: Bool)] = [:]
-                for segment in store.segments(of: id) where segment.speaker == twin { changes[segment.id] = (speaker, segment.echo) }
-                store.relabelSegments(id, changes)
-            }
-            store.updateMeeting(id) {
+        store.updateMeeting(id) {
+            for twin in $0.details.recognized ?? []
+            where twin != speaker && VocabularyText.key($0.details.speakerNames[twin] ?? "") == key {
                 $0.details.speakerNames[twin] = nil
                 $0.details.recognized?.removeAll { $0 == twin }
                 $0.details.rejected = ($0.details.rejected ?? [:]).merging([twin: [key]]) { $0 + $1 }
@@ -520,6 +518,8 @@ extension MeetingController {
         guard speaker != target, store.meeting(id) != nil else { return }
         correcting(id, target == MeetingSegment.me ? "Your voice" : "Voices merged") {
             if speaker == MeetingSegment.me { unmarkMine(id, speaker) }
+            // What the picked voice sounds like, before it is mixed with anything.
+            let picked = store.meeting(id)?.voiceSamples(speaker) ?? []
             if target == MeetingSegment.me { giveWay(id, to: speaker) }
             guard let meeting = store.meeting(id) else { return }
             var changes: [String: (speaker: String, echo: Bool)] = [:]
@@ -564,7 +564,8 @@ extension MeetingController {
                     $0.details.noneIsMe = nil
                 }
                 var owner = store.ownerVoice
-                for var sample in best where sample.seconds >= 2 {
+                for var sample in picked where sample.seconds >= 2 {
+                    sample.speaker = target
                     sample.confirmed = true
                     owner.add(sample)
                 }
@@ -581,10 +582,19 @@ extension MeetingController {
     /// another voice: unless the two sound alike, the first becomes a speaker
     /// of their own instead of being mixed into the user.
     private func giveWay(_ id: String, to speaker: String) {
-        guard let meeting = store.meeting(id), (meeting.details.markedMine ?? []).isEmpty,
-            !meeting.voiceSamples(MeetingSegment.me).isEmpty, !meeting.voiceSamples(speaker).isEmpty,
-            !sameSound(meeting, MeetingSegment.me, speaker)
-        else { return }
+        guard let meeting = store.meeting(id) else { return }
+        // Lines the user marked themselves are not an assumption.
+        let marked = Set(meeting.details.markedMine ?? [])
+        let mine = store.segments(of: id).filter { $0.speaker == MeetingSegment.me }
+        let words = mine.reduce(0) { $0 + $1.text.wordCount }
+        let theirs = mine.filter { marked.contains($0.id) }.reduce(0) { $0 + $1.text.wordCount }
+        guard words > 0, theirs * 2 < words else { return }
+        if meeting.voiceSamples(MeetingSegment.me).isEmpty || meeting.voiceSamples(speaker).isEmpty {
+            // Nothing to compare: only a voice Sotto knew stays.
+            guard meeting.details.meByVoice != true else { return }
+        } else if sameSound(meeting, MeetingSegment.me, speaker) {
+            return
+        }
         moveVoice(id, MeetingSegment.me, to: freshKey(id))
     }
 
@@ -603,8 +613,28 @@ extension MeetingController {
             }
             $0.details.heard?[speaker] = nil
             $0.details.heard?[key] = sound
+            // Its name and its answers go along.
+            $0.details.speakerNames[key] = $0.details.speakerNames.removeValue(forKey: speaker)
+            if $0.details.recognized?.contains(speaker) == true {
+                $0.details.recognized = $0.details.recognized?.map { $0 == speaker ? key : $0 }
+            }
+            let guess = $0.details.suggestions?.removeValue(forKey: speaker)
+            if let guess { $0.details.suggestions?[key] = guess }
+            let no = $0.details.rejected?.removeValue(forKey: speaker)
+            if let no { $0.details.rejected?[key] = no }
             if speaker == MeetingSegment.me { $0.details.meByVoice = nil }
         }
+        // And so does what it taught.
+        store.saveTerms(store.terms.compactMap { person in
+            guard person.profile?.samples.contains(where: { $0.meetingID == id && $0.speaker == speaker }) == true else { return nil }
+            var person = person
+            person.updateVoice { profile in
+                for index in profile.samples.indices where profile.samples[index].meetingID == id && profile.samples[index].speaker == speaker {
+                    profile.samples[index].speaker = key
+                }
+            }
+            return person
+        })
     }
 
     /// The user confirmed the voice that already counts as theirs.
@@ -746,6 +776,7 @@ extension MeetingController {
             $0.details.rejected = nil
         }
         apply(outcome, to: id)
+        store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
 
         // What the user said about a voice goes to the voice that now says most of the same words.
         var votes: [String: [String: Int]] = [:]
@@ -788,7 +819,6 @@ extension MeetingController {
                 teach(given, samples, meeting: id, speaker: key)
             }
         }
-        store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
         corrections[id] = nil
         return true
     }
