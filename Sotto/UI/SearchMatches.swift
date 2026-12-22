@@ -114,11 +114,15 @@ struct MatchFocus: Equatable {
 
     func highlighted(_ text: String, line: String) -> AttributedString {
         guard lines.contains(line) else { return AttributedString(text) }
-        return AttributedString(text, marking: query.highlights(in: text))
+        var result = AttributedString(text, marking: query.highlights(in: text))
+        // Without words to mark, the line itself is what was looked for.
+        if query.isEmpty { result.backgroundColor = line == self.line ? Theme.match : Theme.matchLine }
+        return result
     }
 
     func anchors(in text: String, line: String) -> [Anchor] {
         guard lines.contains(line) else { return [] }
+        if query.isEmpty { return [Anchor(id: Self.anchor(line), position: 0)] }
         return Self.stops(in: text, query: query).enumerated().map { index, range in
             Anchor(id: Self.anchor(line, index), position: Self.position(range.lowerBound, in: text))
         }
@@ -135,7 +139,7 @@ struct MatchFocus: Equatable {
             let start = AttributedString.Index(shown.lowerBound, within: result),
             let end = AttributedString.Index(shown.upperBound, within: result)
         {
-            result[start..<end].backgroundColor = Theme.matchLine
+            result[start..<end].backgroundColor = query.isEmpty ? Theme.match : Theme.matchLine
         }
         for word in words {
             guard let start = AttributedString.Index(word.range.lowerBound, within: result),
@@ -215,6 +219,9 @@ struct MatchScroll<Content: View>: View {
             ScrollView { content }
                 .task(id: match.map { Place(anchor: $0.anchor, step: $0.step) }) {
                     guard let match else { return }
+                    // A view that just appeared has nothing to scroll yet.
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                    guard !Task.isCancelled else { return }
                     // Lines far down a transcript do not exist until they are
                     // near the screen, so go to their turn first.
                     if let turn = turns.first(where: { $0.lines.contains { $0.id == match.line } }) {
@@ -243,6 +250,9 @@ struct FoundDetail: View {
     var hit: SearchHit?
     var text = ""
     var filter = SearchFilter()
+    /// Lines to show as they are, for an answer's sources, instead of the
+    /// matches of a search.
+    var cited: [String] = []
     let onDelete: () -> Void
 
     private struct Stop: Equatable {
@@ -256,6 +266,7 @@ struct FoundDetail: View {
         var hit: String?
         var text: String
         var filter: SearchFilter
+        var cited: [String]
     }
 
     private struct Key: Hashable {
@@ -271,7 +282,7 @@ struct FoundDetail: View {
     /// What the current stop was chosen for.
     @State private var opened: Request?
 
-    private var request: Request { Request(hit: hit?.id, text: text, filter: filter) }
+    private var request: Request { Request(hit: hit?.id, text: text, filter: filter, cited: cited) }
 
     private var match: MatchFocus? {
         guard stops.indices.contains(current) else { return nil }
@@ -291,7 +302,7 @@ struct FoundDetail: View {
 
     private var bar: some View {
         HStack(spacing: 8) {
-            Text(stops.count == 1 ? "1 match" : "Match \(current + 1) of \(stops.count)")
+            Text(place)
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.secondary)
             Spacer()
@@ -309,6 +320,11 @@ struct FoundDetail: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
+    }
+
+    private var place: String {
+        let name = cited.isEmpty ? "match" : "line"
+        return stops.count == 1 ? "1 \(name)" : "\(name.capitalized) \(current + 1) of \(stops.count)"
     }
 
     @ViewBuilder private var content: some View {
@@ -336,7 +352,7 @@ struct FoundDetail: View {
         guard !stops.isEmpty else { return }
         current = (current + by + stops.count) % stops.count
         step += 1
-        AccessibilityNotification.Announcement("Match \(current + 1) of \(stops.count)").post()
+        AccessibilityNotification.Announcement(place).post()
     }
 
     private func findStops() async {
@@ -345,6 +361,15 @@ struct FoundDetail: View {
             stops = []
             lines = []
             opened = nil
+            return
+        }
+        if !cited.isEmpty {
+            query = SearchQuery()
+            lines = Set(cited)
+            stops = cited.map { Stop(line: $0) }
+            current = cited.firstIndex(of: hit.line) ?? 0
+            if opened != request { step += 1 }
+            opened = request
             return
         }
         var inside = filter

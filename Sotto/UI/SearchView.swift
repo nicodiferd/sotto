@@ -90,6 +90,7 @@ struct SearchView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var index: SearchIndex
     @EnvironmentObject private var navigation: DashboardNavigation
+    @EnvironmentObject private var asker: AskController
 
     @State private var results = SearchResults()
     @State private var people: [SearchIndex.Person] = []
@@ -98,13 +99,15 @@ struct SearchView: View {
     private var text: String { navigation.searchText }
     private var filter: SearchFilter { navigation.searchFilter }
     private var hasWords: Bool { !SearchQuery(text).isEmpty }
-    private var isAsking: Bool { hasWords || !filter.isEmpty }
+    private var isLooking: Bool { hasWords || !filter.isEmpty }
+    /// The answer, as long as its question is still what the field says.
+    private var answer: AskAnswer? { asker.answer.flatMap { $0.question == text ? $0 : nil } }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            if isAsking {
+            if isLooking {
                 HSplitView {
                     list
                         .frame(minWidth: 280, idealWidth: 340, maxWidth: 460, maxHeight: .infinity)
@@ -116,7 +119,7 @@ struct SearchView: View {
                     "Search every word",
                     systemImage: "magnifyingglass",
                     description: Text(
-                        "Type words in any order. Put them in quotation marks to find them together, exactly as said."))
+                        "Type words in any order, or put them in quotation marks to find them together, exactly as said.\n\nOr type a question about your meetings and press Return: \u{201C}What did we decide about the budget last week?\u{201D}"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -156,7 +159,17 @@ struct SearchView: View {
                     // The arrows walk the results while the field keeps the keyboard.
                     .onKeyPress(.downArrow) { move(1) }
                     .onKeyPress(.upArrow) { move(-1) }
+                    .onKeyPress(.return) {
+                        // Return also confirms a word in some input methods.
+                        if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
+                        ask()
+                        return .handled
+                    }
                     .onKeyPress(.escape) {
+                        if answer?.isRunning == true {
+                            asker.stop()
+                            return .handled
+                        }
                         guard !text.isEmpty else { return .ignored }
                         navigation.searchText = ""
                         return .handled
@@ -171,6 +184,10 @@ struct SearchView: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    Button("Ask", action: ask)
+                        .disabled(!hasWords || answer?.isRunning == true)
+                        .help("Answer this from your meetings (Return)")
+                        .accessibilityHint("Writes a short answer from your meetings, with the lines it rests on")
                 }
             }
             .padding(.horizontal, 10)
@@ -239,7 +256,21 @@ struct SearchView: View {
         }
     }
 
+    private func ask() {
+        guard hasWords else { return }
+        asker.ask(text, filter: filter)
+    }
+
     private func move(_ by: Int) -> KeyPress.Result {
+        if let rows = answer?.rows {
+            guard !rows.isEmpty else { return .ignored }
+            let at = rows.firstIndex { $0.tag == asker.chosen }
+            let next = min(max((at ?? -1) + by, 0), rows.count - 1)
+            asker.chosen = rows[next].tag
+            let hit = rows[next].hit
+            AccessibilityNotification.Announcement("\(next + 1) of \(rows.count). \(hit.speaker ?? hit.title). \(hit.snippet)").post()
+            return .handled
+        }
         guard !results.hits.isEmpty else { return .ignored }
         let at = results.hits.firstIndex { $0.id == choice.hit?.id }
         let next = min(max((at ?? -1) + by, 0), results.hits.count - 1)
@@ -254,7 +285,9 @@ struct SearchView: View {
     // MARK: Results
 
     @ViewBuilder private var list: some View {
-        if !index.isReady {
+        if let answer {
+            AnswerList(answer: answer, askAgain: ask)
+        } else if !index.isReady {
             VStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Reading your words").foregroundStyle(.secondary)
@@ -262,12 +295,16 @@ struct SearchView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if results.hits.isEmpty {
             if results.typed == text {
-                ContentUnavailableView(
-                    "No matches", systemImage: "magnifyingglass",
-                    description: Text(
+                ContentUnavailableView {
+                    Label("No matches", systemImage: "magnifyingglass")
+                } description: {
+                    Text(
                         filter.isEmpty
-                            ? "Nothing you have said or saved has these words."
-                            : "Nothing has these words with the filters above."))
+                            ? "Nothing you have said or saved has all of these words."
+                            : "Nothing has all of these words with the filters above.")
+                } actions: {
+                    if hasWords { Button("Ask Your Meetings", action: ask) }
+                }
             } else {
                 Color.clear
             }
@@ -300,7 +337,17 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let hit = choice.hit {
+        if let answer {
+            if let hit = answer.rows.first(where: { $0.tag == asker.chosen })?.hit {
+                let cited = answer.cited(in: hit.item)
+                FoundDetail(
+                    source: hit.source, itemID: hit.itemID, hit: hit,
+                    cited: cited.contains(hit.line) ? cited : [hit.line]) {}
+                    .id(hit.item)
+            } else {
+                Color.clear
+            }
+        } else if let hit = choice.hit {
             // The results decide what is shown next once the item is gone.
             FoundDetail(source: hit.source, itemID: hit.itemID, hit: hit, text: text, filter: filter) {}
                 .id(hit.item)
@@ -310,7 +357,7 @@ struct SearchView: View {
     }
 }
 
-private struct ResultRow: View {
+struct ResultRow: View {
     let hit: SearchHit
 
     var body: some View {

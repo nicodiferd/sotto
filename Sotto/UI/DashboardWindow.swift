@@ -77,6 +77,7 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             .environmentObject(model.store)
             .environmentObject(model.store.index)
             .environmentObject(model.controller)
+            .environmentObject(model.asker)
             .environmentObject(model.meetings)
             .environmentObject(model.settings)
             .environmentObject(model.models)
