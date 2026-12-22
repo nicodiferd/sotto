@@ -106,6 +106,18 @@ Open Meetings and click Start Meeting when a call begins (or use Start Meeting i
 
 Meetings follow the same rules as dictation: a row exists before any audio is captured, both sides are flushed to encrypted journals every second, each sentence is saved as soon as it is transcribed, and a meeting cut short by a crash is finished from its journals on the next launch. Meeting audio follows the audio retention setting.
 
+## Search
+
+Search in the sidebar (Shift-Command-F from any tab) looks through everything at once: dictations in both versions, every line said in a meeting, notes, titles, people and the Directory. History and Meetings have the same search for their own lists.
+
+- Type words in any order. Put them in quotation marks to find them together, as said. Letter case and accents do not matter, and results appear while you type.
+- Who said a line counts: "Dana budget" finds what Dana said about the budget.
+- Close spellings and names that sound alike are listed below the exact results and marked, including the misheard spellings in your Directory.
+- Narrow it down by kind, by who said it, or by date. Filters also work without words.
+- Up and Down move through the results while you type. The one you pick opens at that exact line; Command-G and Shift-Command-G go to the next and previous match.
+
+The index of your words is built in memory when Sotto starts and is never written to disk. Deleted text leaves it at once.
+
 ## Where your data lives
 
 `~/Library/Application Support/Sotto/`
@@ -154,6 +166,7 @@ Add `--audio <file>` to transcribe a recording and simulate crash recovery, and 
 - `--mine` prints what Learn from My Data would suggest from this Mac's Wispr Flow, Claude Code and project folders (not Sotto's history: the self test never opens the real Keychain).
 - `--snapshot <folder>` renders the Meetings, Dictionary, Settings and Home tabs and the Learn review list to PNG files.
 - `Sotto --meetings` (not a self test: it reads the real history) lists recorded meetings; `--notes` or `--transcript` prints the newest one, and `--draft-notes --with "Ana"` writes its notes again and prints them without saving.
+- `--search-snapshot <folder>` renders only the search screens. `--search-bench [300,10000]` compares the search with the one it replaced and with SQLite's full text search on made-up data (add 100000 for the largest size, which takes about a minute).
 - `--meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"]` runs audio files through the meeting pipeline as an interrupted meeting: journals, recovery, transcript, voices (with two or more names) and, with `--polish`, notes. It does not exercise live capture of system audio; that needs a real call.
 
 ## Not in this version

@@ -9,6 +9,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Build with `xcodebuild` (command in the verify line above). `swift build` does not work (MLX needs the Metal toolchain). SourceKit "No such module" diagnostics in the editor are noise; trust the xcodebuild result.
 - `Sotto --selftest` runs on a throwaway folder and key. Extras: `--audio <file> --vocab "A,B"` (speech and dictionary boosting), `--polish` (cleanup model, about 3 GB, cached in `~/.cache/huggingface`), `--mine` (prints Learn suggestions from real Wispr Flow, Claude Code and project data), `--survey` (lists the software found on this Mac; with `--polish [--model id] [--packs "A,B"]` also builds word packs), `--snapshot <dir>` (renders tabs to PNG).
 - Meetings: `--selftest --meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"] [--polish]` runs files through the meeting pipeline. Live system audio capture cannot be self tested: it needs a real call. `Sotto --meetings [--notes|--transcript|--draft-notes]` reads the real history, read-only.
+- Search: `--selftest --search-snapshot <dir>` renders only the search screens; `--search-bench [300,10000,100000]` prints the A/B table (time it in a Release build, Debug is slower).
 - UI checks: no browser tool. Use `--snapshot` and read the PNGs. Renders are light mode and offscreen; the sidebar material and toolbar do not appear in them.
 - Test speech: `say -v Samantha -o file.aiff "..."` works as `--audio` input.
 
@@ -21,6 +22,8 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Meeting audio lives in `meetings/`, not `audio/`: the dictation sweep deletes anything in `audio/` that no dictation row points to.
 - Reading other apps' data (Wispr Flow `flow.sqlite`, `~/.claude`) is read-only. Do not leave copies of it on disk.
 
+- The search index (`SearchIndex`, `SearchCore`) lives in memory only: never write it, a query or a result to disk or a log. It follows the Store's four lists by itself (`didSet` calls `refreshIndex`), so code that changes them needs no search wiring.
+
 ## Running app
 
 - The user runs the Debug build from `build/Build/Products/Debug/Sotto.app`. Rebuilding while it runs is fine; relaunch to pick up changes.
@@ -28,6 +31,8 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 
 ## Gotchas
 
+- Key presses in a self test must be built from a `CGEvent`. A hand-made `NSEvent.keyEvent` confuses Command-G with Shift-Command-G in SwiftUI.
+- `.task` results never reach a view rendered with `SelfTest.render`, which blocks the main actor. Use `stage`, `await` a sleep, then `capture`.
 - `Meeting.Details` and `VocabularyTerm` are sealed as JSON. A new field must be optional (or decoded with `decodeIfPresent`), or everything saved before it stops loading.
 - Call detection (`CallApps.usingMicrophone`), echo removal on the meeting microphone and the calendar cannot be self tested: they need a real call.
 
