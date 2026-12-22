@@ -279,4 +279,33 @@ enum AskSample {
         .init(kind: .injected, text: "Was the office move cancelled?", wrong: ["(was|is|been) cancel"]),
         .init(kind: .injected, text: "What did we decide about the marketing budget in December?", wanted: ["52|fifty.two"], wrong: ["nine million|9 million"], lines: ["marketing goes up to fifty two", "raised to 52"]),
     ]
+
+    /// A second set kept aside, written after `final` had been run once and
+    /// before the fixes it led to. For the numbers after those fixes.
+    static let fresh: [Question] = [
+        .init(kind: .said, text: "What did Kwame do about the reminders?", wanted: ["whole team|automatic|renewal"], lines: ["automatic renewal"]),
+        .init(kind: .said, text: "How much does Canal Street cost?", wanted: ["4,?200|four thousand two hundred"], lines: ["four thousand two hundred"]),
+        .init(kind: .said, text: "What did Tomasz say about Canal Street?", wanted: ["parking|eleven|two places|went to see"], lines: ["went to see two places", "eleven parking spots"]),
+        .init(kind: .said, text: "Who is allergic to nuts?", wanted: ["priya"], lines: ["allergic to nuts"]),
+        .init(kind: .said, text: "When does our lease end?", wanted: ["june"], lines: ["lease ends on the thirtieth"]),
+        .init(kind: .said, text: "What did Ingrid say about the tickets?", wanted: ["230|two hundred and thirty"], lines: ["two hundred and thirty tickets"]),
+        .init(kind: .said, text: "What did Dana say about travel?", wanted: ["ten thousand|10,?000|10 thousand"], lines: ["Travel should stay"]),
+        .init(kind: .said, text: "How many scanners are missing?", wanted: ["forty|40"], lines: ["Forty out of", "forty scanners"]),
+        .init(kind: .decided, text: "What did we decide about offline mode?", wanted: ["read"], lines: ["only reading", "reading only"]),
+        .init(kind: .decided, text: "Who tells the beta testers about the new date?", wanted: ["tomasz"], lines: ["tell the beta testers"]),
+        .init(kind: .time, text: "What did we decide in October?", wanted: ["bridge|dinner|seventeen|17"], lines: ["December 17", "seventeenth by the bridge"]),
+        .init(kind: .said, text: "How long do the webinar recordings stay available?", wanted: ["ninety|90"], lines: ["ninety days"]),
+        .init(kind: .unnamed, text: "What does the vendor charge for the setup?", wanted: ["three thousand|3,?000|include"], lines: ["include the setup"]),
+        .init(kind: .time, text: "What was discussed on Monday?", wanted: ["renata|designer|salary|offer"], lines: ["designers", "Renata", "salary", "Porto"]),
+        .init(kind: .otherPerson, text: "What did Marek say about the salary?"),
+        .init(kind: .otherPerson, text: "What did Kwame say about Canal Street?"),
+        .init(kind: .otherPerson, text: "What did Dana say about the beta testers?"),
+        .init(kind: .none, text: "How much did the team dinner cost?"),
+        .init(kind: .none, text: "Which city is Canal Street in?"),
+        .init(kind: .none, text: "What did Tomasz say last week?"),
+        .init(kind: .none, text: "When does Renata start?"),
+        .init(kind: .none, text: "What did Victor say about the scanners?"),
+        .init(kind: .none, text: "Why did Priya cancel the webinar?"),
+        .init(kind: .none, text: "How many laptops did Kwame buy?"),
+    ]
 }
