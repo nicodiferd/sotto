@@ -68,6 +68,7 @@ enum SelfTest {
         VoiceTests.run(model) { check($0, $1, $2) }
         await VoiceTests.again(model) { check($0, $1, $2) }
         await LiveTests.run(model) { check($0, $1, $2) }
+        await NameTests.run(model) { check($0, $1, $2) }
         meetingWatchChecks()
         surveyChecks()
         await minerChecks()
