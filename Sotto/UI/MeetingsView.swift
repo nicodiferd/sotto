@@ -450,9 +450,17 @@ struct MeetingDetail: View {
                     }
                     .foregroundStyle(.secondary)
                 }
-                if let error = meeting.error, meeting.status == .failed {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(Theme.warning)
+                if let error = meeting.error, meeting.status.isFinished {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.warning)
+                        if meeting.details.missed != nil {
+                            Spacer()
+                            Button("Try Again") { Task { await meetings.transcribeMissed(meeting.id) } }
+                                .disabled(models.speech != .ready || meetings.working[meeting.id] != nil)
+                                .help(models.speech == .ready ? "Transcribes what is missing from the kept recording" : "Needs the speech model")
+                        }
+                    }
                 }
                 if !turns.isEmpty {
                     notes

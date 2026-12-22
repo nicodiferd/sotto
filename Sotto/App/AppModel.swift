@@ -98,7 +98,7 @@ final class AppModel: ObservableObject {
             await controller.recoverUnfinished()
             await syncVocabulary()
             await polish.value
-            await meetings.recoverUnfinished()
+            await recoverMeetings()
         }
         // Turning cleanup on or off, from Settings or the menu bar, loads or frees its model.
         cleanupWatch = settings.$cleanupEnabled.dropFirst().removeDuplicates()
@@ -122,6 +122,17 @@ final class AppModel: ObservableObject {
             }
     }
 
+    /// A meeting to finish, and no speech model to do it with.
+    private var isRecoveryWaiting = false
+
+    /// Finishes meetings a crash cut short. Without the speech model every
+    /// line would fail, so they wait until it is there.
+    func recoverMeetings() async {
+        isRecoveryWaiting = models.speech != .ready
+        guard !isRecoveryWaiting else { return }
+        await meetings.recoverUnfinished()
+    }
+
     // MARK: Models
 
     func loadSpeechModel() async {
@@ -135,6 +146,7 @@ final class AppModel: ObservableObject {
                 }
             }
             models.speech = .ready
+            if isRecoveryWaiting { Task { await recoverMeetings() } }
         } catch {
             models.speech = .failed(error.localizedDescription)
         }

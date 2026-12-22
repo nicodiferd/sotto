@@ -68,6 +68,8 @@ struct Meeting: Identifiable, Hashable {
         var liveNames: [LiveName]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
+        /// Speech that could not be transcribed. The recording is kept for it.
+        var missed: [Spot]?
     }
 
     let id: String

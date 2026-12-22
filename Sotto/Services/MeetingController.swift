@@ -202,7 +202,7 @@ final class MeetingController: ObservableObject {
         self.capture = capture
         jobs = continuation
         transcription = Task { [weak self] in
-            for await job in stream { await self?.transcribe(job) }
+            for await job in stream { _ = await self?.transcribe(job) }
         }
         captureProblem = capture.systemError
         heardCall = false
@@ -276,23 +276,95 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    private func transcribe(_ job: Job) async {
+    /// False when the speech is still not saved as text. Then the meeting
+    /// remembers where it is, and keeps its recording.
+    private func transcribe(_ job: Job) async -> Bool {
         let heard: Transcriber.Heard
         if let saved = savedTranscript?(job.track, job.chunk.start) {
             heard = saved
         } else {
-            guard let fresh = try? await transcriber.hear(job.chunk.samples) else { return }
+            var fresh = try? await transcriber.hear(job.chunk.samples)
+            if fresh == nil { fresh = try? await transcriber.hear(job.chunk.samples) }
+            guard let fresh else {
+                miss(job)
+                return false
+            }
             heard = fresh
         }
-        guard !heard.text.isEmpty, store.meeting(job.meetingID) != nil else { return }
+        guard !heard.text.isEmpty, store.meeting(job.meetingID) != nil else { return true }
         let segment = MeetingSegment(
             id: UUID().uuidString, meetingID: job.meetingID, track: job.track,
             speaker: job.track == .mic ? MeetingSegment.me : MeetingSegment.them,
             start: job.chunk.start, end: job.chunk.end, text: heard.text)
-        guard store.addSegment(segment) else { return }
+        guard store.addSegment(segment) else {
+            miss(job)
+            return false
+        }
         store.saveWords(heard.words, for: segment)
         markRecentEchoes(segment)
         hintLive(segment, job.chunk.samples)
+        return true
+    }
+
+    private func miss(_ job: Job) {
+        let spot = Meeting.Spot(track: job.track.rawValue, start: job.chunk.start, end: job.chunk.end)
+        store.updateMeeting(job.meetingID) {
+            guard $0.details.missed?.contains(spot) != true else { return }
+            $0.details.missed = ($0.details.missed ?? []) + [spot]
+        }
+    }
+
+    /// Tries the speech that could not be transcribed again, from the recording.
+    private func retryMissed(_ id: String) async {
+        for spot in store.meeting(id)?.details.missed ?? [] {
+            guard let meeting = store.meeting(id), let track = MeetingSegment.Track(rawValue: spot.track),
+                let file = track == .mic ? meeting.micFile : meeting.systemFile
+            else { continue }
+            let url = Paths.meetingAudioFile(file)
+            let vault = self.vault
+            let samples = await Task.detached(priority: .userInitiated) {
+                (try? AudioJournal.read(url: url, vault: vault, seconds: spot.start..<spot.end)) ?? []
+            }.value
+            guard !samples.isEmpty,
+                await transcribe(Job(meetingID: id, track: track, chunk: .init(start: spot.start, samples: samples)))
+            else { continue }
+            store.updateMeeting(id) {
+                $0.details.missed?.removeAll { $0 == spot }
+                if $0.details.missed?.isEmpty == true { $0.details.missed = nil }
+            }
+        }
+    }
+
+    /// Transcribes what is missing from a finished meeting, when the user asks.
+    func transcribeMissed(_ id: String) async {
+        guard let meeting = store.meeting(id), meeting.status.isFinished, meeting.details.missed != nil,
+            working[id] == nil, models.speech == .ready
+        else { return }
+        working[id] = "Transcribing the rest"
+        // Nothing was done with a meeting that had no text at all, so it goes through everything.
+        guard meeting.status == .done else { return await finish(id, recovered: meeting.recovered) }
+        let before = store.segments(of: id).count
+        await retryMissed(id)
+        working[id] = nil
+        store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true) }
+        guard store.segments(of: id).count > before else { return sweepAudio() }
+        markEchoes(id, among: store.segments(of: id))
+        // Names the user gave stay with their voices.
+        if !(await separateAgain(id)) {
+            renameInNotes(id)
+            exportMarkdown(id)
+            backups.scheduleSoon()
+        }
+        if store.meeting(id)?.details.notes == nil { rewriteNotes(id) }
+        sweepAudio()
+    }
+
+    /// What to say about a meeting whose transcript is not complete.
+    private static func problem(_ meeting: Meeting, hasText: Bool) -> String? {
+        if meeting.details.missed != nil {
+            return "\(hasText ? "Part of this meeting" : "This meeting") could not be transcribed. Its recording is kept so you can try again."
+        }
+        return hasText ? nil : "No speech was heard"
     }
 
     /// Only the last stretch of the call can have just come out of the speakers.
@@ -312,6 +384,7 @@ final class MeetingController: ObservableObject {
     // MARK: After the call
 
     func finish(_ id: String, recovered: Bool = false) async {
+        await retryMissed(id)
         guard let meeting = store.meeting(id) else {
             // Deleted while its last lines were being written.
             working[id] = nil
@@ -321,7 +394,7 @@ final class MeetingController: ObservableObject {
         let segments = store.segments(of: id)
 
         // A click by mistake is not a meeting.
-        if segments.isEmpty, meeting.duration < 10, !recovered {
+        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil {
             working[id] = nil
             endLiveNames(id)
             store.deleteMeeting(id)
@@ -346,7 +419,7 @@ final class MeetingController: ObservableObject {
         store.updateMeeting(id) {
             $0.details.liveNames = nil
             $0.status = segments.isEmpty ? .failed : .done
-            $0.error = segments.isEmpty ? "No speech was heard" : nil
+            $0.error = Self.problem($0, hasText: !segments.isEmpty)
             $0.sttModel = Transcriber.modelName
             if recovered { $0.recovered = true }
         }
@@ -488,26 +561,37 @@ final class MeetingController: ObservableObject {
     func recoverUnfinished() async {
         let unfinished = store.meetings.filter { !$0.status.isFinished && $0.id != activeID && !$0.unreadable }
         for meeting in unfinished where working[meeting.id] == nil {
+            // Recovered or deleted while an earlier one was being worked on.
+            guard store.meeting(meeting.id)?.status.isFinished == false else { continue }
             working[meeting.id] = "Recovering this meeting"
             var longest = 0.0
             var unreadableAudio = false
             for (track, file) in [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)] {
                 guard let file else { continue }
                 let url = Paths.meetingAudioFile(file)
-                guard let samples = try? AudioJournal.read(url: url, vault: vault), !samples.isEmpty else {
+                // Hours of audio, so not where the window and the shortcuts are answered.
+                let vault = self.vault
+                let read = await Task.detached(priority: .userInitiated) { () -> (count: Int, chunks: [SpeechSegmenter.Chunk])? in
+                    guard let samples = try? AudioJournal.read(url: url, vault: vault), !samples.isEmpty else { return nil }
+                    var segmenter = SpeechSegmenter()
+                    var chunks = segmenter.feed(samples)
+                    if let last = segmenter.flush() { chunks.append(last) }
+                    return (samples.count, chunks)
+                }.value
+                guard let read else {
                     let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
                     if size > 4096 { unreadableAudio = true }
                     continue
                 }
-                longest = max(longest, Double(samples.count) / Double(AudioJournal.sampleRate))
+                longest = max(longest, Double(read.count) / Double(AudioJournal.sampleRate))
                 // The cuts are the same as during the call, so anything that ends
                 // before the last saved segment was already transcribed.
                 let done = store.segments(of: meeting.id).filter { $0.track == track }.map(\.end).max() ?? 0
-                var segmenter = SpeechSegmenter()
-                var chunks = segmenter.feed(samples)
-                if let last = segmenter.flush() { chunks.append(last) }
-                for chunk in chunks where chunk.start >= done - 0.05 {
-                    await transcribe(Job(meetingID: meeting.id, track: track, chunk: chunk))
+                // What failed during the call gets its next try in `finish`.
+                let missed = (store.meeting(meeting.id)?.details.missed ?? []).filter { $0.track == track.rawValue }.map(\.start)
+                for chunk in read.chunks where chunk.start >= done - 0.05 && !missed.contains(where: { abs($0 - chunk.start) < 0.05 }) {
+                    guard store.meeting(meeting.id) != nil else { break }
+                    _ = await transcribe(Job(meetingID: meeting.id, track: track, chunk: chunk))
                 }
             }
             if unreadableAudio, store.segments(of: meeting.id).isEmpty {
@@ -539,6 +623,10 @@ final class MeetingController: ObservableObject {
             let age = now.timeIntervalSince(meeting.createdAt)
             let remove: Bool
             switch (meeting.status, settings.meetingAudio) {
+            // Not all of it is text yet, so the recording is all there is.
+            case (.done, .untilTranscribed) where meeting.details.missed != nil,
+                (.failed, .untilTranscribed) where meeting.details.missed != nil: remove = false
+            case (.failed, .thirtyDays) where meeting.details.missed != nil: remove = age > 30 * 86_400
             case (.done, .untilTranscribed): remove = true
             case (.done, .thirtyDays): remove = age > 30 * 86_400
             case (.failed, .untilTranscribed), (.failed, .thirtyDays): remove = age > 7 * 86_400
@@ -549,6 +637,10 @@ final class MeetingController: ObservableObject {
                 store.updateMeeting(meeting.id) {
                     $0.micFile = nil
                     $0.systemFile = nil
+                    if $0.details.missed != nil {
+                        $0.details.missed = nil
+                        $0.error = "\($0.status == .done ? "Part of this meeting" : "This meeting") could not be transcribed, and its recording is no longer kept."
+                    }
                 }
             } else {
                 referenced.formUnion(files)

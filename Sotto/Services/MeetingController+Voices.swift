@@ -773,17 +773,19 @@ extension MeetingController {
 
     /// Tells the voices apart again from the kept recording. Names the user
     /// gave are carried over to the voice that says most of the same words.
-    func separateAgain(_ id: String) async {
-        guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return }
+    @discardableResult
+    func separateAgain(_ id: String) async -> Bool {
+        guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return false }
         separating.insert(id)
         setWorking(id, "Telling voices apart")
         let done = await separateKept(id)
         separating.remove(id)
         setWorking(id, nil)
-        guard done else { return }
+        guard done else { return false }
         renameInNotes(id)
         exportMarkdown(id)
         backups.scheduleSoon()
+        return true
     }
 
     /// Stands for "marked as mine" when counting who said the same words before.
