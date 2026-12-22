@@ -24,6 +24,7 @@ enum SafetyTests {
         leftovers(model, check)
         backups(model, check)
         exports(model, check)
+        evenings(model, check)
         deleting(model, check)
         await toldToTheNotes(check)
         await microphone(model, check)
@@ -379,6 +380,61 @@ enum SafetyTests {
         meetings.corrections = [:]
         try? fm.removeItem(at: folder)
         model.settings.meetingExportFolderPath = ""
+    }
+
+    // MARK: Days
+
+    /// Half past five in the afternoon in California is already tomorrow in UTC.
+    private static func evenings(_ model: AppModel, _ check: Check) {
+        let store = model.store
+        let meetings = model.meetings
+        let fm = FileManager.default
+        let zone = ProcessInfo.processInfo.environment["TZ"]
+        setenv("TZ", "America/Los_Angeles", 1)
+        NSTimeZone.resetSystemTimeZone()
+        let folder = Paths.root.appendingPathComponent("evenings", isDirectory: true)
+        try? Paths.ensureDirectory(folder)
+        model.settings.meetingExportFolderPath = folder.path
+        defer {
+            if let zone { setenv("TZ", zone, 1) } else { unsetenv("TZ") }
+            NSTimeZone.resetSystemTimeZone()
+            model.settings.meetingExportFolderPath = ""
+            try? fm.removeItem(at: folder)
+        }
+        func files() -> [String] { ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
+
+        let evening = Date(timeIntervalSince1970: 1_797_039_000)
+        let id = finished(model, "the boat is back before dark", at: evening)
+        guard let meeting = store.meeting(id) else { return check("evening meeting", false, "") }
+        check("the test runs west of UTC", TimeZone.current.secondsFromGMT(for: evening) == -8 * 3600 && meeting.title.contains("11"), meeting.title)
+        check("an evening meeting is filed under its own day",
+            meeting.markdownFileName.hasPrefix("2026-12-11 ") && meetings.markdown(id)?.contains("2026-12-12") == false, meeting.markdownFileName)
+        check("an export has the same day", evening.exportStamp == "2026-12-11T17:30:00-08:00", evening.exportStamp)
+
+        // Left by 0.2, which used the day in UTC and noted nothing.
+        let old = "2026-12-12 " + meeting.markdownFileName.dropFirst(11)
+        try? (meetings.markdown(id) ?? "").write(to: folder.appendingPathComponent(old), atomically: true, encoding: .utf8)
+        meetings.setSpeakerName(id, speaker: "s1", name: "Ana")
+        check("a file under the wrong day is renamed, not written twice", files() == ["2026-12-11 Meeting with Ana.md"], "\(files())")
+
+        // Left by a version that did note it.
+        let again = "2026-12-12 Meeting with Ana.md"
+        try? fm.moveItem(at: folder.appendingPathComponent(files().first ?? ""), to: folder.appendingPathComponent(again))
+        store.updateMeeting(id) { $0.details.exported?.name = again }
+        meetings.exportMarkdown(id)
+        check("also when Sotto had noted the name", files() == ["2026-12-11 Meeting with Ana.md"], "\(files())")
+
+        // Questions and answers count days the same way.
+        func asked(_ text: String, hours: Double) -> MeetingQuestion { MeetingQuestion(text, people: [], now: evening.addingTimeInterval(hours * 3600)) }
+        func covers(_ question: MeetingQuestion) -> Bool { question.from.map { $0 <= evening } == true && question.to.map { evening < $0 } == true }
+        check("\"yesterday\" and \"today\" are days on this Mac",
+            covers(asked("What did we decide yesterday?", hours: 16)) && !covers(asked("What did we decide today?", hours: 16))
+                && covers(asked("What did we decide today?", hours: 2)), "")
+        let prompt = MeetingAsker.prompt(asked("What did we decide?", hours: 2), AskEvidence(), now: evening)
+        check("the model is told the day on this Mac", prompt.contains("December 11, 2026"), "")
+
+        meetings.delete(id)
+        store.deleteTerms(Set(store.terms.map(\.id)))
     }
 
     // MARK: Deleting

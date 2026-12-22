@@ -554,10 +554,10 @@ final class MeetingController: ObservableObject {
         guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done, meeting.details.exported == nil,
             let text = markdown(id)
         else { return }
-        let export = Meeting.Export(folder: path, name: meeting.markdownFileName, digest: Self.digest(Data(text.utf8)))
-        guard !isTaken(export, by: id),
-            Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(export.name)) == export.digest
-        else { return }
+        let digest = Self.digest(Data(text.utf8))
+        let found = [meeting.markdownFileName, meeting.oldMarkdownFileName].map { Meeting.Export(folder: path, name: $0, digest: digest) }
+            .first { !isTaken($0, by: id) && Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent($0.name)) == digest }
+        guard let export = found else { return }
         store.updateMeeting(id) { $0.details.exported = export }
     }
 

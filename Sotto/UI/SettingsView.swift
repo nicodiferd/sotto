@@ -566,14 +566,13 @@ struct SettingsView: View {
         panel.message = "This export is not encrypted."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let items = store.items.filter { !$0.unreadable && !$0.rawText.isEmpty }
-        let iso = ISO8601DateFormatter()
         do {
             let data: Data
             if json {
                 let rows = items.map { item -> [String: Any] in
                     var row: [String: Any] = [
                         "id": item.id,
-                        "createdAt": iso.string(from: item.createdAt),
+                        "createdAt": item.createdAt.exportStamp,
                         "durationSeconds": item.duration,
                         "original": item.rawText,
                     ]
