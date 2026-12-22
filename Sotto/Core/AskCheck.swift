@@ -81,7 +81,12 @@ enum AskCheck {
         func refuse(_ reason: Refusal) -> Result<AskStatement, Rejected> { .failure(.init(reason: reason)) }
         let cited = numbers.compactMap(evidence.line)
         guard !cited.isEmpty else { return refuse(.noSource) }
-        let text = withoutBorrowedYear(text, cited)
+        // A question is no answer.
+        guard !text.hasSuffix("?") else { return refuse(.notSaid) }
+        // "Speaker 2, maybe Dana" is what the prompt calls a guess. The guess is
+        // shown next to the statement, not as a part of it.
+        let text = withoutBorrowedYear(
+            text.replacingOccurrences(of: #"(\bSpeaker \d+),? \(?maybe \p{Lu}\w*(?: \p{Lu}\w*)*\)?,?"#, with: "$1", options: .regularExpression), cited)
         let tokens = SearchText.tokens(text).filter { !$0.joined }
         let words = tokens.map(\.text)
 
@@ -99,7 +104,7 @@ enum AskCheck {
             let there = evidence.lines.filter { meetings.contains($0.hit.item) }.contains { line in
                 let text = [line.text, line.hit.title, line.hit.speaker ?? "", line.hit.guess ?? ""].joined(separator: " ")
                 return SearchText.tokens(text).contains { word in question.about.contains { alike($0, word.text) } }
-                    || key(line).map(question.about.contains) ?? false
+                    || question.others.contains { isBy($0, line) }
             }
             guard there else { return refuse(.notSaid) }
         }
@@ -113,6 +118,11 @@ enum AskCheck {
                 everyone.append(.init(key: SearchText.nameKey(name), name: name))
             }
         }
+        for line in cited {
+            if let guess = line.hit.guess, !everyone.contains(where: { $0.key == SearchText.nameKey(guess) }) {
+                everyone.append(.init(key: SearchText.nameKey(guess), name: guess))
+            }
+        }
         let mentions = mentions(tokens, text, everyone, ordinary: question.ordinaryNames, meKey: meKey)
         // "Speaker 13" when no such voice said any of the lines.
         for index in words.indices.dropLast() where words[index] == "speaker" && Int(words[index + 1]) != nil {
@@ -123,10 +133,13 @@ enum AskCheck {
             named.formUnion(mention.range)
             guard mention.people.contains(where: { fits($0, mention, cited, words, everyone, isTold: mentions.contains { $0.isCredited && $0.range.lowerBound < mention.range.lowerBound }) }) else { return refuse(.wrongPerson) }
         }
+        // "You approved it" is about the user, unless somebody said "you" in the line.
+        if let you = words.first, you == "you", !named.contains(0), !cited.contains(where: { SearchText.tokens($0.text).contains { $0.text == "you" } }) {
+            guard cited.contains(where: { key($0) == meKey }) else { return refuse(.wrongPerson) }
+        }
         // "Omar said ..." about somebody no line knows.
         for index in words.indices.dropLast() where !named.contains(index) && (credits.contains(words[index + 1]) || modals.contains(words[index + 1])) {
             let isName = String(decoding: Array(text.utf8)[tokens[index].start..<tokens[index].end], as: UTF8.self).first?.isUppercase ?? false
-            if words[index] == "you", words[index + 1] != "need", !modals.contains(words[index + 1]) { return refuse(.wrongPerson) }
             guard isName, words[index] != "you", !subjects.contains(words[index]), dateWord(words[index]) == nil else { continue }
             let isPromise = modals.contains(words[index + 1]) || promising.contains(words[index + 1])
             let isThere = cited.contains { line in
@@ -168,7 +181,9 @@ enum AskCheck {
             // "Yes" says nothing that could be checked.
             let isSomething = !mentions.isEmpty || !AskNumbers.values(in: text).isEmpty || words.contains { dateWord($0) != nil }
             let said = cited.flatMap { SearchText.tokens($0.text + " " + $0.hit.title).map(\.text) }
-            guard isSomething, question.topic.contains(where: { word in said.contains { alike(word, $0) } }) else { return refuse(.notSaid) }
+            guard isSomething, question.topic.contains(where: { word in said.contains { alike(word, $0) } })
+                    || question.speakers.contains(where: { person in cited.contains { isBy(person, $0) } })
+            else { return refuse(.notSaid) }
         }
 
         return .success(
@@ -204,7 +219,10 @@ enum AskCheck {
         // "Speaker 1" is a name, not an amount.
         let counted = piece.replacingOccurrences(of: #"\bSpeaker \d+"#, with: "", options: .regularExpression)
         for amount in AskNumbers.amounts(in: counted) {
-            let fits = allowed.contains { $0.value == amount.value && ($0.unit == nil || amount.unit == nil || $0.unit == amount.unit) }
+            let fits = allowed.contains {
+                $0.value == amount.value && ($0.unit == nil || amount.unit == nil || $0.unit == amount.unit)
+                    && ($0.per == nil || amount.per == nil || $0.per == amount.per)
+            }
             guard fits || (amount.unit == nil && ownDates.contains(amount.value)) else { return .wrongNumber }
         }
 
@@ -215,7 +233,7 @@ enum AskCheck {
         }
         count += telling.count
         func share(_ words: [String], in lines: [String]) -> Double {
-            words.isEmpty ? 1 : Double(words.filter { word in lines.contains { alike(word, $0) } }.count) / Double(words.count)
+            words.isEmpty ? 1 : Double(words.filter { word in lines.contains { alike(word, $0) || isSameWay(word, $0) } }.count) / Double(words.count)
         }
         let titles = cited.flatMap { SearchText.tokens($0.hit.title).map(\.text) }
         guard share(telling, in: said + titles) >= 0.4 else { return .notSaid }
@@ -232,16 +250,31 @@ enum AskCheck {
             if own == (true, false), their == (false, true) { return .notSaid }
             if own == (false, true), their == (true, false) { return .notSaid }
         }
-        let clauses = lines.flatMap { Self.clauses($0.text) }
-        let isOpen = words.contains(where: doubtful.contains)
+        let spaced = " " + words.joined(separator: " ") + " "
+        let isUnsettled = words.contains(where: unsettled.contains)
+            || [" still open ", " is open ", " remains open ", " left open ", " open question ", " are open ", " an open "].contains(where: spaced.contains)
+        let isDoubtful = isUnsettled || words.contains(where: doubtful.contains) || !skip.isEmpty
         // "Does not want the flat fee" and "wants the flat fee" share every
         // telling word. What counts is which of them the "not" is about.
-        let (own, their) = (negated(piece), lines.map { negated($0.text) })
-        for word in telling where !isOpen {
-            let places = their.flatMap { said in said.words.filter { alike(word, $0) }.map { said.about.contains($0) } }
+        // Months, weekdays and numbers count here too: "April, not March".
+        let own = negated(piece, asked: true)
+        let their = lines.map { negated($0.text, asked: false) }
+        for word in words where !isUnsettled && (telling.contains(word) || dateWord(word) != nil || AskNumbers.isNumberWord(word)) {
+            func isSame(_ other: String) -> Bool { dateWord(word) != nil || AskNumbers.isNumberWord(word) ? word == other : alike(word, other) }
+            // "I do not think it is ready" is about all of it.
+            if own.about.isEmpty, own.all.isEmpty, their.contains(where: { $0.all.contains(where: isSame) }), !their.contains(where: { said in
+                said.words.contains(where: isSame) && !said.all.contains(where: isSame) && !said.about.contains(where: isSame)
+            }) { return .notSaid }
+            let places = their.flatMap { said in said.words.filter { isSame($0) && !said.all.contains($0) }.map { said.about.contains($0) } }
             guard !places.isEmpty else { continue }
-            if own.about.contains(word) ? !places.contains(true) : !places.contains(false) { return .notSaid }
+            if own.about.contains(word) ? !places.contains(true) && !their.contains(where: { $0.all.contains(where: isSame) }) : !places.contains(false) { return .notSaid }
         }
+        // "From March to April" the other way around.
+        if isTurnedAround(words, lines) { return .notSaid }
+        // "Next month" for "next week".
+        let (when, saidWhen) = (relative(words), lines.reduce(into: Set<String>()) { $0.formUnion(relative(SearchText.tokens($1.text).filter { !$0.joined }.map(\.text))) })
+        if !when.isEmpty, !saidWhen.isEmpty, when.isDisjoint(with: saidWhen) { return .wrongNumber }
+        let clauses = lines.flatMap { Self.clauses($0.text) }
         for clause in Self.clauses(piece) {
             let own = clause.words.filter { telling.contains($0) }
             guard !own.isEmpty else { continue }
@@ -249,7 +282,7 @@ enum AskCheck {
             guard let best = scored.map(\.1).max(), best > 0, best * 2 >= own.count else { continue }
             let same = scored.filter { $0.1 == best }.map(\.0)
             // "Should we cancel it?" does not say that it was cancelled.
-            if !isOpen, !clause.isCondition, same.allSatisfy(\.isAsked) { return .notSaid }
+            if !isDoubtful, !clause.isCondition, same.allSatisfy(\.isAsked) { return .notSaid }
             // "Pro is fourteen" next to "starter is twelve" does not make pro twelve.
             let amounts = Set(clause.amounts)
             let things = own.filter { !AskNumbers.isUnit($0) }
@@ -262,13 +295,19 @@ enum AskCheck {
     }
 
     private static let opposites: [(Set<String>, Set<String>)] = [
-        (["up", "increase", "increased", "raise", "raised", "higher"], ["down", "decrease", "decreased", "lowered", "lower"]),
+        (["up", "increase", "increased", "increases", "raise", "raised", "raises", "higher", "grew", "grow", "rose", "rise"],
+            ["down", "decrease", "decreased", "decreases", "lowered", "lower", "reduced", "reduce", "fell", "dropped", "cut"]),
         (["more"], ["less", "fewer"]), (["before"], ["after"]), (["above"], ["below", "under"]),
     ]
-    /// The statement itself says that something is not certain.
+    /// "Increased" for "goes up".
+    private static func isSameWay(_ a: String, _ b: String) -> Bool {
+        opposites.contains { ($0.0.contains(a) && $0.0.contains(b)) || ($0.1.contains(a) && $0.1.contains(b)) }
+    }
+
+    /// The statement itself says that something is not settled.
+    private static let unsettled: Set<String> = ["undecided", "unclear", "unresolved", "unsettled", "whether", "unknown", "wondered"]
     private static let doubtful: Set<String> = [
-        "open", "undecided", "unclear", "unresolved", "unsettled", "whether", "if", "asked", "asks", "wondered", "question", "might", "may",
-        "could", "considered", "unknown", "should",
+        "if", "asked", "asks", "might", "could", "considered", "unless", "maybe", "perhaps", "when", "would", "rather",
     ]
 
     // MARK: People
@@ -313,7 +352,7 @@ enum AskCheck {
                 if matched > length { (length, who) = (matched, [person]) } else if matched == length, matched > 0 { who.append(person) }
             }
             // In a quoted line "I" is whoever is quoted, and "you" is often anyone.
-            if ["you", "i"].contains(words[at]), length == 0, at + 1 < words.count, credits.contains(words[at + 1]), words[at + 1] != "need",
+            if ["you", "i"].contains(words[at]), length == 0, at + 1 < words.count, credits.contains(words[at + 1]) || at == 0 && words[at] == "i", words[at + 1] != "need",
                 !found.contains(where: \.isCredited), let me = people.first(where: { $0.key == meKey }) { (length, who) = (1, [me]) }
             guard length > 0 else {
                 at += 1
@@ -348,7 +387,8 @@ enum AskCheck {
         let own = cited.filter { isBy(person, $0) }
         let notes = cited.filter { key($0) == nil && isOwner(person, of: $0.text) }
         let talkedAbout = cited.contains { AskEvidence.names($0.text, person) }
-        let verbs = words[mention.range.upperBound...].prefix(4)
+        let theirNames = Set(everyone.filter { $0.key != person.key }.flatMap { SearchText.tokens($0.name).map(\.text) })
+        let verbs = words[mention.range.upperBound...].filter { !theirNames.contains($0) && $0 != "and" }.prefix(4)
         if mention.isCredited, !verbs.contains(where: promising.contains) {
             // "Dana agreed with Marek" needs Dana to agree.
             if verbs.contains(where: agreement.contains) {
@@ -416,28 +456,103 @@ enum AskCheck {
     ]
     private static let joints: Set<String> = ["but", "because", "while", "although", "so", "and", "if", "since", "though", "when"]
 
-    /// The words of a text, and the ones a "not", "no" or "nobody" is about:
-    /// the first telling word after it.
-    private static func negated(_ text: String) -> (words: [String], about: Set<String>) {
-        var all: [String] = []
+    /// The words of a text, the ones a "not", "no" or "nobody" is about, which
+    /// is the first telling word after it, and the ones in "I do not think ...",
+    /// which is about all that follows. Questions are left out unless `asked`.
+    private static func negated(_ text: String, asked: Bool) -> (words: [String], about: Set<String>, all: Set<String>) {
+        var words: [String] = []
         var about = Set<String>()
-        for sentence in text.split(whereSeparator: { ".,;:?!".contains($0) }) {
-            let tokens = SearchText.tokens(String(sentence))
-            all += tokens.map(\.text)
-            for (index, token) in tokens.enumerated() where negations.contains(token.text) {
-                let after = tokens[(index + 1)...].map(\.text)
-                // "No, I think ..." answers something else.
-                if index == 0, token.text == "no", let next = after.first,
-                    ["i", "we", "it", "that", "the", "you", "they", "he", "she"].contains(next) { continue }
-                for word in after.prefix(6) {
-                    if joints.contains(word) { break }
-                    if MeetingQuestion.idle.contains(word) || MeetingQuestion.speech.contains(word) || word.count < 2 { continue }
-                    about.insert(word)
-                    break
+        var all = Set<String>()
+        func isTelling(_ word: String) -> Bool {
+            !MeetingQuestion.idle.contains(word) && !MeetingQuestion.speech.contains(word) && word.count >= 2 && word != "longer" && word != "any"
+        }
+        for sentence in sentences(text) where asked || !sentence.isAsked {
+            for part in sentence.text.split(whereSeparator: { ",:".contains($0) }) {
+                let tokens = SearchText.tokens(String(part))
+                words += tokens.map(\.text)
+                for (index, token) in tokens.enumerated() {
+                    let after = tokens[(index + 1)...].filter { !$0.joined }.map(\.text)
+                    // "The harbor instead of the mill", "the harbor rather than the mill"
+                    let isInstead = (token.text == "instead" && after.first == "of") || (token.text == "rather" && after.first == "than")
+                    // In a statement that is only a contrast: "per seat, rather than a flat fee".
+                    guard negations.contains(token.text) || (isInstead && !asked) else { continue }
+                    // "No, I think ..." answers something else.
+                    if index == 0, token.text == "no", let next = after.first,
+                        ["i", "we", "it", "that", "the", "you", "they", "he", "she"].contains(next) { continue }
+                    if let think = after.prefix(3).firstIndex(where: { ["think", "believe", "expect"].contains($0) }), !isInstead {
+                        all.formUnion(after[(think + 1)...].prefix(8).filter(isTelling))
+                        continue
+                    }
+                    for word in after.prefix(6) {
+                        if joints.contains(word) { break }
+                        guard isTelling(word) else { continue }
+                        about.insert(word)
+                        break
+                    }
                 }
             }
         }
-        return (all, about)
+        return (words, about, all)
+    }
+
+    /// Sentences, with whether each is a question, a condition or a maybe.
+    private static func sentences(_ text: String) -> [(text: String, isAsked: Bool)] {
+        var result: [(text: String, isAsked: Bool)] = []
+        var current = ""
+        func close(_ end: Character?) {
+            defer { current = "" }
+            let words = SearchText.tokens(current).filter { !$0.joined }.map(\.text)
+            guard !words.isEmpty else { return }
+            // Speech models often leave out the question mark.
+            let starts = words.count > 2 && asking.contains(words[0])
+            result.append((current, end == "?" || starts || words.contains { maybes.contains($0) }))
+        }
+        let characters = Array(text)
+        for (index, character) in characters.enumerated() {
+            let isInside = character == "." && index > 0 && index + 1 < characters.count && characters[index - 1].isNumber && characters[index + 1].isNumber
+            if ".?!;".contains(character), !isInside { close(character) } else { current.append(character) }
+        }
+        close(nil)
+        return result
+    }
+
+    private static let maybes: Set<String> = ["if", "unless", "might", "maybe", "perhaps", "whether"]
+
+    /// "Next week", "last month": a time that moves with the day it was said.
+    private static func relative(_ words: [String]) -> Set<String> {
+        Set(zip(words, words.dropFirst()).filter { ["next", "last", "this"].contains($0.0) && (AskNumbers.isUnit($0.1) || dateWord($0.1) != nil) }.map { "\($0.0) \($0.1)" })
+    }
+
+    /// Whether "from X to Y" goes against the lines: they say "from Y to X", or
+    /// the meeting with Y came before the one with X.
+    private static func isTurnedAround(_ words: [String], _ lines: [AskEvidence.Line]) -> Bool {
+        func ends(_ words: [String]) -> (from: Set<String>, to: Set<String>)? {
+            guard let from = words.firstIndex(of: "from"), let to = words[from...].firstIndex(of: "to"), to - from <= 6 else { return nil }
+            func keys(_ part: ArraySlice<String>) -> Set<String> {
+                let text = part.joined(separator: " ")
+                let dates = part.compactMap(dateWord).map { "@\($0)" }
+                let amounts = AskNumbers.values(in: text).map { "#\($0)" }
+                let rest = part.filter { dateWord($0) == nil && !AskNumbers.isNumberWord($0) && !AskNumbers.isUnit($0) && !MeetingQuestion.idle.contains($0) && !reporting.contains($0) }
+                return Set(dates + amounts + (dates.isEmpty && amounts.isEmpty ? rest : []))
+            }
+            let (one, two) = (keys(words[(from + 1)..<to]), keys(words[(to + 1)...].prefix(4)))
+            return one.isEmpty || two.isEmpty ? nil : (one, two)
+        }
+        guard let own = ends(words) else { return false }
+        var (before, after): ([Date], [Date]) = ([], [])
+        for line in lines {
+            let said = SearchText.tokens(line.text).filter { !$0.joined }.map(\.text)
+            if let theirs = ends(said) {
+                if !theirs.from.isDisjoint(with: own.from), !theirs.to.isDisjoint(with: own.to) { return false }
+                if !theirs.from.isDisjoint(with: own.to), !theirs.to.isDisjoint(with: own.from) { return true }
+            }
+            let keys = Set(said.compactMap(dateWord).map { "@\($0)" } + AskNumbers.values(in: line.text).map { "#\($0)" } + said)
+            let (hasFrom, hasTo) = (!keys.isDisjoint(with: own.from), !keys.isDisjoint(with: own.to))
+            if hasFrom, !hasTo { before.append(line.hit.date) }
+            if hasTo, !hasFrom { after.append(line.hit.date) }
+        }
+        guard let first = before.min(), let last = after.max() else { return false }
+        return first > last
     }
 
     private struct Clause {
@@ -453,43 +568,41 @@ enum AskCheck {
 
     private static func clauses(_ text: String) -> [Clause] {
         var result: [Clause] = []
-        var sentence = ""
-        func close(asked: Bool) {
-            defer { sentence = "" }
-            let tokens = SearchText.tokens(sentence)
-            let utf8 = Array(sentence.utf8)
-            let plain = tokens.filter { !$0.joined }.map(\.text)
-            // Speech models often leave out the question mark.
-            let starts = plain.count > 2 && asking.contains(plain[0])
-            var current = Clause(isAsked: asked || starts)
-            var from = tokens.first?.start ?? 0
-            func finish(_ end: Int) {
-                guard !current.words.isEmpty else { return }
-                current.amounts = AskNumbers.values(in: String(decoding: utf8[from..<max(from, end)], as: UTF8.self), all: true).sorted()
-                result.append(current)
-            }
-            for (index, token) in tokens.enumerated() {
-                // "Two hundred and twelve" is not two clauses.
-                let isNumber = token.text == "and" && index > 0 && index + 1 < tokens.count
-                    && AskNumbers.isNumberWord(tokens[index - 1].text) && AskNumbers.isNumberWord(tokens[index + 1].text)
-                if joints.contains(token.text), !isNumber {
-                    finish(token.start)
-                    current = Clause(isAsked: asked || token.text == "if", isCondition: ["if", "when"].contains(token.text))
-                    from = token.end
-                } else {
-                    current.words.append(token.text)
+        for sentence in sentences(text) {
+            var part = ""
+            func close() {
+                defer { part = "" }
+                let tokens = SearchText.tokens(part)
+                let utf8 = Array(part.utf8)
+                var current = Clause(isAsked: sentence.isAsked)
+                var from = tokens.first?.start ?? 0
+                func finish(_ end: Int) {
+                    guard !current.words.isEmpty else { return }
+                    current.amounts = AskNumbers.values(in: String(decoding: utf8[from..<max(from, end)], as: UTF8.self), all: true).filter { $0 != 1 }.sorted()
+                    result.append(current)
                 }
+                for (index, token) in tokens.enumerated() {
+                    // "Two hundred and twelve" is not two clauses.
+                    let isNumber = token.text == "and" && index > 0 && index + 1 < tokens.count
+                        && AskNumbers.isNumberWord(tokens[index - 1].text) && AskNumbers.isNumberWord(tokens[index + 1].text)
+                    if joints.contains(token.text), !isNumber {
+                        finish(token.start)
+                        current = Clause(isAsked: sentence.isAsked, isCondition: ["if", "when"].contains(token.text))
+                        from = token.end
+                    } else {
+                        current.words.append(token.text)
+                    }
+                }
+                finish(utf8.count)
             }
-            finish(utf8.count)
+            let characters = Array(sentence.text)
+            for (index, character) in characters.enumerated() {
+                // "1,000" and "10:30" go on.
+                let isInside = index > 0 && index + 1 < characters.count && characters[index - 1].isNumber && characters[index + 1].isNumber
+                if ",:".contains(character), !isInside { close() } else { part.append(character) }
+            }
+            close()
         }
-        let characters = Array(text)
-        for (index, character) in characters.enumerated() {
-            // "1,000" and "3.5" go on.
-            let isInside = ",.:".contains(character) && index > 0 && index + 1 < characters.count
-                && characters[index - 1].isNumber && characters[index + 1].isNumber
-            if ".,;:?!".contains(character), !isInside { close(asked: character == "?") } else { sentence.append(character) }
-        }
-        close(asked: false)
         return result
     }
 
@@ -515,9 +628,10 @@ enum AskCheck {
     /// "(December 9)" and "December 9: ..." only say when the meeting was.
     private static func withoutMeetingDate(_ text: String, _ cited: [AskEvidence.Line]) -> String {
         let month = "(?:\(months.joined(separator: "|"))|\(months.map { String($0.prefix(3)) }.joined(separator: "|")))"
-        let pattern = "\\(\\s*(\(month)\\.? \\d{1,2})(?:, \\d{4})?\\s*\\)|^\\s*(\(month)\\.? \\d{1,2})(?:, \\d{4})?:"
+        let weekday = "(?:(?:\(weekdays.joined(separator: "|"))),? )?"
+        let pattern = "\\(\\s*\(weekday)(\(month)\\.? \\d{1,2})(?:, \\d{4})?\\s*\\)|^\\s*(?:on )?\(weekday)(\(month)\\.? \\d{1,2})(?:, \\d{4})?:"
         guard let found = text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else { return text }
-        let words = SearchText.tokens(String(text[found])).map(\.text)
+        let words = SearchText.tokens(String(text[found])).map(\.text).filter { $0 != "on" && !weekdays.contains($0) }
         guard let named = words.first.flatMap(dateWord), let day = words.dropFirst().first.flatMap({ Int($0) }) else { return text }
         let isMeeting = cited.contains { line in
             let date = Calendar(identifier: .gregorian).dateComponents([.month, .day], from: line.hit.date)
@@ -543,7 +657,12 @@ enum AskCheck {
         if start >= 2, ["meeting", "as"].contains(words[start - 2]) { return true }
         // "On December 9 Dana said", not "on December 9 the app launches".
         // The same after "Later," or "Then,".
-        if words[..<(start - 1)].allSatisfy({ MeetingQuestion.idle.contains($0) || reporting.contains($0) }) { return words[(index + 1)...].contains { changes.contains($0) || credits.contains($0) } }
+        if words[..<(start - 1)].allSatisfy({ MeetingQuestion.idle.contains($0) || reporting.contains($0) }) {
+            return words[(index + 1)...].contains { changes.contains($0) || credits.contains($0) || ["was", "were"].contains($0) }
+        }
+        // "The price was twelve dollars on November 12", but not "the launch was on November 12".
+        if let was = words[..<(start - 1)].lastIndex(where: { ["was", "were"].contains($0) }), start - 1 - was > 1,
+            words[(was + 1)..<(start - 1)].contains(where: AskNumbers.isNumberWord) { return true }
         guard let verb = words[..<(start - 1)].lastIndex(where: changes.contains) else { return false }
         return !words[(verb + 1)..<(start - 1)].contains { ["is", "are", "will", "be", "being", "that", "launch", "due", "start", "starts"].contains($0) }
     }
@@ -566,6 +685,14 @@ enum AskCheck {
         return first
     }
 
+    /// Whether a line has some of what the statement says.
+    static func shares(_ line: SearchHit, with statement: String) -> Bool {
+        let said = SearchText.tokens(line.text).map(\.text)
+        return SearchText.tokens(statement).contains { word in
+            word.text.count >= 3 && !MeetingQuestion.idle.contains(word.text) && !credits.contains(word.text) && said.contains { alike(word.text, $0) }
+        }
+    }
+
     /// The one of these lines that says most of the statement.
     static func closest(to statement: String, among lines: [SearchHit]) -> SearchHit {
         let words = Set(SearchText.tokens(statement).map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) })
@@ -581,7 +708,8 @@ enum AskCheck {
         let words = Set(SearchText.tokens(text).map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) })
         let values = AskNumbers.values(in: text)
         guard words.count >= 2 else { return [] }
-        return lines.map { line -> (number: Int, score: Int) in
+        // A question says nothing, however well its words fit.
+        return lines.filter { line in sentences(line.text).contains { !$0.isAsked } || !words.isDisjoint(with: unsettled.union(["open"])) }.map { line -> (number: Int, score: Int) in
             let said = SearchText.tokens(line.text + " " + (line.hit.speaker ?? "")).map(\.text)
             let shared = words.filter { word in said.contains { alike(word, $0) } }.count
             return (line.number, shared + 2 * values.intersection(AskNumbers.values(in: line.text, all: true)).count)
@@ -597,6 +725,15 @@ enum AskCheck {
         guard Set(statement.sources.map(\.id)).isSubset(of: earlier.sources.map(\.id)),
             AskNumbers.values(in: statement.text).isSubset(of: AskNumbers.values(in: earlier.text))
         else { return false }
+        // Another month, another person or a "not" makes it another thing.
+        func names(_ text: String) -> Set<String> {
+            let utf8 = Array(text.utf8)
+            return Set(SearchText.tokens(text).filter { dateWord($0.text) != nil || String(decoding: utf8[$0.start..<$0.end], as: UTF8.self).first?.isUppercase ?? false && $0.start > 0 }.map(\.text))
+                .union(SearchText.tokens(text).first.map { [$0.text] } ?? [])
+        }
+        let (ours, theirs) = (names(statement.text), names(earlier.text))
+        guard ours.subtracting(theirs).allSatisfy({ MeetingQuestion.idle.contains($0) || !statement.text.contains($0.capitalized) }), negated(statement.text, asked: true).about == negated(earlier.text, asked: true).about
+        else { return false }
         func words(_ text: String) -> [String] {
             SearchText.tokens(text).map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) }
         }
@@ -609,7 +746,7 @@ enum AskCheck {
     private static let reporting: Set<String> = [
         "team", "group", "currently", "because", "due", "later", "earlier", "initially", "originally", "first", "changed", "change",
         "remains", "noted", "stated", "according", "speaker", "however", "while", "after", "before", "per", "since", "instead",
-        "discussed", "discussion", "yes", "confirmed", "believes", "date", "notes", "plan", "planned", "plans",
+        "discussed", "discussion", "yes", "longer", "confirmed", "believes", "date", "notes", "plan", "planned", "plans",
     ]
 
     private static let months = [

@@ -65,6 +65,10 @@ struct AskEvidence {
         filter.source = .meeting
         if let from = question.from { filter.from = max(from, base.from ?? from) }
         if let to = question.to { filter.to = min(to, base.to ?? to) }
+        if question.isLatest, let newest = core.meetings(filter).first, let date = core.lines(of: newest).first?.hit.date {
+            (filter.from, filter.to) = (date, date.addingTimeInterval(0.5))
+            (question.from, question.to) = (filter.from, filter.to)
+        }
 
         // The topic, then the people it names, then words that mean about the same.
         var wanted: [(unit: SearchQuery.Unit, weight: Double)] = question.topic.compactMap { word in
@@ -155,7 +159,7 @@ struct AskEvidence {
             // Nothing at that time: the closest lines are from another time.
             if evidence.closest.isEmpty, question.from != nil || question.to != nil {
                 var anytime = question
-                (anytime.from, anytime.to) = (nil, nil)
+                (anytime.from, anytime.to, anytime.isLatest) = (nil, nil, false)
                 evidence.closest = find(anytime, in: core, finding: finding, base: base).closest
             }
             return evidence

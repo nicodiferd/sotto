@@ -79,6 +79,11 @@ enum MeetingAsker {
         for person in question.speakers + question.others where person.typed != nil {
             rows.append("\(quoted(person.typed ?? "")) means \(quoted(person.name)).")
         }
+        // Renamed since: the lines still have the old name.
+        for person in question.speakers + question.others {
+            let label = evidence.lines.lazy.compactMap(\.hit.speaker).first { SearchText.nameKey($0) == person.key }
+            if let label, SearchText.nameKey(person.name) != person.key { rows.append("\(quoted(person.name)) is called \(quoted(label)) in the lines.") }
+        }
         if let time = question.time, !evidence.isTimeDropped { rows.append("Only meetings \(time) were looked at.") }
         rows.append("<question>\(quoted(question.text))</question>")
         if question.wish == .changed {

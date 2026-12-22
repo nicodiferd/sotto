@@ -7,6 +7,8 @@ enum AskNumbers {
         var value: Int
         /// "percent", "dollar", "week"... when one follows. Fifteen dollars are not fifteen percent.
         var unit: String?
+        /// "Per year", "a month": what it is counted by.
+        var per: String?
     }
 
     private static let ones = [
@@ -61,6 +63,7 @@ enum AskNumbers {
         func unit(after index: Int, start: Int, end: Int) -> String? {
             if end < utf8.count, utf8[end] == 0x25 { return "percent" }
             if start > 0, utf8[start - 1] == 0x24 { return "dollar" }
+            if start > 1, utf8[start - 2] == 0xC2, utf8[start - 1] == 0xA3 { return "pound" }
             let next = String(decoding: utf8[end..<min(utf8.count, end + 4)], as: UTF8.self)
             let previous = String(decoding: utf8[max(0, start - 4)..<start], as: UTF8.self)
             if next.trimmingCharacters(in: .whitespaces).hasPrefix("\u{20AC}") || previous.trimmingCharacters(in: .whitespaces).hasSuffix("\u{20AC}") { return "euro" }
@@ -77,7 +80,10 @@ enum AskNumbers {
             }
             let (start, end) = (words[at].start, words[at + length - 1].end)
             let kind = unit(after: at + length, start: start, end: end)
-            found.append(Amount(value: value, unit: kind))
+            // "Twelve dollars per year", "forty dollars a month"
+            let next = at + length + (kind != nil && at + length < words.count && units[words[at + length].text] != nil ? 1 : 0)
+            let per = next + 1 < words.count && ["per", "a", "each", "every"].contains(words[next].text) ? units[words[next + 1].text] ?? (words[next].text == "per" ? words[next + 1].text : nil) : nil
+            found.append(Amount(value: value, unit: kind, per: per))
             // "Twenty twenty seven" is also a year.
             if all, let before, before.end == at, (19...20).contains(before.value), (10...99).contains(value) {
                 found.append(Amount(value: before.value * 100 + value, unit: nil))
@@ -157,6 +163,7 @@ enum AskNumbers {
         for ending in ["st", "nd", "rd", "th"] where word.hasSuffix(ending) { word = String(word.dropLast(2)) }
         var scale = 1
         if word.hasSuffix("k") { (word, scale) = (String(word.dropLast()), 1_000) }
+        if word.hasSuffix("m") { (word, scale) = (String(word.dropLast()), 1_000_000) }
         guard !word.isEmpty, word.count <= 12, word.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }), let value = Int(word) else { return nil }
         return value * scale
     }
