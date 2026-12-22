@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Append-only encrypted audio file for one dictation.
@@ -34,17 +35,18 @@ enum AudioJournal {
             let blob = data.subdata(in: offset..<offset + length)
             offset += length
             guard let pcm = try? vault.open(blob, context: context(chunk: index, file: name)) else { break }
-            pcm.withUnsafeBytes { raw in
-                let count = pcm.count / 2
-                samples.reserveCapacity(samples.count + count)
-                for i in 0..<count {
-                    let value = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))
-                    samples.append(Float(value) / 32768.0)
-                }
-            }
+            samples += Self.samples(pcm)
             index += 1
         }
         return samples
+    }
+
+    /// 16-bit little endian PCM as -1...1.
+    fileprivate static func samples(_ pcm: Data) -> [Float] {
+        let whole = pcm.withUnsafeBytes { raw in
+            (0..<pcm.count / 2).map { Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self)) }
+        }
+        return vDSP.multiply(1 / 32768, vDSP.integerToFloatingPoint(whole, floatingPointType: Float.self))
     }
 }
 
@@ -92,5 +94,49 @@ final class AudioJournalWriter {
         closed = true
         try? handle.synchronize()
         try? handle.close()
+    }
+}
+
+/// Follows a journal while it is still being written, from its own open file.
+/// The recording knows nothing of it, so whatever reads here can be slow,
+/// pause or fail without costing a sample.
+final class AudioJournalReader {
+    private let handle: FileHandle
+    private let vault: Vault
+    private let name: String
+    private var offset: UInt64
+    private var index = 0
+    /// Samples handed out so far.
+    private(set) var samplesRead = 0
+
+    init(url: URL, vault: Vault) throws {
+        self.vault = vault
+        name = url.lastPathComponent
+        handle = try FileHandle(forReadingFrom: url)
+        guard try handle.read(upToCount: AudioJournal.magic.count) == AudioJournal.magic else {
+            throw SottoError.message("The audio file is not a Sotto recording.")
+        }
+        offset = UInt64(AudioJournal.magic.count)
+    }
+
+    deinit { try? handle.close() }
+
+    /// The next complete chunks, about `seconds` of audio at most. Empty when
+    /// nothing new is on disk. A chunk still being written is left for later.
+    func next(_ seconds: Double) throws -> [Float] {
+        var samples: [Float] = []
+        let wanted = Int(seconds * Double(AudioJournal.sampleRate))
+        while samples.count < wanted {
+            try handle.seek(toOffset: offset)
+            guard let head = try handle.read(upToCount: 4), head.count == 4 else { break }
+            let length = head.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self))) }
+            guard length > 0, let blob = try handle.read(upToCount: length), blob.count == length else { break }
+            let pcm = try vault.open(blob, context: AudioJournal.context(chunk: index, file: name))
+            samples += AudioJournal.samples(pcm)
+            offset += UInt64(4 + length)
+            index += 1
+        }
+        samplesRead += samples.count
+        return samples
     }
 }

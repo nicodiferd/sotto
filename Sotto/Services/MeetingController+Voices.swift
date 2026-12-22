@@ -35,8 +35,10 @@ extension MeetingController {
     /// the voice models are not available the transcript stays as it was
     /// written during the call: the microphone is you, the call is them.
     func tellVoicesApart(_ id: String) async {
-        guard let outcome = await decideVoices(id) else { return }
-        apply(outcome, to: id)
+        keepLiveNames(id)
+        let outcome = await decideVoices(id)
+        if let outcome { apply(outcome, to: id) }
+        useLiveNames(id)
     }
 
     /// Everything but the saving, so methods can be compared without changing a meeting.
@@ -44,6 +46,8 @@ extension MeetingController {
         guard let meeting = store.meeting(id) else { return nil }
         let segments = store.segments(of: id)
         let words = store.words(of: id)
+        // What was already heard during the call does not need hearing again.
+        let live = await finishLiveNames(id)
         var sources: [VoiceDecider.Source] = []
         for (track, file) in [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)] {
             let mine = segments.filter { $0.track == track }
@@ -57,6 +61,10 @@ extension MeetingController {
             let vault = self.vault
             let voices = self.voices
             let measures = evidence != .prints
+            if let track = live?[track], !measures {
+                if track.count > 0 { sources.append(.init(track: mine[0].track, voices: track, segments: mine, words: words)) }
+                continue
+            }
             let source = await Task.detached(priority: .userInitiated) { () -> VoiceDecider.Source? in
                 guard let samples = try? AudioJournal.read(url: url, vault: vault),
                     samples.count > AudioJournal.sampleRate * 2,
@@ -71,6 +79,15 @@ extension MeetingController {
         }
         guard !sources.isEmpty else { return nil }
 
+        let ready = decider(for: meeting)
+        let all = sources
+        return await Task.detached(priority: .userInitiated) {
+            ready.decide(all, meetingID: id, at: meeting.createdAt)
+        }.value
+    }
+
+    /// The rules, with everything known about who may be in this meeting.
+    func decider(for meeting: Meeting) -> VoiceDecider {
         var decider = VoiceDecider()
         decider.evidence = evidence
         decider.tuning = tuning
@@ -80,11 +97,7 @@ extension MeetingController {
             .map { .init(id: $0.id, name: $0.text, profile: $0.voiceProfile) }
         decider.typed = meeting.typedPeople
         decider.expected = Set((meeting.details.people + usualPeople(for: meeting)).map(VocabularyText.key))
-        let ready = decider
-        let all = sources
-        return await Task.detached(priority: .userInitiated) {
-            ready.decide(all, meetingID: id, at: meeting.createdAt)
-        }.value
+        return decider
     }
 
     func apply(_ outcome: VoiceDecider.Outcome, to id: String) {
@@ -388,7 +401,7 @@ extension MeetingController {
     }
 
     /// A speaker key nobody in the meeting has yet.
-    private func freshKey(_ id: String) -> String {
+    func freshKey(_ id: String) -> String {
         let used = Set(store.segments(of: id).map(\.speaker)).union(store.meeting(id)?.details.speakerNames.keys.map { $0 } ?? [])
         var number = 1
         while used.contains("s\(number)") { number += 1 }

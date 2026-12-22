@@ -8,6 +8,21 @@ struct Meeting: Identifiable, Hashable {
         var isFinished: Bool { self == .done || self == .failed }
     }
 
+    /// A stretch of one recording, in seconds.
+    struct Spot: Codable, Hashable {
+        var track: Int
+        var start: Double
+        var end: Double
+    }
+
+    /// A voice the user named while the meeting was running, and where it
+    /// talked, so the pass after the call (or after a crash) finds it again.
+    struct LiveName: Codable, Hashable {
+        var name: String
+        var isMe: Bool
+        var spots: [Spot]
+    }
+
     /// The text that is sealed as one blob. Nothing in here reaches disk in the clear.
     struct Details: Codable, Hashable {
         var title = ""
@@ -47,6 +62,8 @@ struct Meeting: Identifiable, Hashable {
         var askMe: [String]?
         /// The likely one of those. A hint in the question, never applied.
         var likelyMe: String?
+        /// Voices named during the call, until the pass after it has used them.
+        var liveNames: [LiveName]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
     }

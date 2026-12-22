@@ -91,14 +91,18 @@ enum VoiceEvaluation {
     }
 
     static func run(model: AppModel) async -> Int32 {
-        await model.loadSpeechModel()
-        guard model.models.speech == .ready else {
+        // Transcripts are reused; only hearing the recordings needs the speech model.
+        let step = argument(after: "--voice-eval") ?? ""
+        if !["live", "same"].contains(step) { await model.loadSpeechModel() }
+        guard ["live", "same"].contains(step) || model.models.speech == .ready else {
             say("The speech model is not ready.")
             return 1
         }
         switch argument(after: "--voice-eval") {
         case "listen": return await listenAll(model)
         case "score": return await score(model)
+        case "live": return await liveAll(model)
+        case "same": return await compareEars(model)
         default:
             say("Unknown step.")
             return 1

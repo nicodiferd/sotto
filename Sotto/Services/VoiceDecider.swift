@@ -42,6 +42,10 @@ struct VoiceDecider {
         /// background, not a second person to choose from.
         var asideShare = 0.05
         var asideSeconds = 10.0
+        /// During a call: how surely each part of a line has to sound like a
+        /// voice before the line shows it ahead of time.
+        var hintAlike: Float = 0.6
+        var hintLead: Float = 0.2
         /// False calls everyone at the microphone "me" until the owner's
         /// voice is known, as before. Only for comparing.
         var asksWhenShared = true

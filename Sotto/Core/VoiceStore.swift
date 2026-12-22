@@ -119,6 +119,12 @@ extension Store {
         return Dictionary((rows ?? []).compactMap { $0 }, uniquingKeysWith: { first, _ in first })
     }
 
+    func words(ofSegment id: String) -> [WordTime]? {
+        let rows = try? db.query("SELECT words_enc FROM segment_words WHERE segment_id = ?", [.text(id)]) { $0.blob(0) }
+        guard let blob = rows?.first ?? nil, let data = try? vault.open(blob, context: id + ":words") else { return nil }
+        return try? JSONDecoder().decode([WordTime].self, from: data)
+    }
+
     struct SegmentPiece {
         var segment: MeetingSegment
         var words: [WordTime]

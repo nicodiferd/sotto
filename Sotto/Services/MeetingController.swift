@@ -57,6 +57,16 @@ final class MeetingController: ObservableObject {
     @Published var corrections: [String: [VoiceCorrection]] = [:]
     /// Earlier meetings where a voice that was just named seems to talk too.
     @Published var earlierOffer: EarlierOffer?
+    /// Names shown while the meeting runs, and until the pass after it is
+    /// done. Never saved: what is saved stays as plain as it is without it.
+    @Published var liveView: LiveNamer.View?
+    /// The meeting `liveView` belongs to.
+    @Published var liveID: String?
+    var liveSession: LiveSession?
+    var liveTask: Task<Void, Never>?
+    /// True while a dictation is being recorded or written: it goes first.
+    var isDictating: () -> Bool = { false }
+
     /// Meetings whose voices are being told apart again right now.
     @Published var separating = Set<String>()
     /// Meetings that changed while their notes were being written.
@@ -191,6 +201,7 @@ final class MeetingController: ObservableObject {
         systemLevel = 0
         started = now
         activeID = id
+        startLiveNames(id)
     }
 
     func stop() {
@@ -212,6 +223,7 @@ final class MeetingController: ObservableObject {
             $0.status = .finishing
         }
         working[id] = "Finishing the transcript"
+        liveTask?.cancel()
         let pending = transcription
         transcription = nil
         Task {
@@ -238,6 +250,7 @@ final class MeetingController: ObservableObject {
         // Only the last stretch of the call can have just come out of the speakers.
         let recent = store.segments(of: job.meetingID).filter { $0.end > segment.start - 30 }
         markEchoes(job.meetingID, among: recent)
+        hintLive(segment, job.chunk.samples)
     }
 
     private func markEchoes(_ id: String, among segments: [MeetingSegment]) {
@@ -258,6 +271,7 @@ final class MeetingController: ObservableObject {
         // A click by mistake is not a meeting.
         if segments.isEmpty, meeting.duration < 10, !recovered {
             working[id] = nil
+            endLiveNames(id)
             store.deleteMeeting(id)
             return
         }
@@ -276,7 +290,9 @@ final class MeetingController: ObservableObject {
             }
         }
 
+        endLiveNames(id)
         store.updateMeeting(id) {
+            $0.details.liveNames = nil
             $0.status = segments.isEmpty ? .failed : .done
             $0.error = segments.isEmpty ? "No speech was heard" : nil
             $0.sttModel = Transcriber.modelName

@@ -94,6 +94,8 @@ final class AppSettings: ObservableObject {
     }
     /// Learn what the owner sounds like from their dictations, so meetings know which voice is theirs.
     @Published var learnOwnVoice: Bool { didSet { defaults.set(learnOwnVoice, forKey: "learnOwnVoice") } }
+    /// Name voices while a meeting is still running, not only after it.
+    @Published var liveNames: Bool { didSet { defaults.set(liveNames, forKey: "liveNames") } }
     @Published var backupsEnabled: Bool { didSet { defaults.set(backupsEnabled, forKey: "backupsEnabled") } }
     @Published var backupFolderPath: String { didSet { defaults.set(backupFolderPath, forKey: "backupFolderPath") } }
     @Published var backupKeepCount: Int { didSet { defaults.set(backupKeepCount, forKey: "backupKeepCount") } }
@@ -148,6 +150,7 @@ final class AppSettings: ObservableObject {
             "meetingEchoCancellation": true,
             "meetingPromptEnabled": true,
             "learnOwnVoice": true,
+            "liveNames": true,
         ])
         microphoneUID = defaults.string(forKey: "microphoneUID") ?? ""
         modifierChordEnabled = defaults.bool(forKey: "modifierChordEnabled")
@@ -160,6 +163,7 @@ final class AppSettings: ObservableObject {
         meetingAudioRetention =
             MeetingAudioRetention(rawValue: defaults.string(forKey: "meetingAudioRetention") ?? "") ?? .sameAsDictations
         learnOwnVoice = defaults.bool(forKey: "learnOwnVoice")
+        liveNames = defaults.bool(forKey: "liveNames")
         backupsEnabled = defaults.bool(forKey: "backupsEnabled")
         backupFolderPath = defaults.string(forKey: "backupFolderPath") ?? ""
         backupKeepCount = max(1, defaults.integer(forKey: "backupKeepCount"))

@@ -54,6 +54,7 @@ final class AppModel: ObservableObject {
         meetings = MeetingController(
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
             cleaner: cleaner, backups: backups, permissions: permissions, voices: voices)
+        meetings.isDictating = { [weak controller] in controller?.phase.isBusy ?? false }
         watcher = MeetingWatcher(meetings: meetings, dictation: controller, settings: settings)
         asker = AskController(store: store, models: models, settings: settings, model: cleaner, dictation: controller)
     }

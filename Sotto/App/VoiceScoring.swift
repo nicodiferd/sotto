@@ -206,7 +206,7 @@ extension VoiceEvaluation {
         all.first { $0.group == entry.group && $0.owner == entry.owner }?.id == entry.id
     }
 
-    private static func ownerVoice(_ entry: Entry, all: [Entry], model: AppModel) async -> OwnerVoice {
+    static func ownerVoice(_ entry: Entry, all: [Entry], model: AppModel) async -> OwnerVoice {
         // Dictations from another session than the one being scored.
         guard let other = all.first(where: { $0.id != entry.id && $0.group == entry.group && $0.owner == entry.owner })
         else { return OwnerVoice() }
@@ -228,6 +228,23 @@ extension VoiceEvaluation {
         return owner
     }
 
+    static func applyTuning(_ model: AppModel) {
+        // "scrap=0.45,ask=0": what a rule changes, one run with it and one without.
+        for pair in (argument(after: "--tune") ?? "").split(separator: ",").map({ $0.split(separator: "=") }) where pair.count == 2 {
+            let value = Double(pair[1]) ?? 0
+            switch pair[0] {
+            case "scrap": model.meetings.tuning.scrap = Float(value)
+            case "ask": model.meetings.tuning.asksWhenShared = value > 0
+            case "hint": model.meetings.tuning.hintAlike = Float(value)
+            case "hintlead": model.meetings.tuning.hintLead = Float(value)
+            case "small": model.meetings.tuning.smallSeconds = value
+            case "steady": model.meetings.tuning.steady = Float(value)
+            case "aside": model.meetings.tuning.asideShare = value
+            default: say("Unknown setting \(pair[0])")
+            }
+        }
+    }
+
     static func score(_ model: AppModel) async -> Int32 {
         let all = entries()
         let chosen = argument(after: "--situation")
@@ -238,18 +255,7 @@ extension VoiceEvaluation {
         let ownerKnown = !CommandLine.arguments.contains("--no-owner")
         model.settings.audioRetention = .forever
         model.settings.learnOwnVoice = false
-        // "scrap=0.45,ask=0": what a rule changes, one run with it and one without.
-        for pair in (argument(after: "--tune") ?? "").split(separator: ",").map({ $0.split(separator: "=") }) where pair.count == 2 {
-            let value = Double(pair[1]) ?? 0
-            switch pair[0] {
-            case "scrap": model.meetings.tuning.scrap = Float(value)
-            case "ask": model.meetings.tuning.asksWhenShared = value > 0
-            case "small": model.meetings.tuning.smallSeconds = value
-            case "steady": model.meetings.tuning.steady = Float(value)
-            case "aside": model.meetings.tuning.asideShare = value
-            default: say("Unknown setting \(pair[0])")
-            }
-        }
+        applyTuning(model)
         var owners: [String: OwnerVoice] = [:]
         for entry in all { owners[entry.id] = await ownerVoice(entry, all: all, model: model) }
         say("owner known from dictations: \(owners.values.filter { $0.profile != nil }.count) of \(all.count) meetings")

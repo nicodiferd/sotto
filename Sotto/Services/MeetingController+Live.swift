@@ -1,0 +1,218 @@
+import Foundation
+
+/// Names while the meeting runs. Everything here is on the side: the
+/// recording and the saved transcript are the same with or without it.
+extension MeetingController {
+    /// How often to look for new audio, in seconds.
+    static let liveInterval = 2.0
+
+    func startLiveNames(_ id: String) {
+        liveTask?.cancel()
+        liveSession = nil
+        liveView = nil
+        liveID = nil
+        guard settings.liveNames, method == .voices, let meeting = store.meeting(id) else { return }
+        let session = makeLiveSession(id)
+        let files = [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)].compactMap { track, file in
+            file.map { (track: track, url: Paths.meetingAudioFile($0)) }
+        }
+        liveTask = Task(priority: .utility) { [weak self, vault] in
+            do {
+                try await session.open(files, vault: vault)
+            } catch {
+                // No model, or no connection to fetch it: the call goes on as it did before live names.
+                return
+            }
+            guard let self, !Task.isCancelled, self.activeID == id else { return await session.close() }
+            self.liveSession = session
+            await self.runLive(session)
+        }
+    }
+
+    func makeLiveSession(_ id: String) -> LiveSession {
+        LiveSession(
+            meetingID: id, voices: voices,
+            transcript: { [weak self] in self?.store.segments(of: id) ?? [] },
+            wordTimes: { [weak self] in self?.store.words(ofSegment: $0) ?? [] },
+            knowledge: { [weak self] in
+                guard let self, let meeting = self.store.meeting(id) else { return .init() }
+                return .init(decider: self.decider(for: meeting), onlyTyped: meeting.onlyTypedPerson)
+            })
+    }
+
+    private func runLive(_ session: LiveSession) async {
+        while !Task.isCancelled, activeID == session.meetingID {
+            // A dictation goes first, and so does a Mac that is hot or saving power.
+            guard !isDictating(), !Self.isStrained else {
+                await session.refresh(recorded: recordedSeconds)
+                publish(session)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
+            }
+            // On its own, so that stopping the meeting ends the waiting, never a step half way.
+            let recorded = recordedSeconds
+            let step = Task(priority: .utility) { try await session.advance(recorded: recorded) }
+            // Whatever went wrong, the pass after the call does without this.
+            guard let more = try? await step.value else { return stopLive(session) }
+            publish(session)
+            if !more { try? await Task.sleep(nanoseconds: UInt64(Self.liveInterval * 1_000_000_000)) }
+        }
+    }
+
+    static var isStrained: Bool {
+        let info = ProcessInfo.processInfo
+        return info.isLowPowerModeEnabled || info.thermalState == .serious || info.thermalState == .critical
+    }
+
+    private var recordedSeconds: Double { started.map { Date().timeIntervalSince($0) } ?? 0 }
+
+    private func publish(_ session: LiveSession) {
+        guard liveSession === session else { return }
+        if liveID != session.meetingID { liveID = session.meetingID }
+        if liveView != session.view { liveView = session.view }
+    }
+
+    private func stopLive(_ session: LiveSession) {
+        keepLiveNames(session.meetingID)
+        liveSession = nil
+        liveView = nil
+        liveID = nil
+        Task { await session.close() }
+    }
+
+    /// Called for every line as it is transcribed.
+    func hintLive(_ segment: MeetingSegment, _ samples: [Float]) {
+        guard let session = liveSession, session.meetingID == segment.meetingID, !isDictating(), !Self.isStrained else { return }
+        Task(priority: .utility) {
+            await session.hint(segment, samples)
+            publish(session)
+        }
+    }
+
+    // MARK: Answers during the call
+
+    /// Names a voice while the meeting runs, for what it said and will say.
+    func nameLive(_ speaker: String, _ name: String) {
+        guard let session = liveSession else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.answer(speaker, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
+        keepLiveNames(session.meetingID)
+        publish(session)
+    }
+
+    func liveIsMe(_ speaker: String) {
+        guard let session = liveSession else { return }
+        session.answer(speaker, .me)
+        keepLiveNames(session.meetingID)
+        publish(session)
+    }
+
+    func liveNoneIsMe() {
+        guard let session = liveSession else { return }
+        session.sayNoneIsMe()
+        publish(session)
+    }
+
+    /// Saves the user's answers, so a crash does not lose them.
+    func keepLiveNames(_ id: String) {
+        guard let session = liveSession, session.meetingID == id else { return }
+        let names = session.liveNames
+        store.updateMeeting(id) { $0.details.liveNames = names.isEmpty ? nil : names }
+    }
+
+    // MARK: After the call
+
+    /// The voices heard during the call, complete to the last second, or nil
+    /// when the recordings have to be listened to from the start.
+    func finishLiveNames(_ id: String) async -> [MeetingSegment.Track: VoiceTrack]? {
+        guard let session = liveSession, session.meetingID == id else { return nil }
+        liveTask?.cancel()
+        await liveTask?.value
+        liveTask = nil
+        liveSession = nil
+        return await session.finish()
+    }
+
+    func endLiveNames(_ id: String) {
+        guard liveID == id || liveSession?.meetingID == id else { return }
+        liveSession = nil
+        liveView = nil
+        liveID = nil
+    }
+
+    /// Finds the voices the user named during the call again, and gives them
+    /// those names for good. A typed name beats anything Sotto worked out.
+    func useLiveNames(_ id: String) {
+        guard let meeting = store.meeting(id), let names = meeting.details.liveNames, !names.isEmpty else { return }
+        // Which of the user's answers each word falls under.
+        let words = store.words(of: id)
+        let segments = store.segments(of: id)
+        let horizon = names.flatMap(\.spots).map(\.end).max() ?? 0
+        var votes: [Int: [String: Int]] = [:]
+        var totals: [String: Int] = [:]
+        var covered: [String: [Int: Int]] = [:]
+        for segment in segments where segment.start < horizon {
+            let near = names.map { live in
+                live.spots.filter { $0.track == segment.track.rawValue && $0.start <= segment.end && segment.start <= $0.end }
+            }
+            let times = words[segment.id] ?? [WordTime(start: 0, end: segment.end - segment.start)]
+            for time in times {
+                let middle = segment.start + (time.start + time.end) / 2
+                guard middle < horizon else { continue }
+                totals[segment.speaker, default: 0] += 1
+                if let name = near.firstIndex(where: { $0.contains { $0.start <= middle && middle <= $0.end } }) {
+                    votes[name, default: [:]][segment.speaker, default: 0] += 1
+                    covered[segment.id, default: [:]][name, default: 0] += 1
+                }
+            }
+        }
+        var owner: [String: Int] = [:]
+        for (name, speakers) in votes {
+            for (speaker, count) in speakers where count * 10 >= totals[speaker, default: 1] * 6 { owner[speaker] = name }
+        }
+        // An answer whose voice went to somebody else keeps its own lines.
+        for name in names.indices where !owner.values.contains(name) {
+            guard let best = votes[name]?.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }) else { continue }
+            if owner[best.key] == nil, best.value * 2 > totals[best.key, default: 1] {
+                owner[best.key] = name
+                continue
+            }
+            let key = freshKey(id)
+            var changes: [String: (speaker: String, echo: Bool)] = [:]
+            for segment in segments {
+                let mine = covered[segment.id]?[name] ?? 0
+                if mine > 0, mine * 2 > (words[segment.id]?.count ?? 1) { changes[segment.id] = (key, segment.echo) }
+            }
+            guard !changes.isEmpty else { continue }
+            store.relabelSegments(id, changes)
+            owner[key] = name
+        }
+        for (speaker, index) in owner.sorted(by: { $0.key < $1.key }) {
+            let answer = names[index]
+            if answer.isMe {
+                if speaker != MeetingSegment.me { mergeVoices(id, speaker, into: MeetingSegment.me) }
+            } else if speaker == MeetingSegment.me {
+                // Taken for the user, but they said it is someone else.
+                let key = freshKey(id)
+                moveVoice(id, MeetingSegment.me, to: key)
+                setSpeakerName(id, speaker: key, name: answer.name)
+            } else {
+                setSpeakerName(id, speaker: speaker, name: answer.name)
+            }
+        }
+        corrections[id] = nil
+    }
+
+    /// Gives a voice another key, with what it sounds like.
+    private func moveVoice(_ id: String, _ speaker: String, to key: String) {
+        var changes: [String: (speaker: String, echo: Bool)] = [:]
+        for segment in store.segments(of: id) where segment.speaker == speaker { changes[segment.id] = (key, segment.echo) }
+        store.relabelSegments(id, changes)
+        store.updateMeeting(id) {
+            let sound = $0.details.heard?[speaker]
+            $0.details.heard?[speaker] = nil
+            $0.details.heard?[key] = sound
+            if speaker == MeetingSegment.me { $0.details.meByVoice = nil }
+        }
+    }
+}
