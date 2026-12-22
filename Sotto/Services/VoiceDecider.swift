@@ -25,9 +25,8 @@ struct VoiceDecider {
         var sameWithin: Float = 0.68
         /// How much the microphone speaks for the owner, and an expected name for a person.
         var hint: Float = 0.06
-        /// A voice with less clear speech or fewer words than this is checked against the others first.
+        /// A voice with less clear speech than this is checked against the others first.
         var smallSeconds = 3.0
-        var smallWords = 8
     }
 
     struct Person {
@@ -252,7 +251,7 @@ struct VoiceDecider {
                 return (other, VoicePrints.similarity(mine, theirs))
             }
             guard let best = scored.max(by: { ($0.1, words[$0.0]!) < ($1.1, words[$1.0]!) }) else { continue }
-            let small = seconds(voice) < tuning.smallSeconds || words[voice]! < tuning.smallWords
+            let small = seconds(voice) < tuning.smallSeconds
             let limit = small ? -1 : tuning.sameWithin
             if best.1 >= limit { folded[voice] = best.0 }
         }

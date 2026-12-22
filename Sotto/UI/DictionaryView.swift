@@ -202,6 +202,15 @@ struct DictionaryView: View {
                         .foregroundStyle(.secondary)
                         .help(term.aliases.joined(separator: ", "))
                 }
+                TableColumn("Voice") { term in
+                    if term.knowsVoice {
+                        Image(systemName: "waveform")
+                            .foregroundStyle(.secondary)
+                            .help("Sotto knows this voice")
+                            .accessibilityLabel("Sotto knows this voice")
+                    }
+                }
+                .width(40)
                 TableColumn("From") { term in
                     Text(term.source.title).foregroundStyle(.secondary)
                 }
@@ -229,6 +238,9 @@ struct DictionaryView: View {
                                 })
                         }
                     }
+                }
+                if store.terms.contains(where: { ids.contains($0.id) && $0.knowsVoice }) {
+                    Button("Forget Voice") { store.forgetVoices(of: ids) }
                 }
                 Button(ids.count > 1 ? "Delete \(ids.count) Entries" : "Delete", role: .destructive) {
                     store.deleteTerms(ids)
@@ -289,7 +301,7 @@ struct DictionaryView: View {
 
 // MARK: - Editor
 
-private struct TermEditor: View {
+struct TermEditor: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
 
@@ -321,6 +333,15 @@ private struct TermEditor: View {
                 TextField("Misheard as", text: $aliases, prompt: Text("Comma separated"))
                 Toggle("Use this word", isOn: $enabled)
                 LabeledContent("From", value: term.source.title)
+                if let voice {
+                    LabeledContent("Voice") {
+                        HStack {
+                            Text(voice)
+                                .foregroundStyle(.secondary)
+                            Button("Forget Voice") { store.forgetVoices(of: [term.id]) }
+                        }
+                    }
+                }
             }
             .formStyle(.grouped)
             Text("Misheard spellings are replaced with this word after every dictation, as whole words, in any letter case.")
@@ -344,8 +365,16 @@ private struct TermEditor: View {
         .frame(width: 480)
     }
 
+    /// "Known from 3 meetings", or nil when Sotto has not heard this person.
+    private var voice: String? {
+        guard let now = store.terms.first(where: { $0.id == term.id }), now.knowsVoice else { return nil }
+        let count = now.voiceCount ?? now.voiceProfile.occasions
+        return count == 1 ? "Known from 1 meeting" : "Known from \(count) meetings"
+    }
+
     private func save() {
-        var updated = term
+        // The voice may have been forgotten while this sheet was open.
+        var updated = store.terms.first { $0.id == term.id } ?? term
         updated.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.aliases = mergeAliases([], splitAliases(aliases), excluding: updated.text)
         updated.enabled = enabled

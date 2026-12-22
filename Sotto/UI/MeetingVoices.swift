@@ -1,0 +1,398 @@
+import SwiftUI
+
+/// Who is who in a finished meeting: every voice with its name, how sure the
+/// name is, and the ways to fix it.
+struct VoicesCard: View {
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var meetings: MeetingController
+    let meeting: Meeting
+    @State private var confirmAgain = false
+
+    private var segments: [MeetingSegment] { store.segments(of: meeting.id) }
+
+    /// "Me" first, then everyone in the order they are first heard.
+    private var speakers: [String] {
+        var out: [String] = []
+        for segment in segments.spoken where !out.contains(segment.speaker) { out.append(segment.speaker) }
+        return out.filter { $0 == MeetingSegment.me } + out.filter { $0 != MeetingSegment.me }
+    }
+
+    var body: some View {
+        let speakers = self.speakers
+        let words = Dictionary(segments.spoken.map { ($0.speaker, $0.text.wordCount) }, uniquingKeysWith: +)
+        let total = max(1, words.values.reduce(0, +))
+        Card {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Voices").font(.headline).accessibilityAddTraits(.isHeader)
+                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 12)
+                    if let last = meetings.corrections[meeting.id]?.last {
+                        Button {
+                            meetings.undoCorrection(meeting.id)
+                        } label: {
+                            Label("Undo", systemImage: "arrow.uturn.backward")
+                        }
+                        .help("Takes back \u{201C}\(last.title)\u{201D} and what it taught Sotto")
+                    }
+                    if meetings.canSeparateAgain(meeting) {
+                        Button("Tell Apart Again") { confirmAgain = true }
+                            .help("Listens to the saved recording again")
+                    }
+                }
+                ForEach(speakers, id: \.self) { speaker in
+                    VoiceRow(
+                        meeting: meeting, speaker: speaker, others: speakers.filter { $0 != speaker },
+                        share: Double(words[speaker] ?? 0) / Double(total), sample: sample(of: speaker),
+                        waiting: waiting)
+                }
+                if let offer = meetings.earlierOffer, offer.meetingID == meeting.id {
+                    Divider()
+                    EarlierRow(offer: offer)
+                }
+            }
+        }
+        .confirmationDialog("Tell the voices apart again?", isPresented: $confirmAgain) {
+            Button("Tell Apart Again") { Task { await meetings.separateAgain(meeting.id) } }
+        } message: {
+            Text("Sotto listens to the saved recording again. Names you gave are kept. Single lines you moved are decided again.")
+        }
+    }
+
+    private var caption: String {
+        if meeting.details.meByVoice != true, store.ownerVoice.profile == nil {
+            return "Sotto does not know your voice yet, so your microphone counts as you. It learns your voice as you dictate."
+        }
+        return "Told apart by how they sound. A name you give is remembered for the next meeting."
+    }
+
+    /// People expected in the meeting that no voice has been given to yet.
+    private var waiting: [String] {
+        let taken = Set(speakers.map { VocabularyText.key(meeting.name(for: $0)) })
+            .union(meeting.details.suggestions?.values.map { VocabularyText.key($0.name) } ?? [])
+        return meeting.details.people.filter { !taken.contains(VocabularyText.key($0)) }
+    }
+
+    /// Something this voice said, long enough to tell who it is.
+    private func sample(of key: String) -> String? {
+        let lines = segments.spoken.filter { $0.speaker == key }.map(\.text)
+        return lines.first { $0.wordCount >= 8 } ?? lines.max { $0.count < $1.count }
+    }
+}
+
+private struct VoiceRow: View {
+    @EnvironmentObject private var meetings: MeetingController
+    let meeting: Meeting
+    let speaker: String
+    let others: [String]
+    let share: Double
+    let sample: String?
+    let waiting: [String]
+
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var isMe: Bool { speaker == MeetingSegment.me }
+    private var given: String { meeting.details.speakerNames[speaker] ?? "" }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(statusBeside: true)
+            row(statusBeside: false)
+        }
+    }
+
+    /// In a narrow window the status moves under the name instead of being cut off.
+    private func row(statusBeside: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                TextField(isMe ? "Me" : meeting.unnamed(speaker), text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                    .focused($focused)
+                    .onAppear { text = given }
+                    .onChange(of: given) { _, new in if !focused { text = new } }
+                    .onChange(of: focused) { _, now in if !now { commit() } }
+                    .onSubmit(commit)
+                    .accessibilityLabel("Name for \(meeting.unnamed(speaker))")
+                if statusBeside { NameStatus(meeting: meeting, speaker: speaker).fixedSize() }
+                Spacer(minLength: 8)
+                Text(share, format: .percent.precision(.fractionLength(0)))
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help("Share of the words")
+                    .accessibilityLabel("\(Int((share * 100).rounded())) percent of the words")
+                Menu {
+                    if !isMe {
+                        Button("This Is Me") { meetings.mergeVoices(meeting.id, speaker, into: MeetingSegment.me) }
+                    }
+                    if !others.isEmpty {
+                        Menu("Same Person As") {
+                            ForEach(others.filter { $0 != MeetingSegment.me }, id: \.self) { other in
+                                Button(meeting.name(for: other)) { meetings.mergeVoices(meeting.id, speaker, into: other) }
+                            }
+                        }
+                        .disabled(others.allSatisfy { $0 == MeetingSegment.me })
+                    }
+                    if !given.isEmpty {
+                        Divider()
+                        Button("Remove Name") { meetings.setSpeakerName(meeting.id, speaker: speaker, name: "") }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("More for \(meeting.name(for: speaker))")
+            }
+            if !statusBeside { NameStatus(meeting: meeting, speaker: speaker) }
+            if needsHelp {
+                if let sample {
+                    Text("\u{201C}\(sample)\u{201D}")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .frame(minWidth: 0, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
+                }
+                if !waiting.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(waiting.prefix(5), id: \.self) { person in
+                            Button(person) { meetings.setSpeakerName(meeting.id, speaker: speaker, name: person) }
+                                .controlSize(.small)
+                                .accessibilityLabel("\(meeting.unnamed(speaker)) is \(person)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nobody named this voice and Sotto has no guess either.
+    private var needsHelp: Bool {
+        if case .unknown = meeting.nameSource(for: speaker) { return true }
+        return false
+    }
+
+    private func commit() {
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines) != given else { return }
+        meetings.setSpeakerName(meeting.id, speaker: speaker, name: text)
+        text = meeting.details.speakerNames[speaker] ?? text
+    }
+}
+
+/// Says where a name comes from: you, a voice Sotto is sure of, or a guess to answer.
+private struct NameStatus: View {
+    @EnvironmentObject private var meetings: MeetingController
+    let meeting: Meeting
+    let speaker: String
+
+    var body: some View {
+        switch meeting.nameSource(for: speaker) {
+        case .given:
+            if speaker == MeetingSegment.me, (meeting.details.speakerNames[speaker] ?? "").isEmpty {
+                Label("From your microphone", systemImage: "mic")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("Named by you", systemImage: "checkmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        case .recognized:
+            HStack(spacing: 8) {
+                Label("Recognized by voice", systemImage: "waveform.badge.checkmark")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if speaker != MeetingSegment.me {
+                    Button("Confirm") {
+                        meetings.setSpeakerName(meeting.id, speaker: speaker, name: meeting.name(for: speaker))
+                    }
+                    .controlSize(.small)
+                    .help("Says this name is right, so Sotto learns from this meeting too")
+                }
+            }
+        case .suggested(let suggestion):
+            HStack(spacing: 6) {
+                Text("Is this \(suggestion.name)?")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                Button("Yes") { meetings.acceptSuggestion(meeting.id, speaker: speaker) }
+                    .controlSize(.small)
+                    .accessibilityLabel("Yes, this is \(suggestion.name)")
+                Button("No") { meetings.rejectSuggestion(meeting.id, speaker: speaker) }
+                    .controlSize(.small)
+                    .accessibilityLabel("No, this is not \(suggestion.name)")
+                Image(systemName: "questionmark.circle")
+                    .foregroundStyle(.secondary)
+                    .help(suggestion.explanation)
+                    .accessibilityLabel(suggestion.explanation)
+            }
+        case .unknown:
+            EmptyView()
+        }
+    }
+}
+
+private struct EarlierRow: View {
+    @EnvironmentObject private var meetings: MeetingController
+    let offer: EarlierOffer
+
+    var body: some View {
+        let count = offer.places.count
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(offer.name) also seems to talk in \(count == 1 ? "an earlier meeting" : "\(count) earlier meetings").")
+                Text("Only the name is added there. Who said which line stays as it is.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button("Not Now") { meetings.earlierOffer = nil }
+            Button("Name There Too") { meetings.acceptEarlier() }
+        }
+    }
+}
+
+/// The name above a turn in the transcript. In a finished meeting it is a
+/// menu: change who said this, or everything by this voice.
+struct SpeakerLabel: View {
+    @EnvironmentObject private var store: Store
+    @EnvironmentObject private var meetings: MeetingController
+    let meeting: Meeting
+    let turn: Meeting.Turn
+    let editable: Bool
+    @State private var naming: Naming?
+    @State private var name = ""
+
+    private enum Naming: String, Identifiable {
+        case line, voice
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        if editable {
+            HStack(spacing: 6) {
+                Menu {
+                    Section("This part was said by") {
+                        ForEach(others, id: \.self) { other in
+                            Button(meeting.name(for: other)) { meetings.moveLines(meeting.id, turn.segments, to: other) }
+                        }
+                        if !others.contains(MeetingSegment.me), turn.speaker != MeetingSegment.me {
+                            Button("Me") { meetings.moveLines(meeting.id, turn.segments, to: MeetingSegment.me) }
+                        }
+                        Button("Someone Else…") { ask(.line) }
+                    }
+                    Section("Everything by \(meeting.name(for: turn.speaker))") {
+                        Button("Change Name…") { ask(.voice) }
+                        if turn.speaker != MeetingSegment.me {
+                            Button("Was Said by Me") { meetings.mergeVoices(meeting.id, turn.speaker, into: MeetingSegment.me) }
+                        }
+                        ForEach(others.filter { $0 != MeetingSegment.me }, id: \.self) { other in
+                            Button("Was Said by \(meeting.name(for: other))") {
+                                meetings.mergeVoices(meeting.id, turn.speaker, into: other)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(meeting.name(for: turn.speaker))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .tint(turn.speaker == MeetingSegment.me ? Theme.accent : Color.primary)
+                .help("Change who said this")
+                .accessibilityLabel("Said by \(meeting.name(for: turn.speaker)). Change who said this")
+                .popover(item: $naming, arrowEdge: .bottom) { target in namePopover(target) }
+                sureness
+            }
+        } else {
+            Text(meeting.name(for: turn.speaker))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(turn.speaker == MeetingSegment.me ? Theme.accent : Color.primary)
+        }
+    }
+
+    /// A small mark for names nobody typed.
+    @ViewBuilder private var sureness: some View {
+        switch meeting.nameSource(for: turn.speaker) {
+        case .recognized where turn.speaker != MeetingSegment.me:
+            Image(systemName: "waveform")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .help("Recognized by voice")
+                .accessibilityLabel("Recognized by voice")
+        case .suggested(let suggestion):
+            Text("maybe \(suggestion.name)")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .help(suggestion.explanation)
+        default:
+            EmptyView()
+        }
+    }
+
+    private var others: [String] {
+        var out: [String] = []
+        for segment in store.segments(of: meeting.id).spoken
+        where segment.speaker != turn.speaker && !out.contains(segment.speaker) {
+            out.append(segment.speaker)
+        }
+        return out
+    }
+
+    private func ask(_ what: Naming) {
+        name = what == .voice ? meeting.details.speakerNames[turn.speaker] ?? "" : ""
+        naming = what
+    }
+
+    private func namePopover(_ target: Naming) -> some View {
+        HStack(spacing: 8) {
+            TextField("Name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 180)
+                .onSubmit { save(target) }
+            Button("Save") { save(target) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(12)
+    }
+
+    private func save(_ target: Naming) {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        naming = nil
+        switch target {
+        case .line:
+            // A name that is already in the meeting is that voice, not a new one.
+            let known = others.first { VocabularyText.key(meeting.name(for: $0)) == VocabularyText.key(name) }
+            meetings.moveLines(meeting.id, turn.segments, to: known, name: name)
+        case .voice:
+            meetings.setSpeakerName(meeting.id, speaker: turn.speaker, name: name)
+        }
+    }
+}
+
+extension NameSuggestion {
+    /// Why Sotto asks.
+    var explanation: String {
+        switch reason {
+        case .voice: return "Sounds like \(name), but Sotto is not sure."
+        case .introduced: return "Someone with this voice said: \u{201C}\(quote ?? name)\u{201D}"
+        case .addressed: return "This voice answered after: \u{201C}\(quote ?? name)\u{201D}"
+        case .lastOne: return "\(name) is the only person you expected who has no voice yet."
+        }
+    }
+}
+
+extension Meeting {
+    /// What a voice is called before anyone names it.
+    func unnamed(_ speaker: String) -> String {
+        var plain = self
+        plain.details.speakerNames = [:]
+        return plain.name(for: speaker)
+    }
+}

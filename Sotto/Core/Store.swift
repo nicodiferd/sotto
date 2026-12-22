@@ -41,7 +41,7 @@ final class Store: ObservableObject {
     /// Recorded meetings, newest first, and what was said in each (see `Meeting.swift`).
     @Published var meetings: [Meeting] = []
     @Published var meetingSegments: [String: [MeetingSegment]] = [:]
-    /// What the owner's own voice sounds like (see `MeetingVoices.swift`).
+    /// What the owner's own voice sounds like (see `VoiceStore.swift`).
     @Published var ownerVoice = OwnerVoice()
 
     private(set) var db: SQLiteDB

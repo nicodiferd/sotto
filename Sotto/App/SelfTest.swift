@@ -36,6 +36,7 @@ enum SelfTest {
         vocabularyChecks(model)
         directoryChecks()
         voiceChecks()
+        VoiceTests.run(model) { check($0, $1, $2) }
         meetingWatchChecks()
         surveyChecks()
         await minerChecks()
@@ -843,6 +844,7 @@ enum SelfTest {
             VocabularyTerm(text: "worktree", aliases: ["work tree"], source: .manual, fixCase: true),
         ])
         let meetingID = sampleMeeting(model)
+        await VoiceTests.snapshots(model, to: folder) { render($0, size: $1, to: $2) }
         for tab in [DashboardTab.meetings, .dictionary, .settings, .home] {
             render(AnyView(DashboardWindow.shared.makeRootView(tab: tab)), size: NSSize(width: 940, height: 640),
                 to: folder.appendingPathComponent("\(tab.rawValue).png"))

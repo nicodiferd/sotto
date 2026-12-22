@@ -296,6 +296,25 @@ struct SettingsView: View {
                 Text("Keep the call out of my microphone")
                 Text("For calls on speakers: what the Mac plays is removed from your microphone, so the others' words are not labelled as yours. Turn it off if your side sounds cut off.")
             }
+            Toggle(isOn: $settings.learnOwnVoice) {
+                Text("Learn my voice from my dictations")
+                Text("Lets a meeting tell which voice is yours, also when others share your microphone. Only numbers that describe the voice are kept, encrypted, on this Mac.")
+            }
+            LabeledContent("My voice") {
+                HStack {
+                    Text(ownVoice).foregroundStyle(.secondary)
+                    if !store.ownerVoice.samples.isEmpty {
+                        Button("Forget") { store.forgetOwnerVoice() }
+                    }
+                }
+            }
+            Picker(selection: $settings.meetingAudioRetention) {
+                ForEach(AppSettings.MeetingAudioRetention.allCases) { Text($0.title).tag($0) }
+            } label: {
+                Text("Meeting recordings")
+                Text("While a recording is kept, its voices can be told apart again.")
+            }
+            .onChange(of: settings.meetingAudioRetention) { _, _ in meetings.sweepAudio() }
             LabeledContent("Save each meeting as Markdown") {
                 HStack {
                     Text(settings.meetingExportFolderPath.isEmpty
@@ -314,6 +333,12 @@ struct SettingsView: View {
         } footer: {
             Text("Meeting notes use this name for what you said and for your action items. The transcript always labels you Me. A Markdown copy is a plain, unencrypted file that other apps and AI assistants can read: choose a folder only if you want that.")
         }
+    }
+
+    private var ownVoice: String {
+        if store.ownerVoice.profile != nil { return "Known" }
+        let count = store.ownerVoice.samples.count
+        return count == 0 ? "Not known yet" : "Learning, \(count) \(count == 1 ? "dictation" : "dictations") so far"
     }
 
     private var privacySection: some View {
