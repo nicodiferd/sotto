@@ -16,6 +16,7 @@ struct SettingsView: View {
     @EnvironmentObject private var navigation: DashboardNavigation
 
     @State private var launchAtLogin = !Practice.isOn && SMAppService.mainApp.status == .enabled
+    @State private var confirmDeleteOlder = false
     @State private var confirmDeleteAll = false
     @State private var confirmShowKey = false
     @State private var showKey = false
@@ -425,7 +426,12 @@ struct SettingsView: View {
                 LabeledContent {
                     HStack {
                         Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([older]) }
-                        Button("Delete") { backups.deleteOlderSnapshot() }
+                        Button("Delete…") { confirmDeleteOlder = true }
+                            .confirmationDialog("Delete the copy from before 3.0?", isPresented: $confirmDeleteOlder) {
+                                Button("Delete", role: .destructive) { backups.deleteOlderSnapshot() }
+                            } message: {
+                                Text("It is the only one, and what going back to 0.2.0 needs.")
+                            }
                     }
                 } label: {
                     Text("Copy from before 3.0")
