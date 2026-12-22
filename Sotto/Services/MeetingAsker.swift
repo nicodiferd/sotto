@@ -138,6 +138,12 @@ enum MeetingAsker {
         looksTwice: Bool = true, now: Date = Date(), onStatement: @escaping @Sendable (AskStatement) async -> Void = { _ in }
     ) async throws -> Run {
         var evidence = evidence
+        // The notes may repeat what somebody told the model to write, and
+        // nothing in a note shows where it came from.
+        let told = Set(evidence.lines.filter { line in
+            line.hit.field == .spoken && (addressesModel(line.text) || line.next.contains { addressesModel($0.text) })
+        }.map(\.hit.item))
+        evidence.lines.removeAll { $0.hit.field == .note && told.contains($0.hit.item) }
         evidence.lines.removeAll { addressesModel($0.text) }
         for index in evidence.lines.indices {
             evidence.lines[index].next.removeAll { addressesModel($0.text) }
