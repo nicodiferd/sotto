@@ -307,8 +307,13 @@ struct LiveMeeting: View {
     }
 
     @ViewBuilder private var callAudioHelp: some View {
+        if meetings.isMicrophoneDown {
+            Label("Your microphone stopped, so what you say is not being recorded. Sotto keeps trying to start it again.", systemImage: "mic.slash")
+                .font(.callout)
+                .foregroundStyle(Theme.warning)
+        }
         if let problem = meetings.captureProblem {
-            Label("\(problem) Your microphone is still being recorded.", systemImage: "exclamationmark.triangle")
+            Label(meetings.isMicrophoneDown ? problem : "\(problem) Your microphone is still being recorded.", systemImage: "exclamationmark.triangle")
                 .font(.callout)
                 .foregroundStyle(Theme.warning)
         } else if let started = meetings.started, !meetings.heardCall {

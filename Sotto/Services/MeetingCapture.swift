@@ -77,6 +77,46 @@ final class MeetingTrack {
     }
 }
 
+/// Starts something again until it works, for example a microphone while a
+/// headset is being switched. Used on the main queue.
+final class KeepTrying {
+    private let start: () throws -> Void
+    private let every: TimeInterval
+    private var round = 0
+    /// False when a try failed, true once one worked after that.
+    var onChange: ((Bool) -> Void)?
+    private var isDown = false
+
+    init(every: TimeInterval = 1, start: @escaping () throws -> Void) {
+        self.every = every
+        self.start = start
+    }
+
+    func go() {
+        round += 1
+        attempt(round)
+    }
+
+    func stop() { round += 1 }
+
+    private func attempt(_ number: Int) {
+        guard number == round else { return }
+        do {
+            try start()
+            if isDown {
+                isDown = false
+                onChange?(true)
+            }
+        } catch {
+            if !isDown {
+                isDown = true
+                onChange?(false)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + every) { [weak self] in self?.attempt(number) }
+        }
+    }
+}
+
 /// Records both sides of a call: the microphone, and what the Mac is playing.
 final class MeetingCapture {
     let mic: MeetingTrack
@@ -86,6 +126,13 @@ final class MeetingCapture {
     private var converter: AVAudioConverter?
     private var configurationObserver: NSObjectProtocol?
     private let tap = SystemAudioTap()
+    private lazy var restart: KeepTrying = {
+        let restart = KeepTrying { [weak self] in try self?.startMicrophone() }
+        restart.onChange = { [weak self] works in self?.onMicrophone?(works) }
+        return restart
+    }()
+    /// False while the microphone is gone and Sotto keeps trying to start it, true when it is back.
+    var onMicrophone: ((Bool) -> Void)?
     /// Set when the call audio could not be captured. The microphone still records.
     private(set) var systemError: String?
 
@@ -119,6 +166,7 @@ final class MeetingCapture {
     }
 
     func stop() {
+        restart.stop()
         stopMicrophone()
         tap.stop()
         mic.finish()
@@ -178,7 +226,7 @@ final class MeetingCapture {
         ) { [weak self] _ in
             guard let self, self.engine != nil else { return }
             self.stopMicrophone()
-            try? self.startMicrophone()
+            self.restart.go()
         }
     }
 

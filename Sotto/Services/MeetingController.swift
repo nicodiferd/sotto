@@ -30,6 +30,8 @@ final class MeetingController: ObservableObject {
     @Published private(set) var heardCall = false
     /// Why the call audio is not being recorded, when it could not start.
     @Published private(set) var captureProblem: String?
+    /// The microphone stopped during the meeting and did not start again yet.
+    @Published private(set) var isMicrophoneDown = false
     /// What Sotto is doing to a meeting after it ended, by meeting id.
     @Published private(set) var working: [String: String] = [:]
     /// Why notes could not be written, by meeting id.
@@ -187,7 +189,11 @@ final class MeetingController: ObservableObject {
             let kind = track.track
             track.onChunk = { chunk in continuation.yield(Job(meetingID: id, track: kind, chunk: chunk)) }
         }
-        capture.mic.onLevel = { [weak self] level in self?.levels.mic = level }
+        capture.mic.onLevel = { [weak self] level in
+            guard let self, !self.isMicrophoneDown else { return }
+            self.levels.mic = level
+        }
+        capture.onMicrophone = { [weak self] works in self?.microphoneChanged(works) }
         capture.system.onLevel = { [weak self] level in
             guard let self else { return }
             self.levels.system = level
@@ -210,12 +216,18 @@ final class MeetingController: ObservableObject {
             for await job in stream { _ = await self?.transcribe(job) }
         }
         captureProblem = capture.systemError
+        isMicrophoneDown = false
         heardCall = false
         levels.mic = 0
         levels.system = 0
         started = now
         activeID = id
         startLiveNames(id)
+    }
+
+    func microphoneChanged(_ works: Bool) {
+        isMicrophoneDown = !works
+        if !works { levels.mic = 0 }
     }
 
     /// The practice copy's meeting: made-up lines on a clock instead of a
@@ -265,6 +277,7 @@ final class MeetingController: ObservableObject {
         levels.mic = 0
         levels.system = 0
         captureProblem = nil
+        isMicrophoneDown = false
         if settings.playSounds { NSSound(named: "Pop")?.play() }
 
         store.updateMeeting(id) {
