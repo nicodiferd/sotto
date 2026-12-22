@@ -269,7 +269,7 @@ struct SettingsView: View {
             TextField("Your name in notes", text: $settings.meetingName, prompt: Text("Me"))
             Toggle(isOn: $settings.meetingPromptEnabled) {
                 Text("Offer to record when a call starts")
-                Text("A small panel appears when Zoom, Teams, Discord, Slack, FaceTime or a browser call starts using the microphone. Sotto never records on its own.")
+                Text("A small panel appears when Zoom, Teams, Discord, Slack, FaceTime, another call app or a browser call starts using the microphone. Sotto never records on its own.")
             }
             if !settings.meetingPromptMutedApps.isEmpty {
                 LabeledContent("Never offered for") {

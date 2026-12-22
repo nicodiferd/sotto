@@ -286,10 +286,10 @@ final class MeetingWatcher: ObservableObject {
             meetings.stop()
         case .call(let app):
             recordingFor = app
-            meetings.start(title: current.title, people: current.people.joined(separator: ", "))
+            meetings.start(title: current.title, people: current.people.joined(separator: ", "), fromCalendar: true)
             DashboardWindow.shared.show(.meetings)
         case .upcoming:
-            meetings.start(title: current.title, people: current.people.joined(separator: ", "))
+            meetings.start(title: current.title, people: current.people.joined(separator: ", "), fromCalendar: true)
             DashboardWindow.shared.show(.meetings)
         }
     }

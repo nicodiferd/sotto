@@ -72,6 +72,7 @@ extension MeetingController {
         decider.people = store.terms.filter { $0.kind == .person && $0.enabled && $0.knowsVoice }
             .map { .init(id: $0.id, name: $0.text, profile: $0.voiceProfile) }
         decider.typed = meeting.details.people
+        decider.typedByOwner = meeting.details.peopleFromCalendar != true
         decider.expected = Set((meeting.details.people + usualPeople(for: meeting)).map(VocabularyText.key))
         let ready = decider
         let all = sources
@@ -169,7 +170,7 @@ extension MeetingController {
     /// One name typed and one other voice: that voice is theirs. Not when it
     /// clearly sounds unlike what Sotto knows of that person.
     func teachOnlyPerson(_ id: String) {
-        guard let meeting = store.meeting(id), meeting.details.people.count == 1,
+        guard let meeting = store.meeting(id), meeting.details.people.count == 1, meeting.details.peopleFromCalendar != true,
             (meeting.details.speakerNames[MeetingSegment.them] ?? "").isEmpty
         else { return }
         let samples = meeting.voiceSamples(MeetingSegment.them)

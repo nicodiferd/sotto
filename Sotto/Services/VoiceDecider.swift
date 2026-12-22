@@ -94,6 +94,8 @@ struct VoiceDecider {
     var expected: Set<String> = []
     /// Names typed for this meeting only.
     var typed: [String] = []
+    /// False when they came from the calendar and nobody looked at them.
+    var typedByOwner = true
 
     // MARK: Deciding
 
@@ -202,7 +204,9 @@ struct VoiceDecider {
     /// A single other voice is shown under the one name typed for the
     /// meeting, unless Sotto knows that person and this is not them.
     private func contradictsTypedName(_ heard: [Heard]) -> Bool {
-        guard typed.count == 1, let person = people.first(where: { VocabularyText.key($0.name) == VocabularyText.key(typed[0]) })
+        guard typed.count == 1 else { return false }
+        guard typedByOwner else { return true }
+        guard let person = people.first(where: { VocabularyText.key($0.name) == VocabularyText.key(typed[0]) })
         else { return false }
         let samples = heard.compactMap { voice in
             voice.print.map { VoiceSample(print: $0, seconds: voice.seconds, source: .call) }

@@ -171,6 +171,13 @@ enum VoiceTests {
         check("a typed name is not given to a voice that is clearly someone else",
             notAna.labels.values.first?.speaker == "s1", "\(notAna.labels.values.map(\.speaker))")
 
+        decider.typed = ["Dana"]
+        decider.typedByOwner = false
+        check("a calendar attendee is a hint, not a name",
+            decider.decide([source(.system, track(40, [(0, cho, [0..<20])]), [said(.system, 0, 10, "good morning to all of you")])], meetingID: "m")
+                .labels.values.first?.speaker == "s1", "")
+        decider.typedByOwner = true
+
         // A call on speakers.
         decider.typed = []
         let micVoices = track(60, [(0, mine, [0..<10, 30..<38]), (1, voice(1, mix: 0.25), [12.1..<22.1])])

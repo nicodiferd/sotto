@@ -34,6 +34,9 @@ struct Meeting: Identifiable, Hashable {
         var rejected: [String: [String]]?
         /// "Me" was decided by the user's voice, not by the microphone.
         var meByVoice: Bool?
+        /// The people came from the calendar and nobody checked them: a hint
+        /// for who may be there, not enough to name a voice.
+        var peopleFromCalendar: Bool?
     }
 
     let id: String

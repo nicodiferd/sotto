@@ -91,11 +91,15 @@ final class MeetingController: ObservableObject {
     // MARK: Recording
 
     /// Starts a meeting whose title and people are known up front.
-    func start(title: String, people: String) {
+    /// `fromCalendar` when nobody saw the names before the recording started.
+    func start(title: String, people: String, fromCalendar: Bool = false) {
         start()
         guard let id = activeID else { return }
         if !title.trimmingCharacters(in: .whitespaces).isEmpty { setTitle(id, title) }
-        if !Meeting.parsePeople(people).isEmpty { setPeople(id, people) }
+        if !Meeting.parsePeople(people).isEmpty {
+            setPeople(id, people)
+            if fromCalendar { store.updateMeeting(id) { $0.details.peopleFromCalendar = true } }
+        }
     }
 
     func start() {
@@ -355,7 +359,10 @@ final class MeetingController: ObservableObject {
     func setPeople(_ id: String, _ text: String) {
         let before = store.meeting(id)?.details.people
         store.updateMeeting(id) {
-            $0.details.people = Meeting.parsePeople(text)
+            let people = Meeting.parsePeople(text)
+            guard people != $0.details.people else { return }
+            $0.details.people = people
+            $0.details.peopleFromCalendar = nil
             if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
         }
         guard let meeting = store.meeting(id), meeting.details.people != before else { return }
