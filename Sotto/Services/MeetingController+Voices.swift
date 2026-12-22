@@ -15,6 +15,10 @@ struct VoiceCorrection {
     fileprivate var taught: [String: [VoiceSample]]
     /// People the correction added to the Directory.
     fileprivate var added: Set<String> = []
+    /// Directory terms it turned into people.
+    fileprivate var madePeople: Set<String> = []
+    /// False when the notes and the Markdown copy were left alone, so undo leaves them too.
+    fileprivate var refresh = true
     fileprivate var owner: [VoiceSample]
 }
 
@@ -259,17 +263,17 @@ extension MeetingController {
     }
 
     /// Remembers what a named person sounds like, on their Directory entry.
-    /// Someone new is added to the Directory as a person.
+    /// Someone new is added to the Directory as a person. A plain term with
+    /// that name becomes one: the user just gave it to a voice.
     private func teach(_ name: String, _ samples: [VoiceSample], meeting: String, speaker: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let clear = samples.filter { $0.seconds >= 2 }
         guard !trimmed.isEmpty, !clear.isEmpty else { return }
         let key = VocabularyText.key(trimmed)
-        // Someone renamed in the Directory is still the same person.
-        let former = store.terms.filter { $0.formerNames?.contains { VocabularyText.key($0) == key } ?? false }
-        var person = store.terms.first { $0.key == key } ?? (former.count == 1 ? former[0] : nil)
+        var person = knownPerson(trimmed) ?? store.terms.first { $0.key == key && $0.kind == .term }
             ?? VocabularyTerm(text: trimmed, source: .meetings, fixCase: !English.isEveryday(trimmed), kind: .person)
-        guard person.kind == .person else { return }
+        person.kind = .person
+        store.forgotten[key] = nil
         person.updateVoice {
             $0.add(clear.map { sample in
                 var sample = sample
@@ -309,10 +313,11 @@ extension MeetingController {
     }
 
     /// Runs a change so that it can be undone.
-    private func correcting(_ id: String, _ title: String, _ change: () -> Void) {
+    private func correcting(_ id: String, _ title: String, refresh: Bool = true, _ change: () -> Void) {
         guard let meeting = store.meeting(id) else { return }
         let labels = store.segments(of: id).map { ($0.id, (speaker: $0.speaker, echo: $0.echo)) }
         let known = Set(store.terms.map(\.id))
+        let plain = Set(store.terms.filter { $0.kind == .term }.map(\.id))
         var correction = VoiceCorrection(
             title: title, details: meeting.details, labels: Dictionary(labels, uniquingKeysWith: { a, _ in a }),
             taught: taught(by: id), owner: store.ownerVoice.samples.filter { $0.meetingID == id })
@@ -322,9 +327,14 @@ extension MeetingController {
                 || store.segments(of: id).contains(where: { correction.labels[$0.id]?.speaker != $0.speaker })
         else { return }
         correction.added = Set(store.terms.map(\.id)).subtracting(known)
+        correction.madePeople = plain.intersection(store.terms.filter { $0.kind == .person }.map(\.id))
+        correction.refresh = refresh
         correction.addedPeople = now.details.people.filter { !meeting.details.people.contains($0) }
         correction.removedPeople = meeting.details.people.filter { !now.details.people.contains($0) }
         corrections[id, default: []].append(correction)
+        // From here on every name says how it got there. See `markLeftover`.
+        if now.details.heard == nil, now.details.voices != nil { store.updateMeeting(id) { $0.details.heard = [:] } }
+        guard refresh else { return }
         renameInNotes(id)
         exportMarkdown(id)
     }
@@ -371,6 +381,11 @@ extension MeetingController {
             var person = person
             person.updateVoice { $0.samples = $0.samples.filter { $0.meetingID != id } + before }
             return person
+        })
+        store.saveTerms(store.terms.filter { last.madePeople.contains($0.id) && $0.kind == .person && !$0.knowsVoice }.map { term in
+            var term = term
+            term.kind = .term
+            return term
         })
         // Someone the correction added goes again, unless they were used since.
         store.deleteTerms(
