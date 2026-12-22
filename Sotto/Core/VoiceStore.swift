@@ -12,6 +12,8 @@ struct NameSuggestion: Codable, Hashable {
         case addressed
         /// The only expected person nobody has been matched to.
         case lastOne
+        /// The user gave this name to some of the same words before.
+        case before
 
         init(from decoder: Decoder) throws {
             self = Reason(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .voice
@@ -61,6 +63,11 @@ extension Meeting {
             VoiceSample(
                 print: old, seconds: 15, source: .call, heardAt: createdAt, meetingID: id, speaker: speaker)
         ]
+    }
+
+    /// True when this voice was listened to and its print is gone: forgotten.
+    func lostPrint(_ speaker: String) -> Bool {
+        (details.heard != nil || details.voices != nil) && voiceSamples(speaker).isEmpty
     }
 
     /// Every voice there are numbers for.
@@ -193,7 +200,15 @@ extension Store {
         ownerVoice = OwnerVoice()
         forgets += 1
         onForget?()
-        for meeting in meetings { dropPrints(meeting.id) { $0 == MeetingSegment.me } }
+        ownerForgotten = Date()
+        for meeting in meetings { dropOwnerPrints(meeting.id) }
+    }
+
+    /// Takes the owner's voice out of one meeting, also where it was only likely theirs.
+    func dropOwnerPrints(_ id: String) {
+        let likely = meeting(id)?.details.likelyMe
+        dropPrints(id) { $0 == MeetingSegment.me || $0 == likely }
+        updateMeeting(id) { $0.details.likelyMe = nil }
     }
 
     /// Forgets what people sound like: their profiles, and the prints of
@@ -216,12 +231,29 @@ extension Store {
                 + (person.formerNames ?? []).map(VocabularyText.key).filter { !others.contains($0) }
         })
         guard !keys.isEmpty else { return }
-        for meeting in meetings {
-            dropPrints(meeting.id) { keys.contains(VocabularyText.key(meeting.name(for: $0))) }
+        for key in keys { forgotten[key] = Date() }
+        for meeting in meetings { dropPrints(meeting.id, of: keys) }
+    }
+
+    /// Takes the voices that carry one of these names out of a meeting, and
+    /// the ones Sotto was only guessing it for. A guess made from the sound goes too.
+    func dropPrints(_ id: String, of names: Set<String>) {
+        guard let meeting = meeting(id), !names.isEmpty else { return }
+        dropPrints(id) { key in
+            names.contains(VocabularyText.key(meeting.name(for: key)))
+                || meeting.details.suggestions?[key].map { names.contains(VocabularyText.key($0.name)) } == true
+        }
+        updateMeeting(id) {
+            guard let guesses = $0.details.suggestions else { return }
+            let left = guesses.filter { $0.value.reason != .voice || !names.contains(VocabularyText.key($0.value.name)) }
+            $0.details.suggestions = left.isEmpty ? nil : left
         }
     }
 
-    private func dropPrints(_ id: String, where matches: (String) -> Bool) {
+    /// Whose voice was forgotten after this moment.
+    func forgotten(since date: Date) -> Set<String> { Set(forgotten.filter { $0.value >= date }.keys) }
+
+    func dropPrints(_ id: String, where matches: (String) -> Bool) {
         updateMeeting(id) { meeting in
             for key in meeting.voiceKeys where matches(key) {
                 meeting.details.heard?[key] = nil

@@ -309,7 +309,12 @@ struct SettingsView: View {
                     Button("Read a Short Text\u{2026}") { readingAloud = true }
                         .help("Teaches Sotto your voice right away, in about 20 seconds")
                     if !store.ownerVoice.samples.isEmpty {
-                        Button("Forget") { store.forgetOwnerVoice() }
+                        Button("Forget") {
+                            // Left on, the next dictation would teach it again.
+                            settings.learnOwnVoice = false
+                            store.forgetOwnerVoice()
+                        }
+                        .help("Forgets your voice, and stops learning it from your dictations")
                     }
                 }
             }

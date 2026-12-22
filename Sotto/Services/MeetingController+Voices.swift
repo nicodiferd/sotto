@@ -135,6 +135,11 @@ extension MeetingController {
             for key in sure { expect(meeting.details.speakerNames[key]!, in: &meeting) }
             meeting.details.suggestions = outcome.suggestions.isEmpty ? nil : outcome.suggestions
         }
+        // Forgotten while the voices were being told apart, or before that.
+        if let began = store.meeting(id)?.createdAt {
+            store.dropPrints(id, of: forgotten.union(store.forgotten(since: began)))
+            if owner || store.ownerForgotten.map({ $0 >= began }) == true { store.dropOwnerPrints(id) }
+        }
         suggestNames(id)
         teachOnlyPerson(id)
     }
@@ -401,7 +406,7 @@ extension MeetingController {
         if isOwnName(trimmed) {
             guard speaker == MeetingSegment.me else { return mergeVoices(id, speaker, into: MeetingSegment.me) }
             // The user's own name on their own voice confirms it.
-            return correcting(id, "Your voice") { confirmMe(id) }
+            return confirmOwnVoice(id)
         }
         // The same name on two voices means they are one person.
         let speakers = Set(store.segments(of: id).map(\.speaker))
@@ -684,8 +689,11 @@ extension MeetingController {
         })
     }
 
+    /// "This is me" for the voice that already counts as the user, so that it can be undone.
+    func confirmOwnVoice(_ id: String) { correcting(id, "Your voice") { confirmMe(id) } }
+
     /// The user confirmed the voice that already counts as theirs.
-    func confirmMe(_ id: String) {
+    private func confirmMe(_ id: String) {
         guard let meeting = store.meeting(id) else { return }
         // Whoever it was taken for has not been heard here after all.
         unlearn(meeting: id, speaker: MeetingSegment.me)
@@ -833,6 +841,15 @@ extension MeetingController {
                 if marked.contains(segment.id) { mine.insert(piece) }
             }
         }
+        // Someone whose print is gone was forgotten: that holds for what is heard now.
+        let shown = Set(store.segments(of: id).map(\.speaker))
+        let forgotten = Set(shown.filter {
+            switch now.nameSource(for: $0) {
+            case .given, .recognized: return $0 != MeetingSegment.me && now.lostPrint($0) && knownPerson(now.name(for: $0))?.knowsVoice != true
+            default: return false
+            }
+        }.map { VocabularyText.key(now.name(for: $0)) })
+        let ownerGone = shown.contains(MeetingSegment.me) && now.lostPrint(MeetingSegment.me) && store.ownerVoice.samples.isEmpty
         for key in now.voiceKeys where key != MeetingSegment.me { unlearn(meeting: id, speaker: key) }
         store.updateMeeting(id) {
             $0.details.speakerNames = [:]
@@ -840,7 +857,7 @@ extension MeetingController {
             $0.details.suggestions = nil
             $0.details.rejected = nil
         }
-        apply(outcome, to: id)
+        apply(outcome, to: id, forgotten: forgotten, owner: ownerGone)
         store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
 
         // What the user said about a voice goes to the voice that now says most of the same words.
@@ -859,6 +876,7 @@ extension MeetingController {
             let old = best.key
             if old == Self.markedVote {
                 if key != MeetingSegment.me { mergeVoices(id, key, into: MeetingSegment.me) }
+                if ownerGone { forgetHere(id, MeetingSegment.me) }
                 continue
             }
             let given = now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old]
@@ -883,8 +901,13 @@ extension MeetingController {
                     }
                 }
             }
-            if let given, !given.isEmpty, let samples = store.meeting(id)?.voiceSamples(key) {
-                teach(given, samples, meeting: id, speaker: key)
+            if let given, let samples = store.meeting(id)?.voiceSamples(key) {
+                clearTwins(id, of: key, called: given)
+                if forgotten.contains(VocabularyText.key(given)) {
+                    forgetHere(id, key)
+                } else {
+                    teach(given, samples, meeting: id, speaker: key)
+                }
             }
         }
         // Each old voice is now the one that says most of its words.
@@ -899,5 +922,33 @@ extension MeetingController {
         store.updateMeeting(id) { $0.details.done = Self.moved(ticks, newKeys, onlyKnown: true) }
         corrections[id] = nil
         return true
+    }
+
+    /// A name the user gave that fits no voice well enough becomes a question
+    /// about the voice with the most of its words, instead of being lost.
+    private func askAboutLostNames(_ id: String, _ words: [String: [String: Int]]) {
+        let book = self.book
+        let speakers = Set(store.segments(of: id).spoken.map(\.speaker))
+        let names = Set(words.values.flatMap(\.keys))
+        store.updateMeeting(id) { meeting in
+            for name in names.sorted() where !meeting.details.speakerNames.values.contains(where: { book.same($0, name) }) {
+                let voices = words.filter { key, _ in
+                    guard key != MeetingSegment.me, speakers.contains(key) else { return false }
+                    if case .unknown = meeting.nameSource(for: key) { return true }
+                    // What the user said counts for more than what Sotto works out.
+                    guard case .suggested(let guess) = meeting.nameSource(for: key) else { return false }
+                    return guess.reason != .before || (words[key]?[guess.name] ?? 0) < (words[key]?[name] ?? 0)
+                }
+                guard let best = voices.max(by: { ($0.value[name] ?? 0, $1.key) < ($1.value[name] ?? 0, $0.key) }), best.value[name] ?? 0 > 0
+                else { continue }
+                meeting.details.suggestions = (meeting.details.suggestions ?? [:]).merging([best.key: NameSuggestion(name: name, reason: .before)]) { $1 }
+            }
+        }
+    }
+
+    /// Takes one voice of a meeting out of what is known, here and in every profile.
+    func forgetHere(_ id: String, _ speaker: String) {
+        unlearn(meeting: id, speaker: speaker)
+        store.dropPrints(id) { $0 == speaker }
     }
 }

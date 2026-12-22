@@ -109,6 +109,8 @@ extension MeetingController {
     func nameLive(_ voices: [LiveNamer.Voice], clicked: LiveNamer.Voice? = nil, _ name: String) {
         guard let session = liveSession else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Naming somebody again after forgetting them is a new start.
+        if isOwnName(trimmed) { store.ownerForgotten = nil } else { store.forgotten[VocabularyText.key(trimmed)] = nil }
         session.answer(voices, clicked: clicked, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
         keepLiveNames(session.meetingID)
         publish(session)
@@ -116,6 +118,7 @@ extension MeetingController {
 
     func liveIsMe(_ voices: [LiveNamer.Voice], clicked: LiveNamer.Voice? = nil) {
         guard let session = liveSession else { return }
+        store.ownerForgotten = nil
         session.answer(voices, clicked: clicked, .me)
         keepLiveNames(session.meetingID)
         publish(session)
@@ -224,8 +227,10 @@ extension MeetingController {
         let ownerGone = store.ownerForgotten.map { $0 >= meeting.createdAt } == true
         for (speaker, index) in owner.sorted(by: { $0.key < $1.key }) {
             let answer = names[index]
+            if !answer.isMe, forgotten.contains(VocabularyText.key(answer.name)) { forgetHere(id, speaker) }
             if answer.isMe {
-                if speaker == MeetingSegment.me { confirmMe(id) } else { mergeVoices(id, speaker, into: MeetingSegment.me) }
+                if speaker == MeetingSegment.me { confirmOwnVoice(id) } else { mergeVoices(id, speaker, into: MeetingSegment.me) }
+                if ownerGone { forgetHere(id, MeetingSegment.me) }
             } else if speaker == MeetingSegment.me {
                 // Taken for the user, but they said it is someone else.
                 let key = freshKey(id)

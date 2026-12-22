@@ -171,8 +171,9 @@ extension SelfTest {
         store.updateMeeting(garden) { $0.details.heard = ["s1": HeardVoice(samples: [VoiceSample(print: VoiceTests.voice(2), seconds: 20, source: .call)])] }
         store.forgetVoices(of: [term.id])
         check("forgetting a renamed person's voice reaches the old name", store.meeting(garden)?.voiceKeys.isEmpty == true)
+        check("and takes back the question that came from the voice", page("Dana Reyes").visits.count == 4 && !page("Dana Reyes").visits.contains { $0.title == "Open day" })
         store.deleteMeeting(garden)
-        check("a deleted meeting leaves the page at once", page("Dana Reyes").visits.count == 4 && page("Dana Reyes").done.isEmpty)
+        check("a deleted meeting leaves the page at once", page("Dana Reyes").visits.count == 3 && page("Dana Reyes").done.isEmpty)
         store.deleteAll()
         try? Paths.ensure()
 

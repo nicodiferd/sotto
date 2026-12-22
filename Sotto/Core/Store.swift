@@ -49,6 +49,10 @@ final class Store: ObservableObject {
     var onForget: (() -> Void)?
     /// Goes up each time, so work that started before does not learn the voice again.
     var forgets = 0
+    /// Whose voice was forgotten since the app started, by name key, until
+    /// the user names them again: a meeting that began before must not teach it.
+    var forgotten: [String: Date] = [:]
+    var ownerForgotten: Date?
 
     private(set) var db: SQLiteDB
     let vault: Vault

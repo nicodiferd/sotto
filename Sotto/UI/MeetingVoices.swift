@@ -450,6 +450,7 @@ extension NameSuggestion {
         case .introduced: return "Someone with this voice said: \u{201C}\(quote ?? name)\u{201D}"
         case .addressed: return "This voice answered after: \u{201C}\(quote ?? name)\u{201D}"
         case .lastOne: return "\(name) is the only person you expected who has no voice yet."
+        case .before: return "You called part of what this voice says \(name) before."
         }
     }
 }
