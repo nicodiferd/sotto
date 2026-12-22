@@ -292,6 +292,11 @@ final class AskController: ObservableObject {
             let sources = statement.sources.compactMap { refreshed($0, for: statement.text) }
             guard sources.count == statement.sources.count else { return nil }
             var text = statement.text
+            // One voice whose lines turned out to be two people's is neither of them.
+            let now = Dictionary(grouping: zip(statement.sources, sources), by: { $0.0.speaker }).mapValues { Set($0.map(\.1.speaker)) }
+            for (old, new) in now where new.count > 1 {
+                if let old, AskEvidence.names(text, .init(key: "", name: old)) { return nil }
+            }
             for (old, new) in zip(statement.sources, sources) {
                 if let name = old.speaker, new.speaker != name {
                     if SearchIndex.Person(id: "", name: name).isPlaceholder {

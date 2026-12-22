@@ -92,25 +92,23 @@ struct DoneTask: Codable, Hashable {
         if text == other { return true }
         guard AskNumbers.values(in: text) == AskNumbers.values(in: other) else { return false }
         let (mine, theirs) = (Self.words(text), Self.words(other))
-        guard let first = mine.first, let second = theirs.first, AskCheck.alike(first.text, second.text) else { return false }
+        guard let first = mine.first, let second = theirs.first, AskCheck.alike(first, second) else { return false }
         let (few, many) = mine.count <= theirs.count ? (mine, theirs) : (theirs, mine)
-        guard few.count >= 2, many.count - few.count <= 2 else { return false }
-        guard few.allSatisfy({ word in many.contains { AskCheck.alike(word.text, $0.text) } }) else { return false }
-        // The words that are only in one of them may not be somebody's name.
-        return !many.contains { word in word.isName && !few.contains { AskCheck.alike(word.text, $0.text) } }
+        guard few.count >= 2, few.allSatisfy({ word in many.contains { AskCheck.alike(word, $0) } }) else { return false }
+        // "Order the paint remover" is not "order the paint", but "again" and a
+        // weekday change nothing.
+        return many.allSatisfy { word in Self.harmless.contains(word) || few.contains { AskCheck.alike(word, $0) } }
     }
 
-    private static func words(_ text: String) -> [(text: String, isName: Bool)] {
-        let utf8 = Array(text.utf8)
+    private static func words(_ text: String) -> [String] {
         var seen = Set<String>()
-        return SearchText.tokens(text).filter { !$0.joined }.enumerated().compactMap { index, token in
-            guard token.text.count >= 3, !MeetingQuestion.idle.contains(token.text), seen.insert(token.text).inserted else { return nil }
-            let isCapital = String(decoding: utf8[token.start..<token.end], as: UTF8.self).first?.isUppercase ?? false
-            return (token.text, isCapital && index > 0 && !Self.days.contains(token.text))
-        }
+        return SearchText.tokens(text).filter { !$0.joined }.map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) && seen.insert($0).inserted }
     }
 
-    private static let days: Set<String> = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    private static let harmless: Set<String> = [
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "again", "today", "tomorrow", "please", "also", "soon", "then",
+        "still", "quickly", "asap", "morning", "afternoon",
+    ]
 }
 
 extension VocabularyTerm {

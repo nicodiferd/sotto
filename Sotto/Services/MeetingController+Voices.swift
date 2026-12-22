@@ -296,6 +296,13 @@ extension MeetingController {
             $0.details.voices = last.details.voices
             $0.details.meByVoice = last.details.meByVoice
             $0.details.markedMine = last.details.markedMine
+            // Ticks made since stay. The ones from before go back to their voice.
+            $0.details.done = $0.details.done?.map { tick in
+                guard let old = last.details.done?.first(where: { $0.text == tick.text && $0.at == tick.at }) else { return tick }
+                var tick = tick
+                tick.speaker = old.speaker
+                return tick
+            }
             $0.details.people.removeAll { last.addedPeople.contains($0) }
             $0.details.addedPeople?.removeAll { last.addedPeople.contains($0) }
             if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
@@ -476,6 +483,7 @@ extension MeetingController {
                 $0.details.heard = heard
                 $0.details.voices?[speaker] = nil
                 $0.details.voices?[target] = nil
+                $0.details.done = Self.moved($0.details.done, [speaker: target])
                 // A name the user gave wins over one Sotto worked out.
                 let old = $0.details.speakerNames[speaker]
                 let oldGiven = old != nil && $0.details.recognized?.contains(speaker) != true
@@ -503,6 +511,16 @@ extension MeetingController {
             {
                 teach(name, best, meeting: id, speaker: target)
             }
+        }
+    }
+
+    /// Ticked items follow their voice to its new key. Without one, the name they were ticked under decides.
+    private static func moved(_ done: [DoneTask]?, _ keys: [String: String], onlyKnown: Bool = false) -> [DoneTask]? {
+        done?.map { tick in
+            guard let speaker = tick.speaker else { return tick }
+            var tick = tick
+            tick.speaker = keys[speaker] ?? (onlyKnown ? nil : speaker)
+            return tick
         }
     }
 
@@ -613,6 +631,7 @@ extension MeetingController {
             let old = mine.contains(segment.id) ? Self.markedVote : before[segment.id] ?? ""
             votes[segment.speaker, default: [:]][old, default: 0] += segment.text.wordCount
         }
+        var newKeys: [String: String] = [:]
         for (key, olds) in votes.sorted(by: { $0.key < $1.key }) {
             guard let best = olds.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }),
                 best.value * 10 >= olds.values.reduce(0, +) * 6
@@ -622,6 +641,7 @@ extension MeetingController {
                 if key != MeetingSegment.me { mergeVoices(id, key, into: MeetingSegment.me) }
                 continue
             }
+            if newKeys[old] == nil { newKeys[old] = key }
             let given = now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old]
             store.updateMeeting(id) {
                 let guessed = $0.details.recognized?.contains(key) == true ? $0.details.speakerNames[key] : nil
@@ -648,7 +668,10 @@ extension MeetingController {
                 teach(given, samples, meeting: id, speaker: key)
             }
         }
-        store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
+        store.updateMeeting(id) {
+            $0.details.markedMine = mine.isEmpty ? nil : mine.sorted()
+            $0.details.done = Self.moved($0.details.done, newKeys, onlyKnown: true)
+        }
         corrections[id] = nil
         return true
     }
