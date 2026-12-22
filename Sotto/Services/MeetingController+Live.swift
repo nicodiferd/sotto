@@ -240,7 +240,6 @@ extension MeetingController {
                 setSpeakerName(id, speaker: speaker, name: answer.name)
             }
         }
-        corrections[id] = nil
     }
 
     /// Cuts the words said at these times out of the lines they are in, for a
