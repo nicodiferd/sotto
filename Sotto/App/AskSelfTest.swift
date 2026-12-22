@@ -242,6 +242,10 @@ extension SelfTest {
         ]
         check("plain short answers are accepted", !short.contains(false), "\(short)")
         check("a voice that is not in the lines is refused", !pass("Speaker 13 said the price is twelve dollars.", [("Dana", "The price is twelve dollars")]))
+        check("a meeting that never mentions the person asked about is no source",
+            !pass("Dana started in January.", [("Dana", "I started in January")], "When does Renata start?")
+                && pass("Renata starts in January.", [("Dana", "Renata starts in January")], "When does Renata start?"))
+        check("what was discussed is about the time only", AskBench.read("What was discussed on Monday?", core).topic.isEmpty)
         check("a not belongs to its own word",
             pass("Dana wants a free trial of two weeks with no credit card.", [("Dana", "I want a free trial, two weeks and no credit card")], "What did Dana think about the trial?")
                 && !pass("Dana wants a free trial with a credit card.", [("Dana", "I want a free trial, two weeks and no credit card")], "What did Dana think about the trial?"))

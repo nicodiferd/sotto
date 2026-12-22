@@ -23,6 +23,8 @@ struct MeetingQuestion: Equatable {
     var others: [Person] = []
     /// Someone who is not in any meeting: there is nothing to answer.
     var stranger: String?
+    /// Names the question is about, also of people who never speak and of places.
+    var about: [String] = []
     /// Names that are also ordinary words, such as "Will" and "Mark".
     var ordinaryNames: Set<String> = []
     /// The words that carry the topic, folded.
@@ -131,6 +133,12 @@ struct MeetingQuestion: Equatable {
             wish = .decided
         }
 
+        let spoken = Set(chain.flatMap { Array(named[$0].range) })
+        about = words.indices.filter { index in
+            index > 0 && capital[index] && !spoken.contains(index) && !Self.idle.contains(words[index]) && words[index].count > 1
+                && !Self.days.contains(words[index]) && !Self.months.contains(words[index])
+        }
+        .map { index in named.first { $0.range.contains(index) }?.people.first?.key ?? words[index] }
         for index in used { words[index] = "" }
         var seen = Set<String>()
         let kept = words.filter { !$0.isEmpty && ($0.count > 1 || $0.first!.isNumber || $0.utf8.count > 1) && !Self.idle.contains($0) }
@@ -179,7 +187,7 @@ struct MeetingQuestion: Equatable {
         this that these those there here not no yes any anyone anybody anything some someone somebody something everyone everybody \
         everything all also just only still yet ever never again now up down out off more most less least very really please s t re ve \
         ll d m don didn doesn isn wasn aren weren hasn haven won meeting meetings call calls know find show give get got go going went \
-        come came make made happen happened come up thing things new one ones time times people person regarding concerning far
+        come came make made happen happened come up thing things new one ones time times people person regarding concerning far discuss discussed discussing discussion
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     static func closest(_ word: String, in names: [String]) -> String? {

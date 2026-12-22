@@ -93,6 +93,17 @@ enum AskCheck {
             guard fits else { return refuse(.wrongPerson) }
         }
 
+        // "When does Renata start?" is not answered by a meeting that never mentions her.
+        if !question.about.isEmpty {
+            let meetings = Set(cited.map(\.hit.item))
+            let there = evidence.lines.filter { meetings.contains($0.hit.item) }.contains { line in
+                let text = [line.text, line.hit.title, line.hit.speaker ?? ""].joined(separator: " ")
+                return SearchText.tokens(text).contains { word in question.about.contains { alike($0, word.text) } }
+                    || key(line).map(question.about.contains) ?? false
+            }
+            guard there else { return refuse(.notSaid) }
+        }
+
         // Who it names. A voice without a name counts as a person of its own.
         let meKey = SearchText.nameKey(SearchItem.me)
         var everyone = people
