@@ -115,6 +115,21 @@ struct VoiceTrack: Codable {
     }
 }
 
+/// One load at a time: whoever asks while it runs waits for the same one. A
+/// second download would delete what the first has so far. A load that failed
+/// can be tried again.
+actor SharedLoad<Value> {
+    private var running: Task<Value, Error>?
+
+    func value(_ load: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        if let running { return try await running.value }
+        let task = Task { try await load() }
+        running = task
+        defer { running = nil }
+        return try await task.value
+    }
+}
+
 /// Tells voices apart by how they sound, on device.
 ///
 /// Who talks when comes from NVIDIA's Nemotron 3 Diarization (up to eight
@@ -129,7 +144,9 @@ actor SpeakerSeparator {
     enum Engine: String, CaseIterable { case nemotron, clustering }
 
     private var models: Nemotron3Models?
+    private let loading = SharedLoad<Nemotron3Models>()
     private var embedder: OfflineDiarizerManager?
+    private let preparing = SharedLoad<OfflineDiarizerManager>()
     private(set) var lastEngine: Engine?
 
     static let config = Nemotron3Config.fast128
@@ -176,7 +193,7 @@ actor SpeakerSeparator {
     private func loadModels() async throws -> Nemotron3Models {
         if let models { return models }
         guard !Practice.isOn else { throw SottoError.message("The practice copy does not load voice models.") }
-        let loaded = try await Nemotron3Models.loadFromHuggingFace(config: Self.config)
+        let loaded = try await loading.value { try await Nemotron3Models.loadFromHuggingFace(config: Self.config) }
         models = models ?? loaded
         return models ?? loaded
     }
@@ -280,9 +297,11 @@ actor SpeakerSeparator {
         let usable = spans.filter { $0.lowerBound < length }.map { $0.lowerBound..<min($0.upperBound, length) }.filter { $0.upperBound - $0.lowerBound > 0.3 }
         guard !usable.isEmpty, !Practice.isOn else { return [] }
         if embedder == nil {
-            let fresh = OfflineDiarizerManager(config: .default)
-            try await fresh.prepareModels()
-            embedder = fresh
+            embedder = try await preparing.value {
+                let fresh = OfflineDiarizerManager(config: .default)
+                try await fresh.prepareModels()
+                return fresh
+            }
         }
         guard let embedder else { return [] }
         let vectors = try await embedder.embedSpans(audioSource: ArrayAudioSampleSource(samples: samples), spans: usable)
