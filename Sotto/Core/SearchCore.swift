@@ -105,7 +105,7 @@ final class SearchCore {
     private struct Name {
         var text: String
         var key: String
-        var words: [UInt32]
+        var words: Doc
     }
 
     private final class Entry {
@@ -114,11 +114,11 @@ final class SearchCore {
         var docs: [String: UInt32]
         /// Each document's `docSpeaker` points in here.
         var speakers: [Name]
-        var context: [UInt32]
+        var context: Doc
         /// Documents for spoken lines in time order.
         var order: [UInt32]
 
-        init(item: SearchItem, docs: [String: UInt32], speakers: [Name], context: [UInt32], order: [UInt32]) {
+        init(item: SearchItem, docs: [String: UInt32], speakers: [Name], context: Doc, order: [UInt32]) {
             self.item = item
             self.docs = docs
             self.speakers = speakers
@@ -133,6 +133,8 @@ final class SearchCore {
     private var docField: [SearchItem.Line.Field] = []
     private var docStart: [Double] = []
     private var docSpeaker: [Int32] = []
+    /// Position within its item, which settles ties the same way every time.
+    private var docPlace: [Int32] = []
     private var freeDocs: [UInt32] = []
     private var entries: [Entry?] = []
     private var freeEntries: [Int32] = []
@@ -185,6 +187,7 @@ final class SearchCore {
         docField = []
         docStart = []
         docSpeaker = []
+        docPlace = []
         freeDocs = []
         entries = []
         freeEntries = []
@@ -275,6 +278,9 @@ final class SearchCore {
             old.speakers.forEach { release($0.words) }
             release(old.context)
         }
+        for (place, line) in item.lines.enumerated() {
+            if let doc = byLine[line.id] { docPlace[Int(doc)] = Int32(place) }
+        }
         var slim = item
         slim.lines = []
         let order = item.lines.filter { $0.field == .spoken }.compactMap { byLine[$0.id] }
@@ -287,6 +293,7 @@ final class SearchCore {
     /// All at once: each word's list is gone through one time, however many go.
     func remove(_ keys: [String]) {
         var gone: [UInt32] = []
+        let before = entryIndex.count
         for key in keys {
             guard let index = entryIndex.removeValue(forKey: key), let entry = entries[Int(index)] else { continue }
             gone.append(contentsOf: entry.docs.values)
@@ -295,6 +302,7 @@ final class SearchCore {
             entries[Int(index)] = nil
             freeEntries.append(index)
         }
+        guard entryIndex.count < before else { return }
         changed()
         remove(gone)
         compact()
@@ -320,6 +328,7 @@ final class SearchCore {
             docField.append(line.field)
             docStart.append(line.start)
             docSpeaker.append(speaker)
+            docPlace.append(0)
         }
         for list in [words, joined] {
             for word in list where postings[Int(word)].last != id { postings[Int(word)].append(id) }
@@ -372,17 +381,17 @@ final class SearchCore {
         return id
     }
 
-    private func hold(_ text: String) -> [UInt32] {
-        guard !text.isEmpty else { return [] }
-        return SearchText.tokens(text).map {
-            let word = intern($0.text)
-            held[Int(word)] += 1
-            return word
-        }
+    private func hold(_ text: String) -> Doc {
+        let layout = SearchText.layout(SearchText.tokens(text))
+        let line = Doc(
+            id: "", text: text, words: layout.words.map { intern($0.text) }, joined: layout.joined.map { intern($0.text) },
+            joints: layout.joints)
+        for word in line.words + line.joined { held[Int(word)] += 1 }
+        return line
     }
 
-    private func release(_ words: [UInt32]) {
-        for word in words {
+    private func release(_ line: Doc) {
+        for word in line.words + line.joined {
             held[Int(word)] -= 1
             dropIfUnused(word)
         }
@@ -639,7 +648,18 @@ final class SearchCore {
                 if several { partial[item, default: []].append(doc) }
                 continue
             }
-            let near = nearMask[index] != 0
+            var close = nearMask[index]
+            if close != 0, several {
+                // The speaker's own name is an exact match, however close the word on the line.
+                let inherited = context(of: index, in: entry, resolved, cache: &contextCache)
+                let answered = close & (inherited.speaker.sure | inherited.item.sure)
+                if answered != 0 {
+                    close &= ~answered
+                    score += Int32(answered.nonzeroBitCount) * 50
+                    reach = .context
+                }
+            }
+            let near = close != 0
             if !near { satisfied.insert(item) }
             score = score / Int32(query.units.count) + bonus(docField[index])
             if several { score += closeness(index, units: query.units.count) }
@@ -652,7 +672,7 @@ final class SearchCore {
         var windows: [UInt32: [UInt32]] = [:]
         // The app alone finds the dictations made in it.
         for index in entries.indices {
-            guard let entry = entries[index], entry.item.source == .dictation, !entry.context.isEmpty,
+            guard let entry = entries[index], entry.item.source == .dictation, !entry.context.words.isEmpty,
                 !satisfied.contains(Int32(index)), let doc = entry.docs["text"] ?? entry.docs["original"],
                 admits(Int(doc), entry, filter: filter, allowed: allowed),
                 context(of: Int(doc), in: entry, resolved, cache: &contextCache).item.sure == full
@@ -689,7 +709,10 @@ final class SearchCore {
             if a.date != b.date { return a.date > b.date }
             if a.start != b.start { return a.start < b.start }
             let (x, y) = (docField[Int(a.doc)].rawValue, docField[Int(b.doc)].rawValue)
-            return x != y ? x < y : a.doc < b.doc
+            if x != y { return x < y }
+            let (p, q) = (docPlace[Int(a.doc)], docPlace[Int(b.doc)])
+            if p != q { return p < q }
+            return entries[Int(docItem[Int(a.doc)])]!.item.key < entries[Int(docItem[Int(b.doc)])]!.item.key
         }
         for one in found {
             let item = docItem[Int(one.doc)]
@@ -819,7 +842,10 @@ final class SearchCore {
             var at = low + step
             while missing > 0, order.indices.contains(at), docSpeaker[Int(order[at])] == docSpeaker[Int(doc)] {
                 if step < 0 { chain.insert(order[at], at: 0) } else { chain.append(order[at]) }
-                missing -= docs[Int(order[at])]?.words.count ?? 0
+                // A joined word can use up several words for one part of the phrase.
+                if let line = docs[Int(order[at])] {
+                    missing -= line.words.isEmpty ? 0 : max(1, line.words.count - line.joints.reduce(0) { $0 + max(0, $1.count - 1) })
+                }
                 at += step
             }
         }
@@ -837,13 +863,12 @@ final class SearchCore {
     private func context(of doc: Int, in entry: Entry, _ resolved: [Resolved], cache: inout [Int32: [Context]])
         -> (item: Context, speaker: Context, all: UInt32)
     {
-        func bits(_ words: [UInt32]) -> Context {
+        func bits(_ line: Doc) -> Context {
             var result = Context()
-            for word in words {
+            for word in line.words + line.joined {
                 result.sure |= answers[Int(word)]
                 result.loose |= hints[Int(word)]
             }
-            let line = Doc(id: "", text: "", words: words, joined: [], joints: [])
             for (unit, meaning) in resolved.enumerated() where result.sure & (1 << UInt32(unit)) == 0 {
                 if meaning.ways.contains(where: { !$0.isNear && $0.parts.count > 1 && !Self.runs($0.parts, in: line).isEmpty }) {
                     result.sure |= 1 << UInt32(unit)
@@ -867,7 +892,7 @@ final class SearchCore {
     {
         let reachable = lines.reduce(inherited) { $0 | mask[Int($1)] }
         guard reachable == full else { return nil }
-        let sorted = lines.sorted { (docStart[Int($0)], $0) < (docStart[Int($1)], $1) }
+        let sorted = lines.sorted { (docStart[Int($0)], docPlace[Int($0)]) < (docStart[Int($1)], docPlace[Int($1)]) }
         var counts = [Int](repeating: 0, count: 32)
         var have = inherited
         func change(_ doc: UInt32, by step: Int) {
@@ -892,7 +917,9 @@ final class SearchCore {
         let window = sorted[best.range]
         let doc = window.max {
             let (a, b) = (mask[Int($0)].nonzeroBitCount, mask[Int($1)].nonzeroBitCount)
-            return a != b ? a < b : points[Int($0)] < points[Int($1)]
+            if a != b { return a < b }
+            let (x, y) = (points[Int($0)], points[Int($1)])
+            return x != y ? x < y : docPlace[Int($0)] > docPlace[Int($1)]
         }!
         return (doc, best.span, window.contains { nearMask[Int($0)] != 0 }, Array(window))
     }
@@ -908,13 +935,18 @@ final class SearchCore {
 
     /// Up to 30 points for words that are together and in the order typed.
     private func closeness(_ doc: Int, units: Int) -> Int32 {
-        guard let words = docs[doc]?.words else { return 0 }
+        guard let line = docs[doc] else { return 0 }
         return withUnsafeTemporaryAllocation(of: Int.self, capacity: units) { last -> Int32 in
             last.initialize(repeating: -1)
             var best = Int.max
             var inOrder = false
-            for (position, word) in words.enumerated() {
+            var joint = 0
+            for (position, word) in line.words.enumerated() {
                 var bits = helps[Int(word)]
+                while joint < line.joints.count, line.joints[joint].at <= position {
+                    bits |= helps[Int(line.joined[joint])]
+                    joint += 1
+                }
                 guard bits != 0 else { continue }
                 while bits != 0 {
                     last[bits.trailingZeroBitCount] = position

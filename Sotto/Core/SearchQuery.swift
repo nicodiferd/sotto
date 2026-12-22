@@ -77,18 +77,26 @@ struct SearchQuery: Hashable {
             if open { (parts[parts.count - 1].prefix, parts[parts.count - 1].open) = (true, true) }
             return Alternative(parts: parts)
         }
-        let plain = phrase.words.map(\.text)
-        // "don't worry" is also "dont worry". "C++" is only ever "C++".
-        var joined = plain.map { [$0] }
-        var isMarked = false
-        for (token, joint) in zip(phrase.joined, phrase.joints) where joint.count > 0 {
-            for index in joint.at..<joint.at + joint.count { joined[index] = [] }
-            joined[joint.at] = [token.text]
-            if token.text.hasSuffix("+") || token.text.hasSuffix("#") { isMarked = true }
+        // "don't e-mail" is also "dont e-mail", "don't email" and "dont email".
+        // "C++" is only ever "C++", never the word "C",
+        // while "1,000+" also finds "1,000".
+        let count = phrase.words.count
+        func isMarked(_ token: SearchText.Token, _ joint: SearchText.Joint) -> Bool {
+            (token.text.last == "+" || token.text.last == "#") && phrase.words[joint.at].text.count <= 2
         }
-        var alternatives = [alternative(joined.flatMap { $0 })]
-        if !phrase.joints.isEmpty, !isMarked { alternatives.append(alternative(plain)) }
-        units.append(Unit(alternatives: alternatives, quoted: true, key: plain.joined()))
+        let marked = Set(zip(phrase.joined, phrase.joints).filter { $0.1.count > 0 && isMarked($0.0, $0.1) }.map(\.1.at))
+        var readings: [[String]] = []
+        func read(_ at: Int, _ words: [String]) {
+            guard readings.count < 16 else { return }
+            guard at < count else { return readings.append(words) }
+            for (token, joint) in zip(phrase.joined, phrase.joints) where joint.at == at && joint.count > 0 {
+                guard isMarked(token, joint) || marked.isDisjoint(with: at..<at + joint.count) else { continue }
+                read(at + joint.count, words + [token.text])
+            }
+            if !marked.contains(at) { read(at + 1, words + [phrase.words[at].text]) }
+        }
+        read(0, [])
+        units.append(Unit(alternatives: readings.map(alternative), quoted: true, key: phrase.words.map(\.text).joined()))
     }
 
     private mutating func addWords(_ text: String, open: Bool) {

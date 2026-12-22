@@ -150,6 +150,12 @@ extension SelfTest {
         check("phrases read joined words both ways",
             finds("\"dont worry\"", ["don't worry", "worry dont"]) == [0] && finds("\"don't worry\"", ["dont worry"]) == [0]
                 && finds("\"1000 dollars\"", ["1,000 dollars"]) == [0] && finds("\"C++ code\"", ["C++ code", "C code"]) == [0])
+        check("phrases mix joined and split words",
+            finds("\"don't e-mail him\"", ["dont e mail him"]) == [0] && finds("\"C++ follow-up\"", ["the C++ follow up", "the C follow up"]) == [0]
+                && finds("\"Objective-C++\"", ["Objective C++", "Objective C"]) == [0]
+                && finds("\"over 1,000+\"", ["over 1,000 people"]) == [0])
+        check("joined words count as close together", finds("dont worry", ["please don't worry", "dont ask if they worry"]).first == 0)
+        check("the speaker's name is exact, whatever the line says", finds("ingrid budget", ["", "Ingred budget"]) == [1])
         check("one letter written in pieces is the same letter",
             finds("\u{D55C}\u{AD6D}", ["\u{D55C}\u{AD6D}\u{C5B4}".decomposedStringWithCanonicalMapping]) == [0])
         check("emoji next to each other are separate words",
@@ -164,6 +170,16 @@ extension SelfTest {
                 speakers: ["s1": "Dana", "s2": "Marek"]))
         let cut = pauses.search(SearchQuery("\"go right now\"")).hits
         check("a phrase over three lines is found", cut.map(\.line) == ["1"] && cut.first?.nearby == ["2", "3"] && cut.first?.highlights.count == 1)
+        pauses.upsert(
+            SearchItem(
+                key: "m:q", source: .meeting, date: day, title: "Jean-Luc sync",
+                lines: [line("5", "yes", 0, "s1"), line("6", "I don't", 4, "s1"), line("7", "know the budget", 6, "s1")],
+                speakers: ["s1": "Jean-Luc Picard"]))
+        check("a contraction does not cut the phrase short", pauses.search(SearchQuery("\"yes I dont know\"")).hits.map(\.line) == ["5"])
+        check("a hyphenated name can be quoted", pauses.search(SearchQuery("\"jean luc picard\" budget")).hits.first?.line == "7")
+        let settled = pauses.revision
+        pauses.remove([String]())
+        check("no change, no new search", pauses.revision == settled)
         let many = SearchCore()
         for index in 0..<8_000 {
             many.upsert(
