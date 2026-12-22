@@ -4,10 +4,20 @@ struct HistoryView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var controller: DictationController
 
-    @State private var query = ""
+    @State var query = ""
     @State private var selection: String?
+    @State private var found = SearchResults()
 
-    private var results: [Dictation] { store.search(query) }
+    private var isSearching: Bool { !SearchQuery(query).isEmpty }
+    /// The matching line of each dictation found, by dictation.
+    private var hits: [String: SearchHit] {
+        Dictionary(found.hits.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    private var results: [Dictation] {
+        guard isSearching else { return store.items }
+        let items = Dictionary(store.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return found.hits.compactMap { items[$0.itemID] }
+    }
 
     var body: some View {
         HSplitView {
@@ -17,12 +27,17 @@ struct HistoryView: View {
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("History")
-        .searchable(text: $query, placement: .toolbar, prompt: "Search everything you have said")
+        .searchable(text: $query, placement: .toolbar, prompt: "Search your dictations")
+        .searches(query, SearchFilter(source: .dictation, onePerItem: true), limit: 500, into: $found)
     }
 
     private var list: some View {
-        Group {
-            if results.isEmpty {
+        let (results, hits) = (results, hits)
+        return Group {
+            if results.isEmpty, isSearching, found.typed != query {
+                // The answer is a moment away: no flash of "No matches".
+                Color.clear
+            } else if results.isEmpty {
                 ContentUnavailableView(
                     query.isEmpty ? "No dictations yet" : "No matches",
                     systemImage: query.isEmpty ? "waveform" : "magnifyingglass",
@@ -32,7 +47,7 @@ struct HistoryView: View {
                             : "Nothing in your history matches \u{201C}\(query)\u{201D}."))
             } else {
                 List(results, selection: $selection) { item in
-                    HistoryRow(item: item).tag(item.id)
+                    HistoryRow(item: item, hit: isSearching ? hits[item.id] : nil).tag(item.id)
                 }
                 .listStyle(.inset)
             }
@@ -41,8 +56,13 @@ struct HistoryView: View {
 
     @ViewBuilder private var detail: some View {
         if let id = selection, let item = store.item(id) {
-            DictationDetail(item: item) { selection = nil }
-                .id(item.id)
+            if isSearching, let hit = hits[id] {
+                FoundDetail(hit: hit, text: query) { selection = nil }
+                    .id(item.id)
+            } else {
+                DictationDetail(item: item) { selection = nil }
+                    .id(item.id)
+            }
         } else {
             ContentUnavailableView(
                 "Select a dictation",
@@ -54,16 +74,19 @@ struct HistoryView: View {
 
 private struct HistoryRow: View {
     let item: Dictation
+    /// The part that matches a search, shown instead of the beginning.
+    var hit: SearchHit?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(preview)
-                .lineLimit(2)
+            Text(hit.map(\.highlighted) ?? AttributedString(preview))
+                .lineLimit(hit == nil ? 2 : 3)
                 .foregroundStyle(item.status == .done ? .primary : .secondary)
             HStack(spacing: 6) {
                 Text(item.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
                 if let app = item.targetApp { Text("· \(app)") }
                 Spacer()
+                if let remark = hit?.remark { Badge(text: remark, color: .secondary) }
                 if item.recovered { Badge(text: "Recovered", color: Theme.accent) }
                 if item.status == .failed { Badge(text: item.error == "Cancelled" ? "Cancelled" : "Failed", color: Theme.warning) }
                 if !item.status.isFinished { Badge(text: "In progress", color: .secondary) }
@@ -82,7 +105,7 @@ private struct HistoryRow: View {
     }
 }
 
-private struct Badge: View {
+struct Badge: View {
     let text: String
     let color: Color
 
@@ -96,18 +119,19 @@ private struct Badge: View {
     }
 }
 
-private struct DictationDetail: View {
+struct DictationDetail: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var controller: DictationController
     @EnvironmentObject private var models: ModelStatus
 
     let item: Dictation
+    var match: MatchFocus?
     let onDelete: () -> Void
     @State private var confirmDelete = false
     @State private var editing = false
 
     var body: some View {
-        ScrollView {
+        MatchScroll(match: match) {
             VStack(alignment: .leading, spacing: 16) {
                 meta
                 if let error = item.error, item.status == .failed {
@@ -115,7 +139,7 @@ private struct DictationDetail: View {
                         .foregroundStyle(Theme.warning)
                 }
                 if let clean = item.cleanText {
-                    TextBlock(title: "Corrected", caption: "What was put on your clipboard", text: clean)
+                    TextBlock(title: "Corrected", caption: "What was put on your clipboard", text: clean, line: "text", match: match)
                 }
                 if !item.rawText.isEmpty {
                     TextBlock(
@@ -123,7 +147,7 @@ private struct DictationDetail: View {
                         caption: item.cleanText == nil
                             ? "Exactly what the speech model heard. This is what was delivered."
                             : "Exactly what the speech model heard, before any correction",
-                        text: item.rawText)
+                        text: item.rawText, line: item.cleanText == nil ? "text" : "original", match: match)
                 }
                 actions
             }
@@ -186,6 +210,9 @@ private struct TextBlock: View {
     let title: String
     let caption: String
     let text: String
+    /// What the index calls this text.
+    let line: String
+    var match: MatchFocus?
     @State private var copied = false
 
     var body: some View {
@@ -209,9 +236,10 @@ private struct TextBlock: View {
                     }
                     .accessibilityLabel("Copy \(title.lowercased()) text")
                 }
-                Text(text)
+                Text(match?.highlighted(text, line: line) ?? AttributedString(text))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .matchAnchors(match?.anchors(in: text, line: line) ?? [])
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

@@ -144,6 +144,7 @@ struct MenuBarContent: View {
         Divider()
 
         Button("Open Sotto") { DashboardWindow.shared.show() }
+        Button("Search…") { DashboardWindow.shared.show(.search) }
         Button("Meetings") { DashboardWindow.shared.show(.meetings) }
         Button("History") { DashboardWindow.shared.show(.history) }
         Button("Settings…") { DashboardWindow.shared.show(.settings) }

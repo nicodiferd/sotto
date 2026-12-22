@@ -8,6 +8,9 @@ enum Theme {
     static let recording = Color(red: 0.95, green: 0.34, blue: 0.33)
     static let success = Color(red: 0.25, green: 0.72, blue: 0.45)
     static let warning = Color.orange
+    /// Behind a word that matches a search, and behind the line being shown.
+    static let match = accent.opacity(0.28)
+    static let matchLine = accent.opacity(0.10)
 
     static let brandGradient = LinearGradient(
         colors: [accentDeep, accent], startPoint: .topLeading, endPoint: .bottomTrailing)

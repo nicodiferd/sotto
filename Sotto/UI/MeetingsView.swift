@@ -5,11 +5,19 @@ struct MeetingsView: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var meetings: MeetingController
 
-    @State private var query = ""
+    @State var query = ""
     @State private var selection: String?
     @State private var planning = false
+    @State private var found = SearchResults()
 
-    private var results: [Meeting] { store.searchMeetings(query) }
+    private var isSearching: Bool { !SearchQuery(query).isEmpty }
+    /// The best matching line of each meeting found, by meeting.
+    private var hits: [String: SearchHit] {
+        Dictionary(found.hits.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    private var results: [Meeting] {
+        isSearching ? found.hits.compactMap { store.meeting($0.itemID) } : store.meetings
+    }
 
     var body: some View {
         HSplitView {
@@ -20,6 +28,7 @@ struct MeetingsView: View {
         }
         .navigationTitle("Meetings")
         .searchable(text: $query, placement: .toolbar, prompt: "Search every meeting")
+        .searches(query, SearchFilter(source: .meeting, onePerItem: true), limit: 500, into: $found)
         .onAppear {
             if selection == nil { selection = meetings.activeID ?? store.meetings.first?.id }
         }
@@ -29,7 +38,8 @@ struct MeetingsView: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
+        let (results, hits) = (results, hits)
+        return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     if meetings.isRecording { meetings.stop() } else { planning = true }
@@ -57,7 +67,10 @@ struct MeetingsView: View {
 
             Divider()
 
-            if results.isEmpty {
+            if results.isEmpty, isSearching, found.typed != query {
+                // The answer is a moment away: no flash of "No matches".
+                Color.clear
+            } else if results.isEmpty {
                 ContentUnavailableView(
                     query.isEmpty ? "No meetings yet" : "No matches",
                     systemImage: query.isEmpty ? "person.2.wave.2" : "magnifyingglass",
@@ -67,7 +80,9 @@ struct MeetingsView: View {
                             : "No meeting matches \u{201C}\(query)\u{201D}."))
             } else {
                 List(results, selection: $selection) { meeting in
-                    MeetingRow(meeting: meeting, live: meeting.id == meetings.activeID, working: meetings.working[meeting.id])
+                    MeetingRow(
+                        meeting: meeting, live: meeting.id == meetings.activeID, working: meetings.working[meeting.id],
+                        hit: isSearching ? hits[meeting.id] : nil)
                         .tag(meeting.id)
                 }
                 .listStyle(.inset)
@@ -77,7 +92,10 @@ struct MeetingsView: View {
 
     @ViewBuilder private var detail: some View {
         if let id = selection, let meeting = store.meeting(id) {
-            if meeting.id == meetings.activeID {
+            if isSearching, let hit = hits[id] {
+                FoundDetail(hit: hit, text: query) { selection = nil }
+                    .id(meeting.id)
+            } else if meeting.id == meetings.activeID {
                 LiveMeeting(meeting: meeting)
                     .id(meeting.id)
             } else {
@@ -97,15 +115,26 @@ private struct MeetingRow: View {
     let meeting: Meeting
     let live: Bool
     let working: String?
+    /// The line that matches a search.
+    var hit: SearchHit?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(meeting.unreadable ? "Encrypted with a different key" : meeting.title)
                 .lineLimit(1)
+            if let hit, hit.field != .title {
+                VStack(alignment: .leading, spacing: 1) {
+                    if let speaker = hit.speaker {
+                        Text("\(speaker), \(formatClock(hit.start))").font(.caption.weight(.semibold))
+                    }
+                    Text(hit.highlighted).font(.callout).lineLimit(3)
+                }
+            }
             HStack(spacing: 6) {
                 Text(meeting.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
                 if !live, meeting.duration > 0 { Text(formatDuration(meeting.duration)) }
                 Spacer()
+                if let remark = hit?.remark { StatusTag(text: remark, color: .secondary) }
                 if live {
                     StatusTag(text: "Recording", color: Theme.recording)
                 } else if working != nil || !meeting.status.isFinished {
@@ -163,6 +192,7 @@ private struct CommitField: View {
 private struct MeetingHeading: View {
     @EnvironmentObject private var meetings: MeetingController
     let meeting: Meeting
+    var match: MatchFocus?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -170,6 +200,7 @@ private struct MeetingHeading: View {
                 .textFieldStyle(.plain)
                 .font(.title2.weight(.semibold))
                 .accessibilityLabel("Meeting title")
+                .matchedField("title", match)
             HStack(spacing: 6) {
                 Text("With")
                     .foregroundStyle(.secondary)
@@ -178,6 +209,7 @@ private struct MeetingHeading: View {
                 }
                 .textFieldStyle(.plain)
                 .accessibilityLabel("People on the call")
+                .matchedField("people", match)
             }
             .font(.callout)
         }
@@ -186,15 +218,17 @@ private struct MeetingHeading: View {
 
 // MARK: While recording
 
-private struct LiveMeeting: View {
+struct LiveMeeting: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var meetings: MeetingController
     let meeting: Meeting
+    /// While a search result is shown, new lines do not scroll it away.
+    var match: MatchFocus?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                MeetingHeading(meeting: meeting)
+                MeetingHeading(meeting: meeting, match: match)
                 Text("When the meeting ends, Sotto tells the voices on the call apart and names the ones it has heard before.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -212,16 +246,23 @@ private struct LiveMeeting: View {
                     systemImage: "waveform",
                     description: Text("Each sentence appears here a moment after it is said."))
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        TranscriptLines(meeting: meeting, turns: turns)
+                if let match {
+                    MatchScroll(match: match, turns: turns) {
+                        TranscriptLines(meeting: meeting, turns: turns, match: match)
                             .padding(20)
-                        Color.clear.frame(height: 1).id("end")
                     }
-                    .onChange(of: turns.last) { _, _ in
-                        proxy.scrollTo("end", anchor: .bottom)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            TranscriptLines(meeting: meeting, turns: turns)
+                                .padding(20)
+                            Color.clear.frame(height: 1).id("end")
+                        }
+                        .onChange(of: turns.last) { _, _ in
+                            proxy.scrollTo("end", anchor: .bottom)
+                        }
+                        .onAppear { proxy.scrollTo("end", anchor: .bottom) }
                     }
-                    .onAppear { proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
         }
@@ -319,6 +360,7 @@ private struct LevelBar: View {
 private struct TranscriptLines: View {
     let meeting: Meeting
     let turns: [Meeting.Turn]
+    var match: MatchFocus?
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 14) {
@@ -332,9 +374,10 @@ private struct TranscriptLines: View {
                         Text(meeting.name(for: turn.speaker))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(turn.speaker == MeetingSegment.me ? Theme.accent : Color.primary)
-                        Text(turn.text)
+                        Text(match?.highlighted(turn) ?? AttributedString(turn.text))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .matchAnchors(match?.anchors(in: turn) ?? [])
                     }
                 }
             }
@@ -345,12 +388,13 @@ private struct TranscriptLines: View {
 
 // MARK: After the call
 
-private struct MeetingDetail: View {
+struct MeetingDetail: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var meetings: MeetingController
     @EnvironmentObject private var models: ModelStatus
 
     let meeting: Meeting
+    var match: MatchFocus?
     let onDelete: () -> Void
     @State private var confirmDelete = false
 
@@ -358,10 +402,10 @@ private struct MeetingDetail: View {
 
     var body: some View {
         let turns = Meeting.turns(segments)
-        ScrollView {
+        MatchScroll(match: match, turns: turns) {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
-                    MeetingHeading(meeting: meeting)
+                    MeetingHeading(meeting: meeting, match: match)
                     Text(metaLine)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -430,7 +474,7 @@ private struct MeetingDetail: View {
                             .help("Write the notes again, for example after naming the speakers")
                         CopyButton(what: "notes") { MeetingsView.plainNotes(text) }
                     }
-                    NotesText(notes: text)
+                    NotesText(notes: text, match: match)
                 }
             }
         } else if !busy {
@@ -533,7 +577,7 @@ private struct MeetingDetail: View {
                 BlockTitle(title: "Transcript", caption: "Exactly what the speech model heard") {
                     CopyButton(what: "transcript") { meeting.transcript(segments, timestamps: true) }
                 }
-                TranscriptLines(meeting: meeting, turns: turns)
+                TranscriptLines(meeting: meeting, turns: turns, match: match)
             }
         }
     }
@@ -556,24 +600,29 @@ extension MeetingsView {
 
 private struct NotesText: View {
     let notes: String
+    var match: MatchFocus?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(MeetingNotes.lines(notes).enumerated()), id: \.offset) { index, line in
-                switch line {
-                case .heading(let text):
-                    Text(text)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.top, index == 0 ? 0 : 8)
-                        .accessibilityAddTraits(.isHeader)
-                case .bullet(let text):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\u{2022}").foregroundStyle(.secondary)
-                        Text(text).frame(maxWidth: .infinity, alignment: .leading)
+                let shown = match?.highlighted(line.text, line: "note:\(index)") ?? AttributedString(line.text)
+                Group {
+                    switch line {
+                    case .heading:
+                        Text(shown)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.top, index == 0 ? 0 : 8)
+                            .accessibilityAddTraits(.isHeader)
+                    case .bullet:
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("\u{2022}").foregroundStyle(.secondary)
+                            Text(shown).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    case .text:
+                        Text(shown).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                case .text(let text):
-                    Text(text).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .id(MatchFocus.anchor("note:\(index)"))
             }
         }
         .textSelection(.enabled)

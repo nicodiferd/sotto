@@ -289,7 +289,7 @@ struct DictionaryView: View {
 
 // MARK: - Editor
 
-private struct TermEditor: View {
+struct TermEditor: View {
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
 

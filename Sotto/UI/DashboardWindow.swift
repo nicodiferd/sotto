@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 
 enum DashboardTab: String, CaseIterable, Identifiable {
-    case home, meetings, history, dictionary, settings
+    case home, search, meetings, history, dictionary, settings
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .home: return "Home"
+        case .search: return "Search"
         case .meetings: return "Meetings"
         case .history: return "History"
         case .dictionary: return "Directory"
@@ -18,6 +19,7 @@ enum DashboardTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .home: return "house"
+        case .search: return "magnifyingglass"
         case .meetings: return "person.2.wave.2"
         case .history: return "clock.arrow.circlepath"
         case .dictionary: return "person.text.rectangle"
@@ -29,6 +31,24 @@ enum DashboardTab: String, CaseIterable, Identifiable {
 @MainActor
 final class DashboardNavigation: ObservableObject {
     @Published var tab: DashboardTab = .home
+    /// Kept here so a search is still there after a look at another tab. In
+    /// memory only: what was searched for is never written down.
+    @Published var searchText = ""
+    @Published var searchKind: SearchFilter.Kind?
+    @Published var searchPerson: String?
+    @Published var searchDates = SearchDates()
+    /// Goes up each time the search field is asked for.
+    @Published var searchRequests = 0
+
+    var searchFilter: SearchFilter {
+        let dates = searchDates.range()
+        return SearchFilter(kind: searchKind, person: searchPerson, from: dates.from, to: dates.to)
+    }
+
+    func openSearch() {
+        tab = .search
+        searchRequests += 1
+    }
 }
 
 /// The one regular window. Sotto shows a Dock icon only while it is open.
@@ -37,16 +57,22 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
     static let shared = DashboardWindow()
 
     private var window: NSWindow?
-    private let navigation = DashboardNavigation()
+    let navigation = DashboardNavigation()
 
     /// The dashboard with every object it observes. Also used by the self
     /// test to render screenshots without showing the window.
     func makeRootView(tab: DashboardTab? = nil) -> some View {
         if let tab { navigation.tab = tab }
+        return environment(DashboardView())
+    }
+
+    /// Gives a screen every object the dashboard's screens observe.
+    func environment(_ view: some View) -> some View {
         let model = AppModel.shared
-        return DashboardView()
+        return view
             .environmentObject(model)
             .environmentObject(model.store)
+            .environmentObject(model.store.index)
             .environmentObject(model.controller)
             .environmentObject(model.meetings)
             .environmentObject(model.settings)
@@ -69,6 +95,8 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             window.setContentSize(NSSize(width: 940, height: 640))
             window.contentMinSize = NSSize(width: 780, height: 520)
             window.isReleasedWhenClosed = false
+            // macOS keeps no copy of the window's contents, search text included.
+            window.isRestorable = false
             window.delegate = self
             window.setFrameAutosaveName("SottoDashboard")
             window.center()
@@ -107,6 +135,7 @@ struct DashboardView: View {
         } detail: {
             switch navigation.tab {
             case .home: HomeView()
+            case .search: SearchView()
             case .meetings: MeetingsView()
             case .history: HistoryView()
             case .dictionary: DictionaryView()
@@ -114,5 +143,11 @@ struct DashboardView: View {
             }
         }
         .tint(Theme.accent)
+        .background {
+            Button("Search Everything") { navigation.openSearch() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
     }
 }
