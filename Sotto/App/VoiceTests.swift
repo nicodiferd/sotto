@@ -572,8 +572,11 @@ enum VoiceTests {
         store.updateMeeting(id) { $0.details.suggestions = [speaker(3) ?? "": NameSuggestion(name: "Goran", reason: .voice)] }
         meetings.rejectSuggestion(id, speaker: speaker(3) ?? "")
 
+        store.updateMeeting(id) { $0.details.done = [DoneTask(text: "send the plan", who: "Ines", at: Date(), speaker: speaker(2))] }
+
         store.saveOwnerVoice(OwnerVoice(samples: (0..<3).map { _ in VoiceSample(print: mine, seconds: 9, source: .dictation) }))
         await meetings.separateAgain(id)
+        check("a ticked item follows its voice to the new key", store.meeting(id)?.details.done?.first?.speaker == speaker(2), "")
         let now = store.meeting(id)
         check("once it is known, the guest is someone else",
             speaker(0) == MeetingSegment.me && speaker(1) != MeetingSegment.me && now?.details.meByVoice == true, "\(speaker(1) ?? "")")

@@ -132,6 +132,10 @@ final class MeetingController: ObservableObject {
     func start() {
         guard !isRecording else { return }
         startProblem = nil
+        guard !Practice.isOn else {
+            startProblem = "The practice copy does not record."
+            return
+        }
         guard models.speech == .ready else {
             startProblem = models.speech.isBusy ? "The speech model is still loading." : "The speech model is not ready."
             return

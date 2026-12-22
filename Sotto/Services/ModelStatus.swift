@@ -46,6 +46,12 @@ final class Permissions: ObservableObject {
     }
 
     func refresh() {
+        if Practice.isOn {
+            // Shown as given so the screens look as usual. Nothing uses them.
+            microphone = .authorized
+            accessibility = true
+            return
+        }
         let mic = AVCaptureDevice.authorizationStatus(for: .audio)
         if mic != microphone { microphone = mic }
         let trusted = AXIsProcessTrusted()
@@ -53,6 +59,7 @@ final class Permissions: ObservableObject {
     }
 
     func requestMicrophone() async -> Bool {
+        guard !Practice.isOn else { return false }
         let granted = await AVCaptureDevice.requestAccess(for: .audio)
         refresh()
         return granted

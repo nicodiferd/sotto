@@ -65,6 +65,10 @@ struct AskEvidence {
         filter.source = .meeting
         if let from = question.from { filter.from = max(from, base.from ?? from) }
         if let to = question.to { filter.to = min(to, base.to ?? to) }
+        if question.isLatest, let newest = latest(question, core, filter), let date = core.lines(of: newest).first?.hit.date {
+            (filter.from, filter.to) = (date, date.addingTimeInterval(0.5))
+            (question.from, question.to) = (filter.from, filter.to)
+        }
 
         // The topic, then the people it names, then words that mean about the same.
         var wanted: [(unit: SearchQuery.Unit, weight: Double)] = question.topic.compactMap { word in
@@ -104,6 +108,15 @@ struct AskEvidence {
         var seeds: [(line: SearchCore.RankedLine, score: Double)] = []
         // "Which problems came up yesterday?": nobody said "problem", but
         // everything that was said yesterday may be one.
+        // Nobody talked about it then, so the month may be the topic itself.
+        if ranked.isEmpty, titled.isEmpty, question.isTimeLoose, !question.topic.isEmpty {
+            var anytime = asked
+            anytime.topic += asked.withoutTime
+            (anytime.from, anytime.to, anytime.time, anytime.isTimeLoose) = (nil, nil, nil, false)
+            var found = find(anytime, in: core, finding: finding, base: base)
+            found.isTimeDropped = true
+            return found
+        }
         let isAboutTime = ranked.isEmpty && question.from != nil && question.speakers.isEmpty && question.others.isEmpty
         if wanted.isEmpty || isAboutTime {
             // Only a person, a time or "what is open": the newest meetings that fit.
@@ -155,7 +168,7 @@ struct AskEvidence {
             // Nothing at that time: the closest lines are from another time.
             if evidence.closest.isEmpty, question.from != nil || question.to != nil {
                 var anytime = question
-                (anytime.from, anytime.to) = (nil, nil)
+                (anytime.from, anytime.to, anytime.isLatest) = (nil, nil, false)
                 evidence.closest = find(anytime, in: core, finding: finding, base: base).closest
             }
             return evidence
@@ -241,9 +254,23 @@ struct AskEvidence {
 
     private static let promises = ["i promise", "i will", "i'll", "i can", "let me", "i would", "i am going to", "i'm going to", "i take", "on me"]
 
+    /// The newest meeting, of the ones with the people and the topic asked about.
+    private static func latest(_ question: MeetingQuestion, _ core: SearchCore, _ filter: SearchFilter) -> String? {
+        let all = core.meetings(filter)
+        let people = question.speakers + question.others
+        let topic = question.topic.compactMap { SearchQuery($0 + " ").units.first.map { ($0, 1.0) } }
+        let about = topic.isEmpty ? nil : Set(core.rank(topic, filter: filter, limit: 2_000).map(\.hit.item))
+        return all.first { key in
+            if let about, !about.contains(key) { return false }
+            return people.isEmpty || core.lines(of: key).contains { line in
+                people.contains { person in line.hit.speaker.map(SearchText.nameKey) == person.key || (line.hit.field == .people && names(line.text, person)) }
+            }
+        } ?? all.first
+    }
+
     static func names(_ text: String, _ person: MeetingQuestion.Person) -> Bool {
         let words = Set(SearchText.tokens(text).map(\.text))
-        return SearchText.tokens(person.name).contains { !$0.joined && words.contains($0.text) }
+        return ([person.name] + person.also).flatMap(SearchText.tokens).contains { !$0.joined && words.contains($0.text) }
     }
 
     /// One endless line would leave no room for any other.

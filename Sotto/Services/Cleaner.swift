@@ -80,7 +80,13 @@ actor Cleaner {
         answering?.cancel()
         container = nil
         loadedModelID = nil
-        let configuration = ModelConfiguration(id: modelID, extraEOSTokens: ["<|im_end|>"])
+        var configuration = ModelConfiguration(id: modelID, extraEOSTokens: ["<|im_end|>"])
+        if Practice.isOn {
+            guard let folder = Practice.modelFolder(modelID) else {
+                throw SottoError.message("The practice copy does not download models.")
+            }
+            configuration = ModelConfiguration(directory: folder, extraEOSTokens: ["<|im_end|>"])
+        }
         let loaded = try await #huggingFaceLoadModelContainer(
             configuration: configuration,
             progressHandler: { update in progress(update.fractionCompleted) })

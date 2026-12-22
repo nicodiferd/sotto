@@ -101,7 +101,8 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             .environmentObject(navigation)
     }
 
-    func show(_ tab: DashboardTab? = nil) {
+    /// `behind` opens it under the other windows and leaves the keyboard alone.
+    func show(_ tab: DashboardTab? = nil, behind: Bool = false) {
         if tab != nil { navigation.pages = [] }
         if tab == .search { navigation.openSearch() } else if let tab { navigation.tab = tab }
         if window == nil {
@@ -110,7 +111,7 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
                 contentRect: NSRect(x: 0, y: 0, width: 940, height: 640),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered, defer: false)
-            window.title = "Sotto"
+            window.title = Practice.isOn ? "Sotto Practice" : "Sotto"
             window.contentViewController = NSHostingController(rootView: root)
             window.setContentSize(NSSize(width: 940, height: 640))
             window.contentMinSize = NSSize(width: 780, height: 520)
@@ -123,6 +124,10 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             self.window = window
         }
         NSApp.setActivationPolicy(.regular)
+        if behind {
+            window?.orderBack(nil)
+            return
+        }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

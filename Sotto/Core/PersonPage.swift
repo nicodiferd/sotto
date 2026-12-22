@@ -38,6 +38,8 @@ struct PersonPage {
         var done: DoneTask?
         /// Said by a voice that may be theirs.
         var isGuess = false
+        /// The voice it belongs to, as the meeting calls it.
+        var speaker: String?
     }
 
     var person: PersonRef
@@ -172,12 +174,40 @@ struct PersonPage {
 
     // MARK: Action items
 
+    /// The same few names come up in every meeting. Each is looked up once.
+    private final class Names {
+        private let book: PeopleBook
+        private var people: [String: PersonRef?] = [:]
+        private var keys: [String: String] = [:]
+        private var firsts: [String: String] = [:]
+        var owner: PersonRef { book.owner }
+
+        init(_ book: PeopleBook) { self.book = book }
+
+        func person(named name: String) -> PersonRef? {
+            if let known = people[name] { return known }
+            let found = book.person(named: name)
+            people[name] = .some(found)
+            return found
+        }
+        func key(_ name: String) -> String {
+            if let known = keys[name] { return known }
+            keys[name] = SearchText.nameKey(name)
+            return keys[name]!
+        }
+        func first(_ name: String) -> String {
+            if let known = firsts[name] { return known }
+            firsts[name] = PersonPage.first(name)
+            return firsts[name]!
+        }
+    }
+
     /// Everyone in one meeting, to tell who a name in its notes means.
     private struct Room {
         private var people: [(ref: PersonRef, names: [String])] = []
-        private let book: PeopleBook
+        private let book: Names
 
-        init(_ meeting: Meeting, _ voices: [SearchCore.Voice], _ book: PeopleBook) {
+        init(_ meeting: Meeting, _ voices: [SearchCore.Voice], _ book: Names) {
             self.book = book
             // The user is in every meeting, by their real name too.
             people = [(book.owner, [SearchItem.me, book.owner.name])]
@@ -189,12 +219,12 @@ struct PersonPage {
 
         /// A bare first name is whoever here has it, and nobody when two do.
         func person(_ name: String) -> PersonRef? {
-            let key = SearchText.nameKey(name)
-            let same = people.filter { $0.names.contains { SearchText.nameKey($0) == key } }
+            let key = book.key(name)
+            let same = people.filter { $0.names.contains { book.key($0) == key } }
             if same.count == 1 { return same[0].ref }
-            let parts = SearchText.tokens(name).filter { !$0.joined }
-            if parts.count == 1 {
-                let named = people.filter { $0.names.contains { PersonPage.first($0) == parts[0].text } }
+            // One word: its key is the word itself.
+            if book.first(name) == key {
+                let named = people.filter { $0.names.contains { book.first($0) == key } }
                 if !named.isEmpty { return named.count == 1 ? named[0].ref : nil }
             }
             return book.person(named: name)
@@ -214,53 +244,73 @@ struct PersonPage {
     private static func tasks(
         _ person: PersonRef, _ book: PeopleBook, _ keys: Set<String>, meetings: [Meeting], voices: [String: [SearchCore.Voice]], core: SearchCore
     ) -> [Task] {
+        let names = Names(book)
         var tasks: [Task] = []
+        /// Every word of their names, to pass over meetings that have nothing of theirs.
+        let own = Set((book.names(of: person) + (person.isMe ? [SearchItem.me, book.owner.name] : [])).flatMap { SearchText.tokens($0).map(\.text) })
         for meeting in meetings where !meeting.unreadable {
             let key = "m:" + meeting.id
             let speakers = voices[key] ?? []
-            let room = Room(meeting, speakers, book)
             let done = meeting.details.done ?? []
             let isHere = speakers.contains { keys.contains($0.key) || $0.guess.map { keys.contains(SearchText.nameKey($0)) } ?? false }
+            let notes = core.notes(of: key)
+            guard isHere || !done.isEmpty || notes.contains(where: { note in
+                note.text.firstIndex(of: ":").map { end in SearchText.tokens(String(note.text[..<end])).contains { own.contains($0.text) } } ?? false
+            }) else { continue }
+            let room = Room(meeting, speakers, names)
             func isTheirs(_ name: String) -> Bool { room.person(name)?.id == person.id }
+            /// The one voice of whoever a name in the notes means.
+            func voice(of name: String) -> String? {
+                guard let who = room.person(name) else { return speakers.first { $0.name == name && $0.lines > 0 }?.speaker }
+                let same = speakers.filter { $0.lines > 0 && names.person(named: $0.name)?.id == who.id }
+                return same.count == 1 ? same[0].speaker : nil
+            }
 
             // Everyone's, because a tick has to find its own among all of them.
             var all: [(task: Task, owners: [String])] = []
             var section = ""
-            for (line, text) in core.notes(of: key) {
+            for (line, text) in notes {
                 if AskEvidence.sections.contains(text.lowercased()) { section = text.lowercased(); continue }
                 guard section == "action items", let colon = text.firstIndex(of: ":"), text.distance(from: text.startIndex, to: colon) <= 60 else { continue }
                 let owners = owners(String(text[..<colon]))
                 let what = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                 guard !owners.isEmpty, !what.isEmpty else { continue }
+                let who = owners.first(where: isTheirs) ?? owners[0]
                 all.append(
                     (Task(
-                        id: "\(meeting.id)/\(line)", text: what, who: owners.first(where: isTheirs) ?? owners[0], origin: .notes, date: meeting.createdAt,
-                        title: meeting.title, meetingID: meeting.id, hit: core.hit(item: key, line: line)), owners))
+                        id: "\(meeting.id)/\(line)", text: what, who: who, origin: .notes, date: meeting.createdAt,
+                        title: meeting.title, meetingID: meeting.id, hit: core.hit(item: key, line: line), speaker: voice(of: who)), owners))
             }
             let listed = all
             if isHere || !done.isEmpty {
-                for voice in speakers where done.isEmpty ? keys.contains(voice.key) || voice.guess.map({ keys.contains(SearchText.nameKey($0)) }) ?? false : true {
+                // Two voices can have the same name. Their lines come together.
+                var heard = Set<String>()
+                for voice in speakers where heard.insert(voice.name).inserted && (done.isEmpty ? keys.contains(voice.key) || voice.guess.map({ keys.contains(SearchText.nameKey($0)) }) ?? false : true) {
+                    let id = names.person(named: voice.name)?.id
                     for (line, text) in core.spoken(in: key, by: voice.name) where isPromise(text) {
                         // What the notes already list for them is not said twice.
                         if listed.contains(where: { note in
-                            note.owners.contains { room.person($0)?.id == book.person(named: voice.name)?.id } && DoneTask(text: note.task.text, who: "", at: .distantPast).matches(text)
+                            id != nil && note.owners.contains { room.person($0)?.id == id } && DoneTask(text: note.task.text, who: "", at: .distantPast).matches(text)
                         }) { continue }
                         all.append(
                             (Task(
                                 id: "\(meeting.id)/\(line)", text: text, who: voice.name, origin: .words, date: meeting.createdAt, title: meeting.title,
-                                meetingID: meeting.id, hit: core.hit(item: key, line: line), isGuess: !keys.contains(voice.key)), [voice.name]))
+                                meetingID: meeting.id, hit: core.hit(item: key, line: line), isGuess: !keys.contains(voice.key), speaker: voice.speaker), [voice.name]))
                     }
                 }
             }
 
             var left = done
-            /// Who a tick belongs to now: the voice it was made for, or the name.
-            func people(_ tick: DoneTask) -> Set<String> {
-                let names = tick.speaker.map { [meeting.name(for: $0)] } ?? owners(tick.who)
-                return Set(names.compactMap { room.person($0)?.id })
+            /// Whoever has the voice a tick was made for. nil when that voice says nothing here any more.
+            func holder(_ tick: DoneTask) -> Set<String>? {
+                guard let speaker = tick.speaker, let voice = speakers.first(where: { $0.speaker == speaker && $0.lines > 0 }) else { return nil }
+                return room.person(voice.name).map { [$0.id] }
             }
+            func named(_ tick: DoneTask) -> Set<String> { Set(owners(tick.who).compactMap { room.person($0)?.id }) }
             let holders = Dictionary(all.map { ($0.task.id, Set($0.owners.compactMap { room.person($0)?.id })) }, uniquingKeysWith: { first, _ in first })
-            func isSamePerson(_ tick: DoneTask, _ task: Task) -> Bool { !people(tick).isDisjoint(with: holders[task.id] ?? []) }
+            func isVoice(_ tick: DoneTask, _ task: Task) -> Bool { !(holder(tick) ?? []).isDisjoint(with: holders[task.id] ?? []) }
+            /// The notes may not have caught up with a corrected name yet.
+            func isName(_ tick: DoneTask, _ task: Task) -> Bool { !named(tick).isDisjoint(with: holders[task.id] ?? []) }
             func give(_ fits: (DoneTask, Task) -> Bool, onlyOne: Bool = false) {
                 for index in all.indices where all[index].task.done == nil {
                     let ticks = left.indices.filter { fits(left[$0], all[index].task) }
@@ -272,10 +322,24 @@ struct PersonPage {
                     all[index].task.done = left.remove(at: tick)
                 }
             }
-            func line(_ task: Task) -> String? { task.origin == .words ? task.hit?.line : nil }
-            give { $0.line != nil && $0.line == line($1) }
-            give { $0.text == $1.text && isSamePerson($0, $1) }
-            give({ $0.matches($1.text) && isSamePerson($0, $1) }, onlyOne: true)
+            give { $0.line != nil && $0.line == $1.hit?.line && $0.text == $1.text }
+            // A line that was cut where the speaker changes: the tick goes with
+            // every promise that was in it, whoever turned out to say it.
+            for tick in left where tick.line != nil {
+                let whole = Self.plain(tick.text)
+                let pieces = all.indices.filter { index in
+                    let piece = Self.plain(all[index].task.text)
+                    return all[index].task.origin == .words && all[index].task.done == nil && piece.count >= 3 && piece.count < whole.count
+                        && (0...(whole.count - piece.count)).contains { whole[$0..<$0 + piece.count].elementsEqual(piece) }
+                }
+                guard !pieces.isEmpty else { continue }
+                for index in pieces { all[index].task.done = tick }
+                left.removeAll { $0 == tick }
+            }
+            give { $0.text == $1.text && isVoice($0, $1) }
+            give { $0.text == $1.text && isName($0, $1) }
+            give({ $0.matches($1.text) && isVoice($0, $1) }, onlyOne: true)
+            give({ $0.matches($1.text) && isName($0, $1) }, onlyOne: true)
 
             for (task, owners) in all {
                 if task.origin == .notes {
@@ -288,7 +352,7 @@ struct PersonPage {
             // Ticked off, and gone from the notes since: still done, and on the
             // page of whoever that voice belongs to now.
             for (index, old) in left.enumerated() {
-                guard people(old).contains(person.id) else { continue }
+                guard (holder(old) ?? named(old)).contains(person.id) else { continue }
                 tasks.append(
                     Task(
                         id: "\(meeting.id)/done/\(index)", text: old.text, who: old.who, origin: .notes, date: meeting.createdAt, title: meeting.title,
@@ -299,8 +363,10 @@ struct PersonPage {
     }
 
     private static let promise = try! NSRegularExpression(
-        pattern: #"\b(i will|i'll|i\u2019ll|i promise|i am going to|i'm going to|i\u2019m going to|i can take (that|this|it)|let me (check|find|ask|send|look|write|call))\b(?!\s+(\w+\s+)?(not|never|be|say|tell you|admit|have to go|see you|let you|pass)\b)"#,
+        pattern: #"\b(i will|i'll|i\u2019ll|i promise|i am going to|i'm going to|i\u2019m going to|i can take (that|this|it)|let me (check|find|ask|send|look|write|call))\b(?!\s+(\w+\s+)?(not|never|be|say|tell you|admit|have to go|see|have lunch|let you|pass on)\b)"#,
         options: .caseInsensitive)
+
+    private static func plain(_ text: String) -> [String] { SearchText.tokens(text).filter { !$0.joined }.map(\.text) }
 
     /// Before "I will" these make it no promise: "if I will", "he said I will".
     private static let doubts: Set<String> = [
@@ -326,7 +392,10 @@ struct PersonPage {
             guard !sentence.isAsked, let match = promise.firstMatch(in: sentence.text, range: NSRange(sentence.text.startIndex..., in: sentence.text)),
                 let place = Range(match.range, in: sentence.text)
             else { return false }
-            return !SearchText.tokens(String(sentence.text[..<place.lowerBound])).suffix(8).contains { doubts.contains($0.text) }
+            // Only what is said right before it: "it is not ready, so I will fix it".
+            let before = SearchText.tokens(String(sentence.text[..<place.lowerBound].split(separator: ",").last ?? "")).map(\.text)
+            let near = before.split(omittingEmptySubsequences: false, whereSeparator: { ["so", "but", "and", "because", "then"].contains($0) }).last ?? []
+            return !near.suffix(8).contains(where: doubts.contains)
         }
     }
 }

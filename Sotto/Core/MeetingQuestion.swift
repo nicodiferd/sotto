@@ -12,6 +12,8 @@ struct MeetingQuestion: Equatable {
         var name: String
         /// What was typed, when it was spelled another way.
         var typed: String?
+        /// Other names the lines may use for them.
+        var also: [String] = []
     }
 
     var text: String
@@ -37,6 +39,8 @@ struct MeetingQuestion: Equatable {
     /// The time was a bare month or weekday, which may be what the question is
     /// about ("a launch in March") and not when it was talked about.
     var isTimeLoose = false
+    /// Only the newest meeting: "in the last meeting".
+    var isLatest = false
     /// The same question with those words as its topic.
     var withoutTime: [String] = []
 
@@ -57,6 +61,10 @@ struct MeetingQuestion: Equatable {
             used.formUnion(found.words)
             if found.isLoose { withoutTime = found.words.sorted().map { words[$0] }.filter { !Self.idle.contains($0) } }
         }
+
+        // "Who made the last call" is about a decision.
+        isLatest = zip(words, words.dropFirst()).contains { ["last", "latest"].contains($0.0) && ["meeting", "call", "sync"].contains($0.1) } && !words.contains("made")
+            || text.lowercased().contains("most recent meeting")
 
         // Names: the longest first, so "Dana Jones" is not Dana Smith.
         let names = people.map { person in (person: person, parts: SearchText.tokens(person.name).filter { !$0.joined }.map(\.text)) }
@@ -129,7 +137,7 @@ struct MeetingQuestion: Equatable {
             wish = .open
         } else if words.contains(where: Self.taskWords.contains) || lower.contains("take on") || lower.contains("taken on") {
             wish = .tasks
-        } else if words.contains(where: Self.changeWords.contains) || lower.contains("over time") || lower.contains("used to be") {
+        } else if words.contains(where: Self.changeWords.contains) || lower.contains("over time") || lower.contains("used to be") || words.last == "before" {
             wish = .changed
         } else if words.contains(where: Self.decisionWords.contains) {
             wish = .decided
@@ -140,7 +148,12 @@ struct MeetingQuestion: Equatable {
             index > 0 && capital[index] && !spoken.contains(index) && !Self.idle.contains(words[index]) && words[index].count > 1
                 && !Self.days.contains(words[index]) && !Self.months.contains(words[index])
         }
-        .map { index in named.first { $0.range.contains(index) }?.people.first?.key ?? words[index] }
+        .filter { index in
+            // People, not "Q3", "CEO" or a street.
+            named.contains { $0.range.contains(index) }
+                || (words[index].count >= 3 && words[index].allSatisfy(\.isLetter) && raw(index).dropFirst().contains(where: \.isLowercase) && !isOrdinary(words[index]))
+        }
+        .map { words[$0] }
         for index in used { words[index] = "" }
         var seen = Set<String>()
         let kept = words.filter { !$0.isEmpty && ($0.count > 1 || $0.first!.isNumber || $0.utf8.count > 1) && !Self.idle.contains($0) }
@@ -155,7 +168,7 @@ struct MeetingQuestion: Equatable {
     }
 
     /// Nothing to look for: "what did they say?"
-    var isEmpty: Bool { topic.isEmpty && speakers.isEmpty && others.isEmpty && from == nil && wish == .said }
+    var isEmpty: Bool { topic.isEmpty && speakers.isEmpty && others.isEmpty && from == nil && !isLatest && wish == .said }
 
     // MARK: Words
 
@@ -190,7 +203,7 @@ struct MeetingQuestion: Equatable {
         this that these those there here not no yes any anyone anybody anything some someone somebody something everyone everybody \
         everything all also just only still yet ever never again now up down out off more most less least very really please s t re ve \
         ll d m don didn doesn isn wasn aren weren hasn haven won meeting meetings call calls know find show give get got go going went \
-        come came make made happen happened come up thing things new one ones time times people person regarding concerning far discuss discussed discussing discussion
+        come came make made happen happened come up thing things new one ones time times last latest people person regarding concerning far discuss discussed discussing discussion
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 
     static func closest(_ word: String, in names: [String]) -> String? {
@@ -320,6 +333,11 @@ struct MeetingQuestion: Equatable {
                 }
                 var last = index + (dayOfMonth == nil ? 0 : 1) + (year == nil ? 0 : 1)
                 var to = add(dayOfMonth == nil ? .month : .day, 1, from)
+                // "from October to December" is all of it.
+                if before == "from", after == "to", let other = months.firstIndex(of: second) {
+                    guard other > number else { continue }
+                    return Span(from: from, to: add(.month, other - number, to), title: title(from, add(.month, other - number, to)), words: Set(index - 1...index + 2), isLoose: true)
+                }
                 // "in October and November"
                 if dayOfMonth == nil, year == nil, after == "and", let other = months.firstIndex(of: second), other > number {
                     to = add(.month, other - number, to)

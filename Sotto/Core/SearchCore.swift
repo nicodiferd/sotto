@@ -125,6 +125,8 @@ final class SearchCore {
         var words: Doc
         var guess: String?
         var guessKey: String?
+        /// "me", "s1": what the meeting calls the voice.
+        var speaker = ""
     }
 
     private final class Entry {
@@ -271,7 +273,7 @@ final class SearchCore {
         for (key, name) in item.speakers.sorted(by: { $0.key < $1.key }) {
             slots[key] = Int32(speakers.count)
             speakers.append(Name(text: name, key: SearchText.nameKey(name), words: hold(name), guess: item.guesses[key],
-                guessKey: item.guesses[key].map(SearchText.nameKey)))
+                guessKey: item.guesses[key].map(SearchText.nameKey), speaker: key))
         }
 
         var kept = old?.docs ?? [:]
@@ -840,6 +842,8 @@ final class SearchCore {
 
     /// One voice of a meeting: the name shown, how much it says and where it starts.
     struct Voice {
+        /// "me", "s1": what the meeting calls it.
+        var speaker: String
         var name: String
         var key: String
         var guess: String?
@@ -853,7 +857,7 @@ final class SearchCore {
         found.reserveCapacity(entryIndex.count)
         for entry in entries {
             guard let entry, entry.item.source == .meeting else { continue }
-            var voices = entry.speakers.map { Voice(name: $0.text, key: $0.key, guess: $0.guess) }
+            var voices = entry.speakers.map { Voice(speaker: $0.speaker, name: $0.text, key: $0.key, guess: $0.guess) }
             for doc in entry.order {
                 let speaker = Int(docSpeaker[Int(doc)])
                 guard speaker >= 0 else { continue }

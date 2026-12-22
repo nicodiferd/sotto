@@ -44,6 +44,7 @@ enum MacSurvey {
         ],
         brewPrefixes: [URL] = [URL(fileURLWithPath: "/opt/homebrew"), URL(fileURLWithPath: "/usr/local")]
     ) -> [String: Software] {
+        guard !Practice.isOn else { return [:] }
         var found: [String: Software] = [:]
         func note(_ raw: String, _ change: (inout Software) -> Void) {
             let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)

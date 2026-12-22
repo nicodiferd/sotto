@@ -56,6 +56,7 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: Paths.root)
             return failures == 0 ? 0 : 1
         }
+        check("practice mode is only for the copy", !Practice.isOn && !Practice.isPractice("app.sotto.Sotto") && !Practice.isPractice(nil) && Practice.isPractice("app.sotto.practice"))
         vaultChecks(model.vault)
         storeChecks(model)
         journalChecks(model.vault)

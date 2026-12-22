@@ -5,7 +5,7 @@ import ApplicationServices
 /// app the user is typing in.
 @MainActor
 enum OutputService {
-    static var canPaste: Bool { AXIsProcessTrusted() }
+    static var canPaste: Bool { !Practice.isOn && AXIsProcessTrusted() }
 
     static func copy(_ text: String) {
         let pasteboard = NSPasteboard.general
@@ -39,6 +39,7 @@ enum OutputService {
 
     /// Shows the macOS prompt that sends the user to the Accessibility pane.
     static func requestAccessibility() {
+        guard !Practice.isOn else { return }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
@@ -56,6 +57,6 @@ enum OutputService {
     }
 
     private static func open(_ string: String) {
-        if let url = URL(string: string) { NSWorkspace.shared.open(url) }
+        if !Practice.isOn, let url = URL(string: string) { NSWorkspace.shared.open(url) }
     }
 }

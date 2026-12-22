@@ -12,6 +12,7 @@ enum AudioDevices {
 
     /// Every device that can record, in the order macOS lists them.
     static func inputs() -> [Input] {
+        guard !Practice.isOn else { return [] }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
             mScope: kAudioObjectPropertyScopeGlobal,

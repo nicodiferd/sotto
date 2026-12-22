@@ -67,6 +67,11 @@ final class AppSettings: ObservableObject {
 
     /// The self test keeps its own settings, so a test run never changes the user's.
     private let defaults: UserDefaults = {
+        if Practice.isOn {
+            // The copy's own preferences, new on every launch.
+            UserDefaults.standard.removePersistentDomain(forName: Practice.bundleID)
+            return .standard
+        }
         guard CommandLine.arguments.contains("--selftest"), let scratch = UserDefaults(suiteName: "app.sotto.selftest")
         else { return .standard }
         scratch.removePersistentDomain(forName: "app.sotto.selftest")
@@ -191,12 +196,14 @@ final class AppSettings: ObservableObject {
     }
 
     var projectsFolder: URL {
+        if Practice.isOn { return Paths.root.appendingPathComponent("projects", isDirectory: true) }
         if !projectsFolderPath.isEmpty { return URL(fileURLWithPath: projectsFolderPath, isDirectory: true) }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Developer", isDirectory: true)
     }
 
     var backupFolder: URL {
-        backupFolderPath.isEmpty ? Paths.defaultBackupDir : URL(fileURLWithPath: backupFolderPath, isDirectory: true)
+        // The copy's backups never land among, or replace, the user's.
+        Practice.isOn || backupFolderPath.isEmpty ? Paths.defaultBackupDir : URL(fileURLWithPath: backupFolderPath, isDirectory: true)
     }
 
     /// Remembers that a polish model finished downloading, so later launches

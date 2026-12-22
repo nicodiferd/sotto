@@ -94,6 +94,10 @@ final class VoiceReading: ObservableObject {
     private var closed = false
 
     func start(_ model: AppModel) {
+        guard !Practice.isOn else {
+            phase = .problem("The practice copy does not record.")
+            return
+        }
         guard !model.controller.isRecording, !model.meetings.isRecording else {
             phase = .problem("Finish the recording that is running first.")
             return

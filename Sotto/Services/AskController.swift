@@ -116,11 +116,14 @@ final class AskController: ObservableObject {
 
     private func run(_ id: UUID, _ text: String, filter: SearchFilter, now: Date) async {
         var people = await store.index.people().filter { !$0.isPlaceholder }.map { MeetingQuestion.Person(key: $0.id, name: $0.name) }
+        // The user may ask about themselves by name.
+        let own = settings.meetingName.trimmingCharacters(in: .whitespaces)
+        if !own.isEmpty, let me = people.first(where: { $0.key == SearchText.nameKey(SearchItem.me) }) { people.append(.init(key: me.key, name: own)) }
         // Someone renamed in the Directory is asked about by the new name.
         let book = PeopleBook(terms: store.terms, ownName: settings.meetingName)
-        for person in people {
+        for person in people where person.key != SearchText.nameKey(SearchItem.me) {
             guard let known = book.person(named: person.name), !known.isMe, SearchText.nameKey(known.name) != person.key else { continue }
-            people.append(.init(key: person.key, name: known.name))
+            people.append(.init(key: person.key, name: known.name, also: [person.name]))
         }
         let words = SearchText.tokens(text).map(\.text)
         let known = await store.index.known(words)
@@ -135,7 +138,7 @@ final class AskController: ObservableObject {
         if let stranger = question.stranger {
             return finish(id) { $0.nothing = "Nobody called \(stranger) says anything in your meetings." }
         }
-        if evidence.isEmpty { return finish(id) { $0.nothing = Self.nothing(question) } }
+        if evidence.isEmpty { return finish(id) { $0.nothing = Self.nothing(question, isTimeDropped: evidence.isTimeDropped) } }
         if let reason = missingModel { return finish(id) { $0.phase = .withoutModel(reason) } }
 
         for _ in 0..<200 {
@@ -155,7 +158,7 @@ final class AskController: ObservableObject {
                 ) { statement in
                     await self.show(statement, id)
                 }
-                return finish(id) { if run.statements.isEmpty { $0.nothing = Self.nothing(question) } }
+                return finish(id) { if run.statements.isEmpty { $0.nothing = Self.nothing(question, isTimeDropped: evidence.isTimeDropped) } }
             } catch is Cleaner.GaveWay {
                 change(id) { $0.phase = .waiting }
                 try? await Task.sleep(nanoseconds: 300_000_000)
@@ -220,22 +223,44 @@ final class AskController: ObservableObject {
 
     static func understood(_ question: MeetingQuestion, isTimeDropped: Bool = false) -> String? {
         var parts: [String] = []
-        if !question.speakers.isEmpty { parts.append("Said by " + question.speakers.map(\.name).joined(separator: " or ")) }
+        if !question.speakers.isEmpty { parts.append("Said by " + Self.names(question.speakers).joined(separator: " or ")) }
+        if question.isLatest { parts.append(parts.isEmpty ? "The last meeting" : "the last meeting") }
         if let time = question.time, !isTimeDropped { parts.append(parts.isEmpty ? "Meetings \(time)" : "meetings \(time)") }
         let renamed = question.others.filter { $0.typed != nil && SearchText.fold($0.typed!) != SearchText.fold($0.name) }
         for person in renamed { parts.append("\(person.typed ?? "") read as \(person.name)") }
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    static func nothing(_ question: MeetingQuestion) -> String {
-        if !question.speakers.isEmpty {
-            let who = question.speakers.map { $0.key == SearchText.nameKey(SearchItem.me) ? "you" : $0.name }.joined(separator: " or ")
-            return question.time.map { "No line by \(who) in meetings \($0) answers this." } ?? "No line by \(who) answers this."
+    /// Each person once, by the name they have now.
+    private static func names(_ people: [MeetingQuestion.Person]) -> [String] {
+        var found: [(key: String, name: String)] = []
+        for person in people {
+            if let at = found.firstIndex(where: { $0.key == person.key }) {
+                if !person.also.isEmpty { found[at].name = person.name }
+            } else {
+                found.append((person.key, person.name))
+            }
         }
-        return question.time.map { "No meeting \($0) answers this." } ?? "Your meetings do not answer this."
+        return found.map(\.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    static func nothing(_ question: MeetingQuestion, isTimeDropped: Bool = false) -> String {
+        let time = question.isLatest ? "in the last meeting" : isTimeDropped ? nil : question.time.map { "in meetings \($0)" }
+        if !question.speakers.isEmpty {
+            let me = SearchText.nameKey(SearchItem.me)
+            let who = names(question.speakers.map { $0.key == me ? .init(key: me, name: "you") : $0 }).joined(separator: " or ")
+            return "No line by \(who)\(time.map { " \($0)" } ?? "") answers this."
+        }
+        if question.isLatest { return "Your last meeting does not answer this." }
+        return isTimeDropped || question.time == nil ? "Your meetings do not answer this." : "No meeting \(question.time ?? "") answers this."
     }
 
     // MARK: Staying true
+
+    /// "Dana Jones" has "Dana" in it: renamed, not somebody else.
+    private static func contains(_ name: String, _ part: String) -> Bool {
+        Set(SearchText.tokens(part).map(\.text)).isSubset(of: Set(SearchText.tokens(name).map(\.text)))
+    }
 
     /// Deleted and rewritten lines take the statements that rest on them along.
     /// Renamed meetings and speakers are shown by their new names.
@@ -254,6 +279,13 @@ final class AskController: ObservableObject {
             guard let lines = now[hit.id], var line = lines.first else { return nil }
             var hit = hit
             if lines.count > 1 {
+                // Said to be by one person, and a part of it was somebody else's.
+                let used = lines.filter { AskCheck.shares($0, with: statement) }
+                if let other = used.first(where: { $0.speaker != hit.speaker }), used.count > 1, let name = hit.speaker,
+                    AskEvidence.names(statement, .init(key: "", name: name)) {
+                    (hit, renamed) = (other, true)
+                    return hit
+                }
                 line = AskCheck.closest(to: statement.isEmpty ? hit.snippet : statement, among: lines)
                 (hit, renamed) = (line, true)
                 return hit
@@ -270,17 +302,27 @@ final class AskController: ObservableObject {
         current.statements = current.statements.compactMap { statement in
             let sources = statement.sources.compactMap { refreshed($0, for: statement.text) }
             guard sources.count == statement.sources.count else { return nil }
-            // "Dana said ..." when the line turns out to be somebody else's.
-            for (old, new) in zip(statement.sources, sources) where old.speaker != new.speaker {
-                if let name = old.speaker, AskEvidence.names(statement.text, .init(key: "", name: name)) { return nil }
+            var text = statement.text
+            // One voice whose lines turned out to be two people's is neither of them.
+            let now = Dictionary(grouping: zip(statement.sources, sources), by: { $0.0.speaker }).mapValues { Set($0.map(\.1.speaker)) }
+            for (old, new) in now where new.count > 1 {
+                if let old, AskEvidence.names(text, .init(key: "", name: old)) { return nil }
             }
-            // The same for a guess that was turned down, or was somebody else.
             for (old, new) in zip(statement.sources, sources) {
-                guard let guess = old.guess, new.guess != guess, new.speaker.map(SearchText.nameKey) != SearchText.nameKey(guess) else { continue }
-                if AskEvidence.names(statement.text, .init(key: "", name: guess)) { return nil }
+                if let name = old.speaker, new.speaker != name {
+                    if SearchIndex.Person(id: "", name: name).isPlaceholder {
+                        // "Speaker 2 wants ..." goes on with the name that voice has now.
+                        text = text.replacingOccurrences(of: "\\b\(NSRegularExpression.escapedPattern(for: name))\\b", with: NSRegularExpression.escapedTemplate(for: new.speaker ?? name), options: .regularExpression)
+                    } else if AskEvidence.names(text, .init(key: "", name: name)), !Self.contains(new.speaker ?? "", name) {
+                        // "Dana said ..." when the line turns out to be somebody else's.
+                        return nil
+                    }
+                }
+                // The same for a guess that was turned down, or was somebody else.
+                if let guess = old.guess, new.guess != guess, !Self.contains(new.speaker ?? "", guess), AskEvidence.names(text, .init(key: "", name: guess)) { return nil }
             }
             var statement = statement
-            statement.sources = sources
+            (statement.sources, statement.text) = (sources, text)
             statement.isUnnamed = sources.contains {
                 $0.guess != nil || $0.speaker.map { SearchIndex.Person(id: "", name: $0).isPlaceholder } ?? false
             }

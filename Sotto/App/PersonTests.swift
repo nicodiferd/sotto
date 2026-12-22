@@ -6,7 +6,7 @@ extension SelfTest {
     /// Meetings that have the hard cases: two people called Dana, a guess, a
     /// rename, someone only invited, and notes that list action items.
     @discardableResult
-    private static func addPeopleMeetings(_ store: Store) -> [String: String] {
+    static func addPeopleMeetings(_ store: Store) -> [String: String] {
         var ids: [String: String] = [:]
         func add(
             _ title: String, daysAgo: Double, names: [String: String], people: [String], calendar: Bool = false,
@@ -185,9 +185,9 @@ extension SelfTest {
         check("a rewritten task is told from another one",
             task("call the builder on Monday").matches("call the builder again on Monday") && !task("send the offer to Bram").matches("send the offer to Marek")
                 && !task("approve the roof offer").matches("reject the roof offer") && !task("approve the roof offer").matches("approve the roof plan")
-                && !task("send the offer").matches("send the offer to Marek") && !task("order 3 pots").matches("order 4 pots"))
+                && !task("send the offer").matches("send the offer to Marek") && !task("order the paint").matches("order the paint remover") && !task("order 3 pots").matches("order 4 pots"))
         check("a promise is judged by its own sentence",
-            PersonPage.isPromise("I will send it. Does that work?") && ["I don't know if I will send it", "He said I will send the offer", "I don't think I will do the roof", "I will probably not make it", "I think I'll pass on this one"]
+            ["I will send it. Does that work?", "I will pass the contract to Bram", "That is not ready so I will fix it", "She asked me so I will send it"].allSatisfy(PersonPage.isPromise) && ["I don't know if I will send it", "He said I will send the offer", "I don't think I will do the roof", "I will probably not make it", "I think I'll pass on this one"]
                 .allSatisfy { !PersonPage.isPromise($0) })
         check("a name at the start of a sentence can be a word",
             !PersonPage.mentions("Will", in: "Will that cost more?") && !PersonPage.mentions("Will", in: "Yes. Will the pots arrive?") && PersonPage.mentions("Will", in: "I asked Will about it")
@@ -248,8 +248,56 @@ extension SelfTest {
         check("a tick moves along when the voice was somebody else", page("Joris").done.map(\.text) == ["paint the fence"] && page("Vera").tasks.isEmpty)
         store.updateMeeting("wrong") { $0.details.notes = nil }
         check("also when the notes are gone", page("Joris").done.map(\.text) == ["paint the fence"] && page("Vera").tasks.isEmpty)
+        add("short", ["s1": "Dana Lopez", "s2": "Marek"], [], [("s1", "Hello to everyone here"), ("s2", "Hi there")], ["Dana: send the offer"])
+        store.setDone(true, page("Dana Lopez").tasks.first { $0.meetingID == "short" }!)
+        store.updateMeeting("short") { $0.details.speakerNames["s1"] = "Omar" }
+        check("a tick holds while the notes still have the old name", page("Dana Lopez").tasks.filter { $0.meetingID == "short" }.allSatisfy { $0.done != nil })
+        store.updateMeeting("short") { $0.details.notes = "## Action items\n- Omar: send the offer" }
+        check("and moves once they are rewritten", page("Omar").done.map(\.text) == ["send the offer"] && !page("Dana Lopez").tasks.contains { $0.meetingID == "short" })
+
+        add("twins", ["s1": "Fay", "s2": "Fay"], [], [("s1", "I will water the plants"), ("s2", "I will feed the cat tonight")], [])
+        check("two voices with one name list a promise once", page("Fay").tasks.count == 2 && Set(page("Fay").tasks.map(\.id)).count == 2)
+
+        add("unnamed", [:], [], [("s1", "I will send the parcel")], ["Speaker 1: send the parcel"], guess: ["s1": "Gus"])
+        check("a guessed promise is not hidden by a note for nobody", page("Gus").tasks.map(\.text) == ["I will send the parcel"])
+
+        add("cut", ["s1": "Hedda", "s2": "Ivo"], [], [("s1", "the budget is eleven thousand yes I will order the cabinets"), ("s2", "Good to hear that")], [])
+        store.setDone(true, page("Hedda").tasks[0])
+        var (left, right) = (store.segments(of: "cut")[0], store.segments(of: "cut")[0])
+        left.text = "the budget is eleven thousand"
+        right = MeetingSegment(id: "cut-new", meetingID: "cut", track: .system, speaker: "s2", start: 3, end: 5, text: "yes I will order the cabinets")
+        store.splitSegments("cut", ["cut-0": [.init(segment: left, words: []), .init(segment: right, words: [])]])
+        check("a tick goes with the promise when its line is cut", page("Hedda").tasks.isEmpty && page("Ivo").done.map(\.text) == [right.text])
         store.deleteAll()
         try? Paths.ensure()
+        correctedTickChecks(model)
+    }
+
+    /// Merging, undoing and telling apart again, through the controller.
+    private static func correctedTickChecks(_ model: AppModel) {
+        let (store, meetings) = (model.store, model.meetings)
+        let id = "person-merge"
+        _ = try? store.beginMeeting(id: id, micFile: "none", systemFile: "none")
+        for (index, line) in [("s1", "Morning to all of you"), ("s3", "The slate arrives today"), ("s2", "Fine by me then")].enumerated() {
+            store.addSegment(MeetingSegment(id: "\(id)-\(index)", meetingID: id, track: .system, speaker: line.0, start: Double(index) * 9, end: Double(index) * 9 + 5, text: line.1))
+        }
+        store.updateMeeting(id) {
+            $0.details.speakerNames = ["s1": "Dana Lopez", "s2": "Marek"]
+            $0.details.notes = "## Action items\n- Dana Lopez: send the offer"
+            $0.status = .done
+        }
+        func page(_ name: String) -> PersonPage {
+            let book = PeopleBook(terms: store.terms, ownName: "Robin")
+            return store.index.pageNow(book.person(named: name)!, book)
+        }
+        store.setDone(true, page("Dana Lopez").tasks[0])
+        let voice = store.meeting(id)?.details.done?.first?.speaker
+        meetings.mergeVoices(id, "s1", into: "s3")
+        check("a tick follows a merged voice", voice == "s1" && page("Dana Lopez").done.count == 1 && store.meeting(id)?.details.done?.first?.speaker == "s3")
+        meetings.undoCorrection(id)
+        check("and comes back when that is undone", page("Dana Lopez").done.count == 1 && store.meeting(id)?.details.done?.first?.speaker == "s1")
+        store.deleteMeeting(id)
+        store.deleteTerms(Set(store.terms.map(\.id)))
     }
 
     /// About three years of meetings.

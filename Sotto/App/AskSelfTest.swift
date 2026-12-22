@@ -119,6 +119,11 @@ extension SelfTest {
                 && range("What was decided before October?") == "- 1001" && range("the last week of the trial") == "- -" && read("what was said two weeks ago").from != nil
                 && read("What did we say on November 12, 2025?").from! < AskSample.date("2026-01-01 00:00"),
             ["What was said on December 31?", "What was decided in October and November?", "What is due on Friday?", "What was decided before October?", "the last week of the trial"].map(range).joined(separator: ", "))
+        let last = read("What did we decide in the last meeting?")
+        check("the last meeting and a span of months are read",
+            last.isLatest && last.topic.isEmpty && !last.isEmpty && range("How did the budget change from October to December?") == "1001 0101"
+                && read("What was the price before?").wish == .changed && read("When does Renata start?").about == ["renata"] && read("How did Q3 go for the CEO?").about.isEmpty,
+            range("How did the budget change from October to December?"))
         check("a month as a topic is not a time", read("Is the March launch still on?").from == nil)
         check("what is wanted is read",
             read("What is still open about pricing?").wish == .open && read("What did we decide?").wish == .decided
@@ -249,6 +254,48 @@ extension SelfTest {
         check("a not belongs to its own word",
             pass("Dana wants a free trial of two weeks with no credit card.", [("Dana", "I want a free trial, two weeks and no credit card")], "What did Dana think about the trial?")
                 && !pass("Dana wants a free trial with a credit card.", [("Dana", "I want a free trial, two weeks and no credit card")], "What did Dana think about the trial?"))
+        let launch = "When is the launch?"
+        let lies: [Bool] = [
+            pass("The launch is in May.", [("Dana", "We do not launch in May")], launch), pass("The launch moves to May.", [("Dana", "Should we move the launch to May?"), ("Marek", "No, that is too late")], launch),
+            pass("The store will open in spring.", [("Dana", "The store will not open in spring")], "When does the store open?"), pass("We should hire Renata.", [("Dana", "We should not hire Renata")], "Do we hire Renata?"),
+            pass("You approved the budget.", [("Dana", "I approved the budget")], "Who approved the budget?"), pass("You will send the contract.", [("Dana", "I will send the contract")], "Who sends the contract?"),
+            pass("The export is ready.", [("Marek", "Is the export ready?"), ("Dana", "The export is not ready")], "Is the export ready?", cite: [2]), pass("The launch is in June.", [("Dana", "The launch is not in June")], launch),
+            pass("The launch is on Tuesday.", [("Dana", "The launch is on Monday, not Tuesday")], launch), pass("The launch moved from April to March.", [("Dana", "The launch moves from March to April")], launch),
+            pass("They switched from Adyen to Stripe.", [("Dana", "We switched from Stripe to Adyen")], "Which provider do we use?"), pass("The trade show was cancelled.", [("Dana", "We cancel the trade show if sales drop")], "Was the trade show cancelled?"),
+            pass("The trade show was cancelled.", [("Dana", "Maybe we cancel the trade show")], "Was the trade show cancelled?"), pass("The license is 12 dollars per month.", [("Dana", "The license is twelve dollars per year")], "What does the license cost?"),
+            pass("The delivery is next month.", [("Dana", "The delivery is next week")], "When is the delivery?"), pass("Marek and Dana approved the budget.", [("Dana", "I approved the budget"), ("Marek", "Which budget")], "Who approved the budget?"),
+        ]
+        check("sixteen more lies are refused", !lies.contains(true), "\(lies.enumerated().filter(\.element).map(\.offset))")
+        let price = "How did the price change?"
+        let truths: [Bool] = [
+            pass("On December 9, the price was twelve dollars per seat.", [("Dana", "The price is twelve dollars per seat")], price), pass("On December 9: twelve dollars per seat", [("Dana", "The price is twelve dollars per seat")], price),
+            pass("The price was twelve dollars on December 9.", [("Dana", "The price is twelve dollars per seat")], price), pass("In December the price was twelve dollars.", [("Dana", "The price is twelve dollars per seat")], price),
+            pass("Wednesday, December 9: the price is twelve dollars", [("Dana", "The price is twelve dollars per seat")], price), pass("The marketing budget increased to 52,000.", [("Dana", "Then marketing goes up to fifty two thousand")], "What is the marketing budget?"),
+            pass("The launch is no longer in March.", [("Dana", "The launch is not in March any more")], launch), pass("The new office is at the harbor instead of the mill.", [("Dana", "The new office is at the harbor, not the mill")], "Where is the new office?"),
+            pass("The export is not ready.", [("Dana", "I don't think the export is ready")], "Is the export ready?"), pass("Dana offered 15% off.", [("Dana", "I can do fifteen percent off")], "What did Dana offer?"),
+            pass("The launch moved from March to April.", [("Dana", "The launch moves from March to April")], launch), pass("The delivery is next week.", [("Dana", "The delivery is next week")], "When is the delivery?"),
+            pass("The store opens in May.", [("Dana", "We open the store in May")], "When does the store open?"), !pass("The export is ready.", [("Dana", "I don't think the export is ready")], "Is the export ready?"),
+        ]
+        check("plain true answers get through", !truths.contains(false), "\(truths.enumerated().filter { !$0.element }.map(\.offset))")
+        let show = "Was the trade show cancelled?"
+        let seat = [("Dana", "The price is twelve dollars per month per seat")]
+        let more: [Bool] = [
+            !pass("Dana cancelled the trade show.", [("Dana", "Should we cancel the trade show?")], show), !pass("Dana said the trade show is cancelled.", [("Dana", "If sales drop we cancel the trade show")], show),
+            !pass("Dana wants to hire Renata.", [("Dana", "I might not hire Renata")], "Do we hire Renata?"), pass("The launch is in April.", [("Dana", "The launch is in April, let me know if you have questions")], launch),
+            pass("The marketing budget is 52,000.", [("Dana", "The marketing budget is fifty two thousand, if I remember correctly")], "What is the marketing budget?"), pass("The launch is in April.", [("Dana", "Can we move on, the launch is in April")], launch),
+            pass("The certificate had expired.", [("Dana", "The certificate had expired and nobody knew whether the reminder went out")], "Why was there an outage?"),
+            !pass("Dana started in January.", [("Dana", "I started in January")], "When does Sarah start?"), pass("The supplier delivered late.", [("Dana", "I can't believe the supplier delivered late again")], "How was the supplier?"),
+            pass("The design is not done.", [("Dana", "I don't believe the design is done")], "Is the design done?"), pass("The price is 12 dollars per seat per month.", seat), !pass("The price is 12 dollars per seat per year.", seat),
+            !pass("The trade show was cancelled.", [("Dana", "We refused to cancel the trade show")], show), !pass("The trade show was cancelled.", [("Dana", "We could cancel the trade show")], show),
+            !pass("The trade show was cancelled.", [("Dana", "When sales drop we cancel the trade show")], show), !pass("On December 9 you approved the budget.", [("Dana", "I approved the budget")], "Who approved the budget?"),
+            !pass("The budget was approved by you.", [("Dana", "I approved the budget")], "Who approved the budget?"), pass("You need two signatures on the contract.", [("Dana", "We need two signatures on the contract")], "What does the contract need?"),
+            !pass("The price went down from twelve dollars to fourteen dollars per seat.", [("Dana", "The price goes from twelve to fourteen dollars per seat")]),
+        ]
+        check("doubt counts for its own part of a line", !more.contains(false), "\(more.enumerated().filter { !$0.element }.map(\.offset))")
+        func shown(_ text: String) -> AskStatement { AskStatement(id: 0, text: text, sources: []) }
+        check("another month, person or a not is no repetition",
+            !AskCheck.repeats(shown("The mobile app launch was in March."), shown("The mobile app launch is in April.")) && !AskCheck.repeats(shown("Marek wants to charge per seat."), shown("Dana wants to charge per seat."))
+                && AskCheck.repeats(shown("The mobile app launches in April."), shown("The mobile app launch is in April.")))
         let february = line("fourteen dollars per seat from February, and")
         var dated: String?
         if case .success(let found) = AskCheck.check("New customers pay fourteen dollars from February 2026, decided on December 9, 2026.", [february], evidence, question, people: people) { dated = found.text }

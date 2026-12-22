@@ -27,6 +27,7 @@ enum Hotkeys {
     }
 
     static var dictateDescription: String {
+        if Practice.isOn { return "Left ⌃⌥" }
         if AppSettings.shared.modifierChordEnabled { return "Left ⌃⌥" }
         return KeyboardShortcuts.getShortcut(for: .dictate)?.description ?? "No shortcut set"
     }

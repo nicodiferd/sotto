@@ -12,6 +12,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Search: `--selftest --search-snapshot <dir>` renders only the search screens; `--search-bench [300,10000,100000]` prints the A/B table (time it in a Release build, Debug is slower).
 - Questions: `--ask-bench tuning` while changing the prompt, retrieval or checks, `--ask-bench final` only for a number you report (never tune on it). Read the statements it prints: a pattern can call a false sentence right.
 - Who said what: `docs/voice-evaluation.md` (`--selftest --voice-eval listen|score --split validation`). Change a threshold in `VoiceDecider.Tuning` only with those numbers in hand, tuned on `validation`, never on `test`. `Sotto --meetings --compare-voices [id]` runs the old and new method on a kept recording, read-only.
+- By hand: `scripts/practice.sh [--empty] [--dark|--light] [--no-model]` opens a copy of the Debug build on made-up data, behind the other windows, with its own bundle id (`Practice.swift`). It records nothing and never touches the user's history, Keychain or settings. Quit it with the `kill <pid>` it prints. Anything new that reads the Mac or the user's data needs a `Practice.isOn` guard.
 - UI checks: no browser tool. Use `--snapshot` and read the PNGs. Renders are light mode and offscreen; the sidebar material and toolbar do not appear in them.
 - Test speech: `say -v Samantha -o file.aiff "..."` works as `--audio` input.
 

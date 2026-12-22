@@ -71,6 +71,12 @@ enum VocabularyMiner {
 
     static func read(_ sources: Sources, sotto: [SottoText]) -> Corpus {
         var corpus = Corpus()
+        // Only its own made-up history, never another app's data.
+        guard !Practice.isOn else {
+            corpus.sotto = sotto.map(\.delivered)
+            corpus.heard = sotto.map(\.raw)
+            return corpus
+        }
         if sources.wisprFlow { readWisprFlow(into: &corpus) }
         if sources.sottoHistory {
             corpus.sotto += sotto.map(\.delivered)
@@ -82,13 +88,16 @@ enum VocabularyMiner {
         return corpus
     }
 
+    /// The practice copy has neither app's data and does not look for it.
+    private static var home: URL { Practice.isOn ? Paths.root : FileManager.default.homeDirectoryForCurrentUser }
+
     static var wisprFlowDatabase: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        home
             .appendingPathComponent("Library/Application Support/Wispr Flow/flow.sqlite")
     }
 
     static var claudeFolder: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude", isDirectory: true)
+        home.appendingPathComponent(".claude", isDirectory: true)
     }
 
     /// Wispr Flow keeps an unencrypted SQLite database. Only two tables are
