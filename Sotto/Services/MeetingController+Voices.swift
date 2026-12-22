@@ -32,6 +32,8 @@ struct EarlierOffer: Equatable {
     var meetingID: String
     var name: String
     var places: [Place]
+    /// The name this one corrects, where Sotto had spread it.
+    var replacing: String?
 }
 
 extension MeetingController {
@@ -396,6 +398,7 @@ extension MeetingController {
         owner.samples = owner.samples.filter { $0.meetingID != id } + last.owner
         if owner != store.ownerVoice { store.saveOwnerVoice(owner) }
         if earlierOffer?.meetingID == id { earlierOffer = nil }
+        guard last.refresh else { return }
         renameInNotes(id)
         exportMarkdown(id)
     }
@@ -452,7 +455,7 @@ extension MeetingController {
             }
             if !trimmed.isEmpty { teach(trimmed, meeting.voiceSamples(speaker), meeting: id, speaker: speaker) }
         }
-        if !trimmed.isEmpty { offerEarlier(trimmed, from: id, samples: meeting.voiceSamples(speaker)) }
+        if !trimmed.isEmpty { offerEarlier(trimmed, replacing: old, from: id, samples: meeting.voiceSamples(speaker)) }
     }
 
     /// Lines that turn out to be someone else's are no longer marked as the user's.
@@ -767,12 +770,19 @@ extension MeetingController {
     /// Looks for the same voice, still without a name, in earlier meetings.
     /// Only their stored prints are compared: the audio is usually gone, and
     /// who said which line there does not change.
-    private func offerEarlier(_ name: String, from id: String, samples: [VoiceSample]) {
+    /// Where the name it replaces was put by Sotto, the new one is offered too.
+    private func offerEarlier(_ name: String, replacing old: String?, from id: String, samples: [VoiceSample]) {
         earlierOffer = nil
         guard !samples.isEmpty else { return }
+        // Confirming a name corrects nothing.
+        let old = old == name ? nil : old
         let person = VoiceDecider.Person(id: name, name: name, profile: VoiceProfile(samples: samples))
         var decider = VoiceDecider()
         decider.people = [person]
+        // Whoever has that name may really talk in those meetings.
+        if let old, let theirs = knownPerson(old), theirs.knowsVoice, !book.same(old, name) {
+            decider.people.append(.init(id: theirs.id, name: old, profile: theirs.voiceProfile))
+        }
         decider.owner = store.ownerVoice.profile
         var places: [EarlierOffer.Place] = []
         for meeting in store.meetings where meeting.id != id && meeting.status == .done && !meeting.unreadable {
@@ -780,19 +790,21 @@ extension MeetingController {
             for key in meeting.voiceKeys where key != MeetingSegment.me {
                 switch meeting.nameSource(for: key) {
                 case .unknown, .suggested: open[key] = meeting.voiceSamples(key)
+                case .recognized where old != nil && meeting.details.speakerNames[key] == old: open[key] = meeting.voiceSamples(key)
                 default: break
                 }
             }
-            guard !open.isEmpty, let key = decider.match(open).sure.keys.first,
+            guard !open.isEmpty, let key = decider.match(open).sure.first(where: { $0.value.id == person.id })?.key,
                 meeting.details.rejected?[key]?.contains(VocabularyText.key(name)) != true
             else { continue }
             places.append(.init(meetingID: meeting.id, speaker: key))
         }
-        if !places.isEmpty { earlierOffer = EarlierOffer(meetingID: id, name: name, places: places) }
+        if !places.isEmpty { earlierOffer = EarlierOffer(meetingID: id, name: name, places: places, replacing: old) }
     }
 
     /// Names the voice in the earlier meetings that were offered. It is shown
-    /// as recognized there, and teaches nothing: nobody checked it.
+    /// as recognized there, and teaches nothing: nobody checked it. Their
+    /// notes and Markdown copies are left as they are; Write Again is there for that.
     func acceptEarlier() {
         guard let offer = earlierOffer else { return }
         earlierOffer = nil
@@ -801,9 +813,10 @@ extension MeetingController {
             guard let there = store.meeting(place.meetingID) else { continue }
             switch there.nameSource(for: place.speaker) {
             case .unknown, .suggested: break
+            case .recognized where offer.replacing != nil && there.details.speakerNames[place.speaker] == offer.replacing: break
             default: continue
             }
-            correcting(place.meetingID, "Named \(offer.name)") {
+            correcting(place.meetingID, "Named \(offer.name)", refresh: false) {
                 store.updateMeeting(place.meetingID) {
                     let old = $0.details.speakerNames[place.speaker]
                     $0.details.speakerNames[place.speaker] = offer.name

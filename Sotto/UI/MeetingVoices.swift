@@ -309,7 +309,7 @@ private struct EarlierRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("\(offer.name) also seems to talk in \(count == 1 ? "an earlier meeting" : "\(count) earlier meetings").")
-                Text("Only the name is added there. Who said which line stays as it is.")
+                Text("Only the name changes there. Lines, notes and Markdown files stay as they are.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
