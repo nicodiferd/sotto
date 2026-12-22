@@ -750,6 +750,98 @@ final class SearchCore {
         return results
     }
 
+    /// A line for answering a question: what a result shows, and all of its text.
+    struct RankedLine {
+        var hit: SearchHit
+        var text: String
+        var score: Double
+        /// Which of the wanted words the line itself has.
+        var matched: Set<Int>
+    }
+
+    /// The lines that have the most telling of the wanted words, best first.
+    /// Unlike a search, a line does not need all of them.
+    func rank(_ wanted: [(unit: SearchQuery.Unit, weight: Double)], filter: SearchFilter, limit: Int) -> [RankedLine] {
+        guard !wanted.isEmpty, lineCount > 0 else { return [] }
+        var query = SearchQuery()
+        query.units = wanted.map(\.unit)
+        let resolved = resolve(&query)
+        let allowed = allowedItems(filter)
+        var scores: [UInt32: Double] = [:]
+        var matched: [UInt32: Set<Int>] = [:]
+        var parts: [(sure: Set<UInt32>, worth: Double)] = []
+        for (unit, meaning) in resolved.enumerated() {
+            var best: [UInt32: Double] = [:]
+            var sure = Set<UInt32>()
+            for way in meaning.ways {
+                if way.parts.count == 1 {
+                    for (word, quality) in way.parts[0] {
+                        if quality >= 70, !way.isNear { sure.insert(word) }
+                        let quality = Double(quality * way.weight) / 10_000
+                        for doc in postings[Int(word)] { best[doc] = max(best[doc] ?? 0, quality) }
+                    }
+                } else {
+                    for place in sequences(way) {
+                        let quality = Double(place.quality * way.weight) / 10_000
+                        best[place.doc] = max(best[place.doc] ?? 0, quality)
+                    }
+                }
+            }
+            // A word on few lines says more about the question than one on many.
+            let rarity = Double(lineCount) / Double(1 + best.count)
+            let worth: Double = log(1 + rarity) * wanted[unit].weight
+            parts.append((sure, worth))
+            for (doc, quality) in best {
+                scores[doc, default: 0] += quality * worth
+                matched[doc, default: []].insert(unit)
+            }
+        }
+        var found: [(doc: UInt32, score: Double)] = []
+        for (doc, score) in scores {
+            guard let entry = entries[Int(docItem[Int(doc)])], admits(Int(doc), entry, filter: filter, allowed: allowed)
+            else { continue }
+            // The title and the people say what the whole meeting is about.
+            var about = 0.0
+            for part in parts where entry.context.words.contains(where: part.sure.contains) { about += part.worth * 0.35 }
+            found.append((doc, score + about))
+        }
+        found.sort { (a: (doc: UInt32, score: Double), b: (doc: UInt32, score: Double)) -> Bool in
+            if a.score != b.score { return a.score > b.score }
+            let first: Entry = entries[Int(docItem[Int(a.doc)])]!
+            let second: Entry = entries[Int(docItem[Int(b.doc)])]!
+            if first.item.date != second.item.date { return first.item.date > second.item.date }
+            if first.item.key != second.item.key { return first.item.key < second.item.key }
+            return docPlace[Int(a.doc)] < docPlace[Int(b.doc)]
+        }
+        return found.prefix(limit).map { one -> RankedLine in
+            let shown = hit(one.doc, score: Int(one.score * 10), near: false, reach: .line, query: query, next: [])
+            return RankedLine(hit: shown, text: docs[Int(one.doc)]!.text, score: one.score, matched: matched[one.doc] ?? [])
+        }
+    }
+
+    /// Every line of one dictation or meeting, in reading order.
+    func lines(of item: String) -> [RankedLine] {
+        guard let index = entryIndex[item], let entry = entries[Int(index)] else { return [] }
+        return entry.docs.values.sorted { docPlace[Int($0)] < docPlace[Int($1)] }.map {
+            RankedLine(
+                hit: hit($0, score: 0, near: false, reach: .line, query: SearchQuery(), next: []), text: docs[Int($0)]!.text,
+                score: 0, matched: [])
+        }
+    }
+
+    /// The keys of all meetings the filter lets through, newest first.
+    func meetings(_ filter: SearchFilter) -> [String] {
+        var found: [(key: String, date: Date)] = []
+        for entry in entries {
+            guard let item = entry?.item, item.source == .meeting else { continue }
+            if let from = filter.from, item.date < from { continue }
+            if let to = filter.to, item.date >= to { continue }
+            found.append((item.key, item.date))
+        }
+        found.sort { $0.date != $1.date ? $0.date > $1.date : $0.key < $1.key }
+        return found.map(\.key)
+    }
+
     /// Fills in the words of this index that each query word stands for.
     private func resolve(_ query: inout SearchQuery) -> [Resolved] {
         var resolved: [Resolved] = []

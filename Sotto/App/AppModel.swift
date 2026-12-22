@@ -21,6 +21,7 @@ final class AppModel: ObservableObject {
     let controller: DictationController
     let meetings: MeetingController
     let watcher: MeetingWatcher
+    let asker: AskController
     private var modifierHotkey: ModifierHotkey?
     private var vocabularyWatch: AnyCancellable?
     private var cleanupWatch: AnyCancellable?
@@ -53,6 +54,7 @@ final class AppModel: ObservableObject {
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
             cleaner: cleaner, backups: backups, permissions: permissions)
         watcher = MeetingWatcher(meetings: meetings, dictation: controller, settings: settings)
+        asker = AskController(store: store, models: models, settings: settings, model: cleaner, dictation: controller)
     }
 
     private static func fail(_ error: Error) -> Never {

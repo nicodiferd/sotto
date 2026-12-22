@@ -89,7 +89,58 @@ actor Cleaner {
         _ = try? await clean("okay so this is just a quick warm up")
     }
 
+    /// An answer being written, which gives way to a dictation.
+    private var answering: Task<Void, Error>?
+    private var gaveWay = false
+
+    /// Thrown when a dictation needed the model. Ask again once it is done.
+    struct GaveWay: Error {}
+
+    /// Runs the loaded model and hands over its text as it is written. Stops at
+    /// once when the calling task is cancelled, and gives way when `clean` is
+    /// called: a dictation never waits for an answer.
+    func stream(
+        instructions: String, prompt: String, maxTokens: Int, timeout: Double, onText: @escaping @Sendable (String) async -> Void
+    ) async throws {
+        guard let container else { throw SottoError.modelNotReady }
+        try Task.checkCancellation()
+        let parameters = GenerateParameters(maxTokens: maxTokens, temperature: 0)
+        gaveWay = false
+        let work = Task {
+            let session = ChatSession(
+                container, instructions: instructions, generateParameters: parameters,
+                additionalContext: ["enable_thinking": false])
+            for try await piece in session.streamResponse(to: prompt) {
+                try Task.checkCancellation()
+                await onText(piece)
+            }
+            try Task.checkCancellation()
+        }
+        answering = work
+        let watch = Task {
+            try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            work.cancel()
+        }
+        defer {
+            watch.cancel()
+            if answering == work { answering = nil }
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        } catch {
+            if gaveWay { throw GaveWay() }
+            if Task.isCancelled { throw CancellationError() }
+            if error is CancellationError { throw SottoError.message("The model took too long.") }
+            throw error
+        }
+    }
+
     func unload() {
+        answering?.cancel()
         container = nil
         loadedModelID = nil
     }
@@ -103,6 +154,10 @@ actor Cleaner {
     ) async throws -> String {
         let instructions = Cleaner.prompt(for: style)
         guard let container else { throw SottoError.modelNotReady }
+        if let answering {
+            gaveWay = true
+            answering.cancel()
+        }
         let words = raw.wordCount
         let parameters = GenerateParameters(maxTokens: min(4096, words * 3 + 96), temperature: 0)
         var prompt = ""

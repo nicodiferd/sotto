@@ -405,6 +405,7 @@ enum SearchText {
                 }
             case 0x68: if i == 0 { add(21) }
             case 0x6A: add(j)
+            case 0x71 where next == 0x75 && isVowel(at(i + 2)): add(k); add(w); i += 1
             case 0x6B, 0x71: add(k)
             case 0x6C: add(l)
             case 0x6D: add(m)

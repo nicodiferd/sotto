@@ -200,6 +200,28 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// The lines a question is answered from.
+    func evidence(for question: MeetingQuestion, base: SearchFilter) async -> AskEvidence {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.takeIn()
+                continuation.resume(returning: AskEvidence.find(question, in: self.core, base: base))
+            }
+        }
+    }
+
+    /// The same lines as they are now, by id. Lines that are gone are left out.
+    func current(_ hits: [SearchHit]) async -> [String: SearchHit] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.takeIn()
+                var found: [String: SearchHit] = [:]
+                for item in Set(hits.map(\.item)) { for line in self.core.lines(of: item) { found[line.hit.id] = line.hit } }
+                continuation.resume(returning: found)
+            }
+        }
+    }
+
     struct Person: Identifiable, Hashable {
         /// The name without case and accents, which is what the filter compares.
         var id: String
