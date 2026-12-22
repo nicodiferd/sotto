@@ -361,8 +361,17 @@ extension Store {
     func setDone(_ isDone: Bool, _ task: PersonPage.Task, at date: Date = Date()) {
         updateMeeting(task.meetingID) {
             var done = $0.details.done ?? []
-            done.removeAll { $0 == task.done || ($0.text == task.text && $0.who == task.who) }
-            if isDone { done.append(DoneTask(text: task.text, who: task.who, at: date)) }
+            done.removeAll { $0 == task.done || ($0.text == task.text && $0.who == task.who && task.origin == .notes) }
+            if isDone {
+                // Whose it is, as a voice: names can still be corrected.
+                let speakers = Set(segments(of: task.meetingID).map(\.speaker))
+                let meeting = $0
+                let same = speakers.filter { SearchText.nameKey(meeting.name(for: $0)) == SearchText.nameKey(task.who) }
+                done.append(
+                    DoneTask(
+                        text: task.text, who: task.who, at: date, line: task.origin == .words ? task.hit?.line : nil,
+                        speaker: same.count == 1 ? same.first : nil))
+            }
             $0.details.done = done.isEmpty ? nil : done
         }
     }

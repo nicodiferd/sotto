@@ -79,20 +79,38 @@ struct DoneTask: Codable, Hashable {
     /// The name it was listed under.
     var who: String
     var at: Date
+    /// The transcript line it was said in, for something somebody said.
+    var line: String?
+    /// The voice it belonged to. When that voice gets another name, so does this.
+    var speaker: String?
 
-    /// Whether a task in rewritten notes is this one: most of the same words,
-    /// and no other number. When in doubt it is not, and shows as open again.
+    /// Whether a task in rewritten notes is this one. It has to start with the
+    /// same thing to do, and may only gain or lose a word or two: "send the
+    /// offer to Bram" is not "send the offer to Marek". When in doubt it is
+    /// another one and shows as open: a tick nobody gave is worse.
     func matches(_ other: String) -> Bool {
         if text == other { return true }
         guard AskNumbers.values(in: text) == AskNumbers.values(in: other) else { return false }
-        func words(_ text: String) -> [String] {
-            Array(Set(SearchText.tokens(text).filter { !$0.joined }.map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) }))
-        }
-        let (mine, theirs) = (words(text), words(other))
-        guard !mine.isEmpty, !theirs.isEmpty else { return false }
-        let shared = mine.filter { word in theirs.contains { AskCheck.alike(word, $0) } }.count
-        return Double(shared) >= 0.6 * Double(max(mine.count, theirs.count))
+        let (mine, theirs) = (Self.words(text), Self.words(other))
+        guard let first = mine.first, let second = theirs.first, AskCheck.alike(first.text, second.text) else { return false }
+        let (few, many) = mine.count <= theirs.count ? (mine, theirs) : (theirs, mine)
+        guard few.count >= 2, many.count - few.count <= 2 else { return false }
+        guard few.allSatisfy({ word in many.contains { AskCheck.alike(word.text, $0.text) } }) else { return false }
+        // The words that are only in one of them may not be somebody's name.
+        return !many.contains { word in word.isName && !few.contains { AskCheck.alike(word.text, $0.text) } }
     }
+
+    private static func words(_ text: String) -> [(text: String, isName: Bool)] {
+        let utf8 = Array(text.utf8)
+        var seen = Set<String>()
+        return SearchText.tokens(text).filter { !$0.joined }.enumerated().compactMap { index, token in
+            guard token.text.count >= 3, !MeetingQuestion.idle.contains(token.text), seen.insert(token.text).inserted else { return nil }
+            let isCapital = String(decoding: utf8[token.start..<token.end], as: UTF8.self).first?.isUppercase ?? false
+            return (token.text, isCapital && index > 0 && !Self.days.contains(token.text))
+        }
+    }
+
+    private static let days: Set<String> = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 }
 
 extension VocabularyTerm {

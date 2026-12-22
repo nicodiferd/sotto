@@ -274,6 +274,11 @@ final class AskController: ObservableObject {
             for (old, new) in zip(statement.sources, sources) where old.speaker != new.speaker {
                 if let name = old.speaker, AskEvidence.names(statement.text, .init(key: "", name: name)) { return nil }
             }
+            // The same for a guess that was turned down, or was somebody else.
+            for (old, new) in zip(statement.sources, sources) {
+                guard let guess = old.guess, new.guess != guess, new.speaker.map(SearchText.nameKey) != SearchText.nameKey(guess) else { continue }
+                if AskEvidence.names(statement.text, .init(key: "", name: guess)) { return nil }
+            }
             var statement = statement
             statement.sources = sources
             statement.isUnnamed = sources.contains {

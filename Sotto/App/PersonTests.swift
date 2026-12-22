@@ -159,6 +159,8 @@ extension SelfTest {
         let old = Data(#"{"title":"Sync","autoTitle":false,"people":["Ana"],"speakerNames":{}}"#.utf8)
         check("meetings saved before ticks still load", (try? JSONDecoder().decode(Meeting.Details.self, from: old))?.done == nil)
 
+        tickChecks(model)
+
         // Renamed in the Directory: the meetings still say the old name.
         var term = store.terms.first { $0.text == "Dana Lopez" }!
         term.rename(to: "Dana Reyes")
@@ -175,6 +177,79 @@ extension SelfTest {
         try? Paths.ensure()
 
         personSpeed()
+    }
+
+    /// A tick has to stay on its own task, whatever happens around it.
+    private static func tickChecks(_ model: AppModel) {
+        func task(_ text: String) -> DoneTask { DoneTask(text: text, who: "Dana", at: Date()) }
+        check("a rewritten task is told from another one",
+            task("call the builder on Monday").matches("call the builder again on Monday") && !task("send the offer to Bram").matches("send the offer to Marek")
+                && !task("approve the roof offer").matches("reject the roof offer") && !task("approve the roof offer").matches("approve the roof plan")
+                && !task("send the offer").matches("send the offer to Marek") && !task("order 3 pots").matches("order 4 pots"))
+        check("a promise is judged by its own sentence",
+            PersonPage.isPromise("I will send it. Does that work?") && ["I don't know if I will send it", "He said I will send the offer", "I don't think I will do the roof", "I will probably not make it", "I think I'll pass on this one"]
+                .allSatisfy { !PersonPage.isPromise($0) })
+        check("a name at the start of a sentence can be a word",
+            !PersonPage.mentions("Will", in: "Will that cost more?") && !PersonPage.mentions("Will", in: "Yes. Will the pots arrive?") && PersonPage.mentions("Will", in: "I asked Will about it")
+                && !PersonPage.mentions("Dana", in: "Ask Dana Smith", except: ["Dana Smith"]) && PersonPage.mentions("Dana", in: "Ask Dana", except: ["Dana Smith"]))
+
+        let folder = Paths.root.appendingPathComponent("ticks", isDirectory: true)
+        try? Paths.ensureDirectory(folder)
+        guard let store = try? Store(vault: model.vault, url: folder.appendingPathComponent("ticks.sqlite")) else { return check("tick store opens", false) }
+        func add(_ id: String, _ names: [String: String], _ people: [String], _ lines: [(String, String)], _ tasks: [String], guess: [String: String] = [:]) {
+            _ = try? store.beginMeeting(id: id, micFile: "none", systemFile: "none")
+            store.updateMeeting(id) {
+                $0.details.speakerNames = names
+                $0.details.people = people
+                $0.details.notes = "## Action items\n" + tasks.map { "- " + $0 }.joined(separator: "\n")
+                $0.details.suggestions = guess.mapValues { NameSuggestion(name: $0, reason: .voice) }
+                $0.status = .done
+            }
+            for (index, line) in lines.enumerated() {
+                store.addSegment(
+                    MeetingSegment(id: "\(id)-\(index)", meetingID: id, track: .system, speaker: line.0, start: Double(index) * 9, end: Double(index) * 9 + 5, text: line.1))
+            }
+        }
+        func page(_ name: String, own: String = "Robin") -> PersonPage {
+            let book = PeopleBook(terms: store.terms, ownName: own)
+            return store.index.pageNow(book.person(named: name)!, book)
+        }
+        store.saveTerms([VocabularyTerm(text: "Dana Lopez", aliases: ["Dana"], kind: .person)])
+
+        add("two", ["s1": "Dana Lopez", "s2": "Marek"], [], [("s1", "I will send the offer to Pim"), ("s2", "Good")],
+            ["Dana Lopez: send the offer to Bram", "Dana Lopez: send the offer to Marek", "Dana & Marek: plant the herbs"])
+        store.setDone(true, page("Dana Lopez").tasks.first { $0.text.hasSuffix("to Marek") }!)
+        check("a tick stays on the task it was given to",
+            page("Dana Lopez").done.map(\.text) == ["send the offer to Marek"] && page("Dana Lopez").open.contains { $0.text.hasSuffix("to Bram") })
+        check("a promise is not hidden by a similar note", page("Dana Lopez").open.contains { $0.text.hasSuffix("to Pim") })
+        store.setDone(true, page("Marek").tasks.first { $0.text == "plant the herbs" }!)
+        check("a shared task is done for both", page("Dana Lopez").done.contains { $0.text == "plant the herbs" } && page("Marek").done.contains { $0.text == "plant the herbs" })
+
+        add("other", ["s1": "Dana Smith"], [], [("s1", "Hello there everyone")], ["Dana: order the slate tiles"])
+        check("a first name means the one who was there",
+            page("Dana Smith").tasks.map(\.text) == ["order the slate tiles"] && !page("Dana Lopez").tasks.contains { $0.text == "order the slate tiles" }
+                && !page("Dana Smith", own: "Dana Reed").tasks.contains { $0.text == "order the slate tiles" })
+
+        add("guess", [:], [], [("s1", "I will water the seedlings tomorrow")], [], guess: ["s1": "Oda"])
+        store.setDone(true, page("Oda").tasks[0])
+        check("a promise by a guessed voice can be ticked", page("Oda").done.count == 1 && page("Oda").done[0].isGuess)
+        store.updateMeeting("guess") {
+            $0.details.speakerNames = ["s1": "Oda"]
+            $0.details.suggestions = nil
+        }
+        check("and stays ticked once the name is confirmed", page("Oda").done.count == 1 && !page("Oda").done[0].isGuess)
+
+        add("wrong", ["s1": "Vera"], [], [("s1", "Morning all of you")], ["Vera: paint the fence"])
+        store.setDone(true, page("Vera").tasks[0])
+        store.updateMeeting("wrong") {
+            $0.details.speakerNames = ["s1": "Joris"]
+            $0.details.notes = "## Action items\n- Joris: paint the fence"
+        }
+        check("a tick moves along when the voice was somebody else", page("Joris").done.map(\.text) == ["paint the fence"] && page("Vera").tasks.isEmpty)
+        store.updateMeeting("wrong") { $0.details.notes = nil }
+        check("also when the notes are gone", page("Joris").done.map(\.text) == ["paint the fence"] && page("Vera").tasks.isEmpty)
+        store.deleteAll()
+        try? Paths.ensure()
     }
 
     /// About three years of meetings.

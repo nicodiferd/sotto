@@ -22,6 +22,8 @@ struct PersonView: View {
     @State private var chosen: String?
     @State private var editing: VocabularyTerm?
     @FocusState private var typing: Bool
+    /// The first load and the user's own changes show at once.
+    @State private var isUrgent = true
 
     private var book: PeopleBook { PeopleBook(terms: store.terms, ownName: settings.meetingName) }
     private var term: VocabularyTerm? { person.termID.flatMap { id in store.terms.first { $0.id == id } } }
@@ -64,9 +66,15 @@ struct PersonView: View {
     }
 
     private func load() async {
+        // A live meeting adds a line every few seconds. The page can wait a moment.
+        if page != nil, !isUrgent {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+        }
         let found = await index.page(person, book)
         guard !Task.isCancelled else { return }
         page = found
+        isUrgent = false
         settle()
     }
 
@@ -214,9 +222,14 @@ struct PersonView: View {
         return text.isEmpty ? "Newest first" : said.total == 1 ? "1 result" : "\(said.total.formatted()) results"
     }
 
+    private func setDone(_ isDone: Bool, _ task: PersonPage.Task) {
+        isUrgent = true
+        store.setDone(isDone, task)
+    }
+
     private func tasks(_ tasks: [PersonPage.Task]) -> some View {
         ForEach(tasks) { task in
-            TaskRow(task: task) { store.setDone($0, task) }.tag(task.id)
+            TaskRow(task: task) { setDone($0, task) }.tag(task.id)
         }
     }
 
@@ -275,7 +288,7 @@ struct PersonView: View {
             Button("Search on This Page") { part = .said; typing = true }.keyboardShortcut("f", modifiers: .command)
             Button("Mark as Done") {
                 guard part == .tasks, let task = page?.tasks.first(where: { $0.id == chosen }) else { return }
-                store.setDone(task.done == nil, task)
+                setDone(task.done == nil, task)
             }
             .keyboardShortcut("d", modifiers: .command)
             Button("Back") { _ = navigation.pages.popLast() }.keyboardShortcut("[", modifiers: .command)

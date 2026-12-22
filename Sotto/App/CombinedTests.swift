@@ -107,6 +107,18 @@ extension SelfTest {
         await guessing.finish()
         let guess = guessing.answer?.statements.first
         check("an answer that rests on a guessed name is uncertain", guess?.isUnnamed == true && guess?.caution?.contains("may be Pim") == true, guess?.caution ?? "none")
+        let naming = AskController(
+            store: store, models: status, settings: model.settings, model: OneLine(row: "Pim said the paint arrives on Tuesday", about: "paint arrives"),
+            dictation: model.controller)
+        store.saveTerms([VocabularyTerm(text: "Pim", kind: .person)])
+        naming.ask("What did Pim say about the paint?")
+        await naming.finish()
+        let named = naming.answer?.statements.count == 1 && naming.answer?.statements.first?.isUnnamed == true
+        let suggestion = store.meeting(id)?.details.suggestions
+        store.updateMeeting(id) { $0.details.suggestions = nil }
+        await settle { naming.answer?.statements.isEmpty == true }
+        check("an answer lets go of a guess that is turned down", named && naming.answer?.statements.isEmpty == true, "\(named), \(naming.answer?.nothing ?? "")")
+        store.updateMeeting(id) { $0.details.suggestions = suggestion }
         meetings.acceptSuggestion(id, speaker: "s2")
         await settle { guessing.answer?.statements.first?.isUnnamed == false }
         check("and certain once the name is confirmed",
