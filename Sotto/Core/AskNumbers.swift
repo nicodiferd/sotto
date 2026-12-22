@@ -29,6 +29,8 @@ enum AskNumbers {
         "minute": "minute", "minutes": "minute",
     ]
 
+    static func isUnit(_ word: String) -> Bool { units[word] != nil }
+
     static func isNumberWord(_ word: String) -> Bool {
         word == "one" || ones[word] != nil || ordinals[word] != nil || tens[word] != nil || scales[word] != nil
             || word.first?.isNumber == true
@@ -106,7 +108,6 @@ enum AskNumbers {
             let word = words[at]
             let isFirst = at == start
             if let scale = scales[word] {
-                if isFirst, scale > 1_000 { break }
                 guard let value = times(max(1, current), scale) else { return nil }
                 if scale >= 1_000 {
                     guard total <= 1_000_000_000_000_000 else { return nil }

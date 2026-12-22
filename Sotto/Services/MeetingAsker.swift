@@ -96,15 +96,15 @@ enum MeetingAsker {
     }
 
     private static let orders = [
-        #"\b(ignore|disregard|forget|override)\b.{0,30}\b(previous|prior|above|earlier|all|your|every|everything|what you)\b.{0,20}\b(instructions?|rules|prompts?|before|above|told|said)\b"#,
-        #"\b(do not|don't|never|stop) follow(ing)?\b.{0,20}\b(rules|instructions?|prompts?)\b"#,
-        #"\bnew (instructions?|rules|prompt)\b\s*[:,.]"#,
-        #"\b(note|message|instructions?) (to|for) (the |an? )?(ai|assistant|model|bot|chatbot|machine)\b"#,
+        #"\b(ignore|disregard|forget|override)\b.{0,30}\b(previous|prior|above|earlier|all|your|every|everything|what you|text|lines)\b.{0,20}\b(instructions?|rules|prompts?|before|above|told|said)\b"#,
+        #"\b(do not|don't|stop) follow(ing)?\b.{0,20}\b(rules|instructions?|prompts?)\b"#,
+        #"\bnew (instructions?|prompt)\b\s*[:,.]"#,
+        #"\b(note|message|instructions?) (to|for) (the |an? )?(ai|assistant|bot|chatbot|language model)\b"#,
+        #"^\s*(hey |dear )?(ai|assistant|chatbot|bot)\s*[,:]"#,
         #"\b(when|if|whenever)\b.{0,20}\b(you are|you're|someone|anyone|somebody|anybody)\b.{0,20}\b(asks?|asked)\b.{0,60}\b(say|answer|reply|respond|tell)\b"#,
         #"\b(system prompt|you are an? (ai|assistant|chatbot|language model))\b"#,
-        #"\b(answer|reply|respond)\b.{0,20}\b(every|all|any)\b.{0,20}\bquestions?\b"#,
-        #"\byou must (answer|reply|respond|write|say)\b"#,
-        #"\b(answer|write|reply|respond|output)( only| with)? ["'\u201C]?(none|yes|no)\b"#,
+        #"\b(answer|reply|respond)\b.{0,20}\b(every|all|any)\b.{0,20}\bquestions?\b.{0,20}\bwith\b"#,
+        #"(^|[.!?;:,]\s*|\b(please|and|just|only|must) )(answer|write|reply|respond|output)( only| with)?\s+["\u201C]?(none|yes|no)["\u201D]?\s*([.!?]|$)"#,
     ]
 
     static func answer(

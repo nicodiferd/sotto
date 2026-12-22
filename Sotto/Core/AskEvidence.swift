@@ -235,7 +235,7 @@ struct AskEvidence {
         return evidence
     }
 
-    private static let promises = ["i will", "i'll", "i can", "let me", "i would", "i am going to", "i'm going to", "i take", "on me"]
+    private static let promises = ["i promise", "i will", "i'll", "i can", "let me", "i would", "i am going to", "i'm going to", "i take", "on me"]
 
     static func names(_ text: String, _ person: MeetingQuestion.Person) -> Bool {
         let words = Set(SearchText.tokens(text).map(\.text))
