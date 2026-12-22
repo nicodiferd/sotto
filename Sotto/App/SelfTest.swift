@@ -22,8 +22,34 @@ enum SelfTest {
         return args[index + 1]
     }
 
+    /// `--ask-bench tuning|final|recall`, on its own: it needs the model and minutes.
+    private static func askBench(_ model: AppModel, _ set: String) async {
+        let questions = set == "final" ? AskSample.final : AskSample.tuning
+        let noise = argument(after: "--ask-noise").map { URL(fileURLWithPath: $0) }
+        if set == "recall" {
+            let core = SearchCore()
+            AskBench.items(noise: noise).forEach(core.upsert)
+            for finding in AskEvidence.Finding.allCases { print(AskBench.recall(questions, core, finding)) }
+            return
+        }
+        if let id = argument(after: "--model") { model.settings.polishModelID = id }
+        await model.loadPolishModel()
+        guard model.models.polish == .ready else { return check("polish model loads", false, "\(model.models.polish)") }
+        let findings = argument(after: "--ask-finding").flatMap(AskEvidence.Finding.init).map { [$0] } ?? AskEvidence.Finding.allCases
+        for finding in findings {
+            await AskBench.run(
+                set, questions: questions, finding: finding, looksTwice: !CommandLine.arguments.contains("--ask-once"), noise: noise,
+                cleaner: model.cleaner, verbose: CommandLine.arguments.contains("--ask-verbose"))
+        }
+    }
+
     static func run(model: AppModel) async -> Int32 {
         print("Sotto self test, data folder: \(Paths.root.path)")
+        if CommandLine.arguments.contains("--ask-bench"), let set = argument(after: "--ask-bench") {
+            await askBench(model, set)
+            try? FileManager.default.removeItem(at: Paths.root)
+            return failures == 0 ? 0 : 1
+        }
         vaultChecks(model.vault)
         storeChecks(model)
         journalChecks(model.vault)
@@ -37,6 +63,7 @@ enum SelfTest {
         await minerChecks()
         meetingChecks(model)
         await searchChecks(model)
+        await askChecks(model)
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
 
         if let path = argument(after: "--audio") {
@@ -54,6 +81,8 @@ enum SelfTest {
             SearchBench.run(
                 sizes: (argument(after: "--search-bench") ?? "").split(separator: ",").compactMap { Int($0) })
         }
+        if CommandLine.arguments.contains("--ask-live") { await askLiveChecks(model) }
+        if let folder = argument(after: "--ask-snapshot") { await askSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--snapshot") ?? argument(after: "--search-snapshot") { await searchSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--snapshot") { await snapshots(model, to: URL(fileURLWithPath: folder)) }
         if CommandLine.arguments.contains("--polish") {

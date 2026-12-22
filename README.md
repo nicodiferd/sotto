@@ -118,6 +118,17 @@ Search in the sidebar (Shift-Command-F from any tab) looks through everything at
 
 The index of your words is built in memory when Sotto starts and is never written to disk. Deleted text leaves it at once.
 
+### Ask your meetings
+
+Type a question in Search and press Return: "What did Dana say about pricing?", "What is still open from the hiring review?", "What did we decide last week?". The cleanup model writes a short answer on this Mac, and under each statement are the lines it rests on. Up and Down open them, at the exact line.
+
+- Sotto picks the lines, and checks every statement against them: a statement without a real line, with a number nobody said, or credited to someone who did not say it is not shown. The model then looks at each one a second time.
+- When your meetings do not answer the question, it says so and shows the closest lines.
+- A statement is marked uncertain when the speaker has no name yet, or when something was asked in a meeting and may have been settled later. It is still a small model reading a speech transcript: open the line before you rely on it.
+- Without the cleanup model, or while it loads, you get the closest lines and the reason.
+- A dictation always goes first: it interrupts an answer, which starts over afterwards. Escape stops one.
+- Questions and answers are kept in memory only.
+
 ## Where your data lives
 
 `~/Library/Application Support/Sotto/`
@@ -167,6 +178,7 @@ Add `--audio <file>` to transcribe a recording and simulate crash recovery, and 
 - `--snapshot <folder>` renders the Meetings, Dictionary, Settings and Home tabs and the Learn review list to PNG files.
 - `Sotto --meetings` (not a self test: it reads the real history) lists recorded meetings; `--notes` or `--transcript` prints the newest one, and `--draft-notes --with "Ana"` writes its notes again and prints them without saving.
 - `--search-snapshot <folder>` renders only the search screens. `--search-bench [300,10000]` compares the search with the one it replaced and with SQLite's full text search on made-up data (add 100000 for the largest size, which takes about a minute).
+- `--ask-bench tuning|final [--ask-noise <folder>]` asks made-up questions with known answers and marks the results (needs the cleanup model); `--ask-live` checks that a dictation interrupts an answer; `--ask-snapshot <folder>` renders the answer screens in light and dark.
 - `--meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"]` runs audio files through the meeting pipeline as an interrupted meeting: journals, recovery, transcript, voices (with two or more names) and, with `--polish`, notes. It does not exercise live capture of system audio; that needs a real call.
 
 ## Not in this version

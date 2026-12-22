@@ -582,7 +582,7 @@ extension SelfTest {
     }
 
     /// A key press as the keyboard makes it. Only handed to our own window, never posted.
-    private static func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) -> NSEvent {
+    static func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) -> NSEvent {
         let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
         event.flags = flags
         return NSEvent(cgEvent: event)!

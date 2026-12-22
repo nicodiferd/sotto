@@ -10,6 +10,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - `Sotto --selftest` runs on a throwaway folder and key. Extras: `--audio <file> --vocab "A,B"` (speech and dictionary boosting), `--polish` (cleanup model, about 3 GB, cached in `~/.cache/huggingface`), `--mine` (prints Learn suggestions from real Wispr Flow, Claude Code and project data), `--survey` (lists the software found on this Mac; with `--polish [--model id] [--packs "A,B"]` also builds word packs), `--snapshot <dir>` (renders tabs to PNG).
 - Meetings: `--selftest --meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"] [--polish]` runs files through the meeting pipeline. Live system audio capture cannot be self tested: it needs a real call. `Sotto --meetings [--notes|--transcript|--draft-notes]` reads the real history, read-only.
 - Search: `--selftest --search-snapshot <dir>` renders only the search screens; `--search-bench [300,10000,100000]` prints the A/B table (time it in a Release build, Debug is slower).
+- Questions: `--ask-bench tuning` while changing the prompt, retrieval or checks, `--ask-bench final` only for a number you report (never tune on it). Read the statements it prints: a pattern can call a false sentence right.
 - UI checks: no browser tool. Use `--snapshot` and read the PNGs. Renders are light mode and offscreen; the sidebar material and toolbar do not appear in them.
 - Test speech: `say -v Samantha -o file.aiff "..."` works as `--audio` input.
 
@@ -23,6 +24,9 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Reading other apps' data (Wispr Flow `flow.sqlite`, `~/.claude`) is read-only. Do not leave copies of it on disk.
 
 - The search index (`SearchIndex`, `SearchCore`) lives in memory only: never write it, a query or a result to disk or a log. It follows the Store's four lists by itself (`didSet` calls `refreshIndex`), so code that changes them needs no search wiring.
+
+- Answers from meetings (`MeetingAsker`): the model never decides what is shown. `AskEvidence` picks the lines, `AskCheck` refuses statements their lines do not back. Loosen neither to get more answers: no answer beats a made-up one. Questions and answers are never saved or logged.
+- `Cleaner.clean` interrupts `Cleaner.stream`. Anything else that writes at length should use `stream`, so a dictation never waits.
 
 ## Running app
 
