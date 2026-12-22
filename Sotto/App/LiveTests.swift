@@ -266,6 +266,28 @@ enum LiveTests {
         check("and only my voice is taught",
             store.ownerVoice.samples.count == 1 && VoicePrints.similarity(store.ownerVoice.samples[0].print, mine) > 0.99, "")
 
+        // A line the user claimed stays theirs when the rest of "me" turns out to be someone else.
+        let claimed = meeting([])
+        store.updateMeeting(claimed) { $0.status = .done }
+        let firsts = store.segments(of: claimed).filter { $0.track == .mic }
+        store.relabelSegments(claimed, [firsts[1].id: ("s7", false)])
+        store.updateMeeting(claimed) {
+            $0.details.heard = [
+                MeetingSegment.me: HeardVoice(samples: [VoiceSample(print: ana, seconds: 40, source: .microphone)]),
+                "s7": HeardVoice(samples: [VoiceSample(print: mine, seconds: 20, source: .microphone)]),
+            ]
+        }
+        var small = VoiceTests.said(.mic, 52, 54, "yes please", meeting: claimed).0
+        small.speaker = "s8"
+        store.addSegment(small)
+        meetings.moveLines(claimed, [small.id], to: nil, name: "me")
+        meetings.mergeVoices(claimed, "s7", into: MeetingSegment.me)
+        let settled = store.segments(of: claimed)
+        check("my own lines stay mine when somebody else stops being me",
+            settled.first { $0.id == small.id }?.speaker == MeetingSegment.me && settled.first { $0.id == firsts[0].id }?.speaker != MeetingSegment.me
+                && settled.first { $0.id == firsts[1].id }?.speaker == MeetingSegment.me, "\(settled.map(\.speaker))")
+        store.deleteMeeting(claimed)
+
         // "None of these is me", said during the call, holds after it.
         store.forgetOwnerVoice()
         let none = meeting([])

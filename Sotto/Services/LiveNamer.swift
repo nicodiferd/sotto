@@ -57,6 +57,12 @@ struct LiveNamer {
         /// Seconds of recording not listened to yet.
         var behind = 0.0
 
+        /// A recent line of a voice, long enough to tell who it is.
+        func sample(of speaker: String) -> MeetingSegment? {
+            let lines = segments.filter { $0.speaker == speaker }
+            return lines.last { $0.text.wordCount >= 6 } ?? lines.max { $0.text.count < $1.text.count }
+        }
+
         /// The name a line shows, nil while its voice has none.
         func shown(_ speaker: String) -> String? { speaker == MeetingSegment.me ? "Me" : names[speaker] }
     }

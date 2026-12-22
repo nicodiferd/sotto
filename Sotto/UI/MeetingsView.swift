@@ -237,11 +237,11 @@ struct LiveMeeting: View {
                 if let live = shown.live, !live.askMe.isEmpty {
                     WhichIsYours(
                         meeting: shown.meeting, choices: live.askMe, likely: nil,
-                        sample: { voice in
-                            let lines = live.segments.filter { $0.speaker == voice }.map(\.text)
-                            return lines.last { $0.wordCount >= 6 } ?? lines.max { $0.count < $1.count }
-                        },
-                        choose: { meetings.liveIsMe(live.voices[$0] ?? []) }, none: { meetings.liveNoneIsMe() })
+                        sample: { live.sample(of: $0)?.text },
+                        choose: { voice in
+                            // The answer is about the line that was quoted.
+                            meetings.liveIsMe(live.voices[voice] ?? [], clicked: live.sample(of: voice).flatMap { live.lineVoices[$0.id] })
+                        }, none: { meetings.liveNoneIsMe() })
                         .padding(14)
                         .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                 }

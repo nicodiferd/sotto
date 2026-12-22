@@ -480,6 +480,18 @@ enum VoiceTests {
         check("a guess that is accepted becomes a name and teaches", store.meeting(id)?.name(for: "s2") == "Pia" && person("Pia")?.knowsVoice == true, "")
 
         meetings.mergeVoices(id, "s3", into: MeetingSegment.me)
+        let taughtMe = store.ownerVoice.samples
+        meetings.mergeVoices(id, "s2", into: MeetingSegment.me)
+        check("a second voice of mine keeps what the first one taught",
+            store.ownerVoice.samples.contains { $0.seconds == taughtMe.first?.seconds && VoicePrints.similarity($0.print, taughtMe.first?.print ?? []) > 0.9 }, "")
+        meetings.undoCorrection(id)
+        meetings.setSpeakerName(id, speaker: MeetingSegment.me, name: "Quill")
+        meetings.setSpeakerName(id, speaker: MeetingSegment.me, name: "me")
+        check("my own name takes a wrong one off my voice, with what it taught",
+            store.meeting(id)?.name(for: MeetingSegment.me) == "Me"
+                && person("Quill")?.voiceProfile.samples.contains { $0.meetingID == id && $0.speaker == MeetingSegment.me } != true, "")
+        meetings.undoCorrection(id)
+        meetings.undoCorrection(id)
         check("a voice can be marked as mine", !store.segments(of: id).contains { $0.speaker == "s3" } && !store.ownerVoice.samples.isEmpty, "")
 
         // Undo touches this correction only.
@@ -516,7 +528,7 @@ enum VoiceTests {
         check("a wrongly recognized name can be taken off", store.meeting(pair)?.name(for: MeetingSegment.them) == "Them", "")
 
         for meeting in [id, earlier, second, third, pair] { store.deleteMeeting(meeting) }
-        store.deleteTerms(Set(store.terms.filter { ["Noor", "Iris", "Tomas", "Pia", "Omar", "Lena", "Lars", "Carl"].contains($0.text) }.map(\.id)))
+        store.deleteTerms(Set(store.terms.filter { ["Noor", "Iris", "Tomas", "Pia", "Omar", "Quill", "Lena", "Lars", "Carl"].contains($0.text) }.map(\.id)))
         store.forgetOwnerVoice()
         meetings.corrections = [:]
         meetings.earlierOffer = nil

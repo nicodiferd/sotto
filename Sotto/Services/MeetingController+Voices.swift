@@ -528,6 +528,9 @@ extension MeetingController {
             // What the picked voice sounds like, before it is mixed with anything.
             let picked = store.meeting(id)?.voiceSamples(speaker) ?? []
             if target == MeetingSegment.me { giveWay(id, to: speaker) }
+            // A voice picked before stays taught when this one is more of the same person.
+            let stays = store.segments(of: id).contains { $0.speaker == MeetingSegment.me }
+            let earlier = stays ? store.ownerVoice.samples.filter { $0.meetingID == id && $0.confirmed == true } : []
             guard let meeting = store.meeting(id) else { return }
             var changes: [String: (speaker: String, echo: Bool)] = [:]
             for segment in store.segments(of: id) where segment.speaker == speaker { changes[segment.id] = (target, segment.echo) }
@@ -572,7 +575,8 @@ extension MeetingController {
                     $0.details.noneIsMe = nil
                 }
                 var owner = store.ownerVoice
-                for var sample in picked where sample.seconds >= 2 {
+                let clearest = Dictionary(grouping: earlier + picked, by: \.source).compactMap { $0.value.max { $0.seconds < $1.seconds } }
+                for var sample in clearest where sample.seconds >= 2 {
                     sample.speaker = target
                     sample.confirmed = true
                     owner.add(sample)
@@ -597,19 +601,22 @@ extension MeetingController {
         let words = mine.reduce(0) { $0 + $1.text.wordCount }
         let theirs = mine.filter { marked.contains($0.id) }.reduce(0) { $0 + $1.text.wordCount }
         guard words > 0, theirs * 2 < words else { return }
-        if meeting.voiceSamples(MeetingSegment.me).isEmpty || meeting.voiceSamples(speaker).isEmpty {
+        if !(meeting.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
+            // The user already said who that is.
+        } else if meeting.voiceSamples(MeetingSegment.me).isEmpty || meeting.voiceSamples(speaker).isEmpty {
             // Nothing to compare: only a voice Sotto knew stays.
             guard meeting.details.meByVoice != true else { return }
         } else if sameSound(meeting, MeetingSegment.me, speaker) {
             return
         }
-        moveVoice(id, MeetingSegment.me, to: freshKey(id))
+        moveVoice(id, MeetingSegment.me, to: freshKey(id), keeping: marked)
     }
 
-    /// Gives a voice another key, with what it sounds like.
-    func moveVoice(_ id: String, _ speaker: String, to key: String) {
+    /// Gives a voice another key, with what it sounds like. The lines in
+    /// `keeping` stay where they are.
+    func moveVoice(_ id: String, _ speaker: String, to key: String, keeping: Set<String> = []) {
         var changes: [String: (speaker: String, echo: Bool)] = [:]
-        for segment in store.segments(of: id) where segment.speaker == speaker { changes[segment.id] = (key, segment.echo) }
+        for segment in store.segments(of: id) where segment.speaker == speaker && !keeping.contains(segment.id) { changes[segment.id] = (key, segment.echo) }
         store.relabelSegments(id, changes)
         store.updateMeeting(id) {
             let sound = $0.details.heard?[speaker].map { heard in
@@ -649,10 +656,16 @@ extension MeetingController {
     /// The user confirmed the voice that already counts as theirs.
     func confirmMe(_ id: String) {
         guard let meeting = store.meeting(id) else { return }
+        // Whoever it was taken for has not been heard here after all.
+        unlearn(meeting: id, speaker: MeetingSegment.me)
         let lines = store.segments(of: id).filter { $0.speaker == MeetingSegment.me }.map(\.id)
         store.updateMeeting(id) {
+            let old = $0.details.speakerNames.removeValue(forKey: MeetingSegment.me)
+            $0.details.recognized?.removeAll { $0 == MeetingSegment.me }
+            if let old { Self.unexpect(old, in: &$0) }
             $0.details.markedMine = lines.isEmpty ? nil : lines.sorted()
             $0.details.askMe = nil
+            $0.details.noneIsMe = nil
         }
         var owner = store.ownerVoice
         for var sample in meeting.voiceSamples(MeetingSegment.me) where sample.seconds >= 2 {
@@ -803,7 +816,9 @@ extension MeetingController {
             let old = mine.contains(segment.id) ? Self.markedVote : before[segment.id] ?? ""
             votes[segment.speaker, default: [:]][old, default: 0] += segment.text.wordCount
         }
-        var newKeys: [String: String] = [:]
+        // Voices still change keys below, so ticks wait until that is over.
+        let ticks = now.details.done
+        store.updateMeeting(id) { $0.details.done = nil }
         for (key, olds) in votes.sorted(by: { $0.key < $1.key }) {
             guard let best = olds.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }),
                 best.value * 10 >= olds.values.reduce(0, +) * 6
@@ -813,7 +828,6 @@ extension MeetingController {
                 if key != MeetingSegment.me { mergeVoices(id, key, into: MeetingSegment.me) }
                 continue
             }
-            if newKeys[old] == nil { newKeys[old] = key }
             let given = now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old]
             store.updateMeeting(id) {
                 let guessed = $0.details.recognized?.contains(key) == true ? $0.details.speakerNames[key] : nil
@@ -840,9 +854,16 @@ extension MeetingController {
                 teach(given, samples, meeting: id, speaker: key)
             }
         }
-        store.updateMeeting(id) {
-            $0.details.done = Self.moved($0.details.done, newKeys, onlyKnown: true)
+        // Each old voice is now the one that says most of its words.
+        var went: [String: [String: Int]] = [:]
+        for segment in store.segments(of: id).spoken {
+            if let old = before[segment.id] { went[old, default: [:]][segment.speaker, default: 0] += segment.text.wordCount }
         }
+        let newKeys = went.compactMapValues { keys -> String? in
+            guard let best = keys.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), best.value * 10 >= keys.values.reduce(0, +) * 6 else { return nil }
+            return best.key
+        }
+        store.updateMeeting(id) { $0.details.done = Self.moved(ticks, newKeys, onlyKnown: true) }
         corrections[id] = nil
         return true
     }
