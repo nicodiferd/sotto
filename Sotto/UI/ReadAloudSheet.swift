@@ -21,11 +21,12 @@ struct ReadAloudSheet: View {
                 Text("Teach Sotto your voice").font(.title2.weight(.semibold))
                 Text("Read this aloud the way you normally talk. The recording is not saved, only numbers that describe your voice, encrypted on this Mac.")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(Self.text)
                 .font(.title3)
                 .lineSpacing(5)
-                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
             status
             HStack {
                 Spacer()

@@ -66,6 +66,7 @@ enum SelfTest {
         voiceChecks()
         VoiceTests.run(model) { check($0, $1, $2) }
         await VoiceTests.again(model) { check($0, $1, $2) }
+        await LiveTests.run(model) { check($0, $1, $2) }
         meetingWatchChecks()
         surveyChecks()
         await minerChecks()
@@ -892,6 +893,7 @@ enum SelfTest {
         ])
         let meetingID = sampleMeeting(model)
         await VoiceTests.snapshots(model, to: folder) { render($0, size: $1, to: $2) }
+        await LiveTests.snapshots(model, to: folder)
         for tab in [DashboardTab.meetings, .dictionary, .settings, .home] {
             render(AnyView(DashboardWindow.shared.makeRootView(tab: tab)), size: NSSize(width: 940, height: 640),
                 to: folder.appendingPathComponent("\(tab.rawValue).png"))
@@ -946,15 +948,15 @@ enum SelfTest {
         print("snapshots: \(folder.path)")
     }
 
-    static func render(_ view: AnyView, size: NSSize, to url: URL) {
-        let window = stage(view, size: size)
+    static func render(_ view: AnyView, size: NSSize, to url: URL, dark: Bool = false) {
+        let window = stage(dark ? AnyView(view.background(Color(nsColor: .windowBackgroundColor))) : view, size: size, dark: dark)
         RunLoop.main.run(until: Date().addingTimeInterval(1.0))
         capture(window, to: url)
         window.orderOut(nil)
     }
 
     /// Shows a view in a window far off the screen.
-    static func stage(_ view: AnyView, size: NSSize) -> NSWindow {
+    static func stage(_ view: AnyView, size: NSSize, dark: Bool = false) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -6000, y: -6000), size: size),
             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
@@ -963,8 +965,8 @@ enum SelfTest {
         // Fixed size, and light mode: the cached image has no window background.
         host.sizingOptions = []
         host.frame = NSRect(origin: .zero, size: size)
-        host.appearance = NSAppearance(named: .aqua)
-        window.appearance = NSAppearance(named: .aqua)
+        host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         window.setContentSize(size)
         window.orderFrontRegardless()

@@ -312,6 +312,10 @@ struct SettingsView: View {
                     }
                 }
             }
+            Toggle(isOn: $settings.liveNames) {
+                Text("Name voices during a meeting")
+                Text("Names appear while people talk. A dictation goes first, and so does battery life in Low Power Mode. Without this, voices are named when the meeting ends.")
+            }
             Picker(selection: $settings.meetingAudioRetention) {
                 ForEach(AppSettings.MeetingAudioRetention.allCases) { Text($0.title).tag($0) }
             } label: {

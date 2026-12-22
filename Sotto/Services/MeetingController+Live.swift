@@ -7,7 +7,6 @@ extension MeetingController {
     static let liveInterval = 2.0
 
     func startLiveNames(_ id: String) {
-        liveTask?.cancel()
         liveSession = nil
         liveView = nil
         liveID = nil
@@ -16,16 +15,16 @@ extension MeetingController {
         let files = [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)].compactMap { track, file in
             file.map { (track: track, url: Paths.meetingAudioFile($0)) }
         }
-        liveTask = Task(priority: .utility) { [weak self, vault] in
+        Task(priority: .utility) { [weak self, vault] in
             do {
                 try await session.open(files, vault: vault)
             } catch {
                 // No model, or no connection to fetch it: the call goes on as it did before live names.
                 return
             }
-            guard let self, !Task.isCancelled, self.activeID == id else { return await session.close() }
+            guard let self, self.activeID == id else { return await session.close() }
             self.liveSession = session
-            await self.runLive(session)
+            session.loop = Task(priority: .utility) { await self.runLive(session) }
         }
     }
 
@@ -74,10 +73,23 @@ extension MeetingController {
 
     private func stopLive(_ session: LiveSession) {
         keepLiveNames(session.meetingID)
-        liveSession = nil
-        liveView = nil
-        liveID = nil
+        if liveSession === session {
+            liveSession = nil
+            liveView = nil
+            liveID = nil
+        }
         Task { await session.close() }
+    }
+
+    /// The call is over. The names stay on screen, and what was heard is kept
+    /// for the pass that follows, also when the next meeting starts right away.
+    func stopLiveNames(_ id: String) {
+        guard let session = liveSession, session.meetingID == id else { return }
+        keepLiveNames(id)
+        endedSessions[id] = session
+        liveSession = nil
+        // Ends the waiting between two looks; a look under way is finished first.
+        session.loop?.cancel()
     }
 
     /// Called for every line as it is transcribed.
@@ -115,7 +127,7 @@ extension MeetingController {
 
     /// Saves the user's answers, so a crash does not lose them.
     func keepLiveNames(_ id: String) {
-        guard let session = liveSession, session.meetingID == id else { return }
+        guard let session = endedSessions[id] ?? liveSession, session.meetingID == id else { return }
         let names = session.liveNames
         store.updateMeeting(id) { $0.details.liveNames = names.isEmpty ? nil : names }
     }
@@ -125,17 +137,14 @@ extension MeetingController {
     /// The voices heard during the call, complete to the last second, or nil
     /// when the recordings have to be listened to from the start.
     func finishLiveNames(_ id: String) async -> [MeetingSegment.Track: VoiceTrack]? {
-        guard let session = liveSession, session.meetingID == id else { return nil }
-        liveTask?.cancel()
-        await liveTask?.value
-        liveTask = nil
-        liveSession = nil
+        guard let session = endedSessions.removeValue(forKey: id) else { return nil }
+        await session.loop?.value
         return await session.finish()
     }
 
     func endLiveNames(_ id: String) {
-        guard liveID == id || liveSession?.meetingID == id else { return }
-        liveSession = nil
+        if let left = endedSessions.removeValue(forKey: id) { Task { await left.close() } }
+        guard liveID == id else { return }
         liveView = nil
         liveID = nil
     }
@@ -214,5 +223,13 @@ extension MeetingController {
             $0.details.heard?[key] = sound
             if speaker == MeetingSegment.me { $0.details.meByVoice = nil }
         }
+    }
+}
+
+extension MeetingController {
+    /// Puts live names on the screen without a meeting (self-test screenshots).
+    func showLive(_ id: String?, _ view: LiveNamer.View?) {
+        liveID = id
+        liveView = view
     }
 }

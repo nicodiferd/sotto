@@ -282,7 +282,7 @@ extension VoiceEvaluation {
         (tally.words, tally.right, tally.wrong, tally.none) = (liveScore.nameable, liveScore.right, liveScore.wrong, liveScore.none)
 
         // The pass after the call, on what the live work already heard.
-        meetings.liveSession = session
+        meetings.endedSessions[id] = session
         store.updateMeeting(id) {
             $0.duration = length
             $0.status = .finishing

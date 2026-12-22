@@ -63,7 +63,8 @@ final class MeetingController: ObservableObject {
     /// The meeting `liveView` belongs to.
     @Published var liveID: String?
     var liveSession: LiveSession?
-    var liveTask: Task<Void, Never>?
+    /// Sessions of meetings that ended and are still being finished.
+    var endedSessions: [String: LiveSession] = [:]
     /// True while a dictation is being recorded or written: it goes first.
     var isDictating: () -> Bool = { false }
 
@@ -223,7 +224,7 @@ final class MeetingController: ObservableObject {
             $0.status = .finishing
         }
         working[id] = "Finishing the transcript"
-        liveTask?.cancel()
+        stopLiveNames(id)
         let pending = transcription
         transcription = nil
         Task {

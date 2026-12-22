@@ -16,6 +16,8 @@ final class LiveSession {
     private(set) var view = LiveNamer.View()
     private(set) var answers: [LiveNamer.Voice: LiveNamer.Answer] = [:]
     private(set) var noneIsMe = false
+    /// The work that keeps this session up to date.
+    var loop: Task<Void, Never>?
     private var times: [String: [WordTime]] = [:]
     private var heard: [LiveEar.Heard] = []
     /// First ideas from single lines, until the line is settled.
@@ -27,6 +29,8 @@ final class LiveSession {
         var known: [Double] = []
         var lines = 0
         var echoes = 0
+        var typed: String?
+        var people = 0
     }
 
     /// Audio listened to in one go. Short, so a dictation gets its turn.
@@ -64,7 +68,8 @@ final class LiveSession {
         for line in lines where times[line.id] == nil { times[line.id] = wordTimes(line.id) }
         let (all, known, words) = (heard, current(), times)
         let behind = heard.isEmpty ? recorded : max(0, recorded - (heard.map(\.read).min() ?? 0))
-        let now = Seen(known: heard.map(\.known), lines: lines.count, echoes: lines.filter(\.echo).count)
+        let now = Seen(known: heard.map(\.known), lines: lines.count, echoes: lines.filter(\.echo).count, typed: known.onlyTyped,
+            people: known.decider.people.count)
         guard now != seen else {
             view.behind = behind
             return

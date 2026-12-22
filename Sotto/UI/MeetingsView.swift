@@ -225,20 +225,30 @@ struct LiveMeeting: View {
     var match: MatchFocus?
 
     var body: some View {
+        let shown = meetings.shown(meeting)
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 MeetingHeading(meeting: meeting, match: match)
-                Text("When the meeting ends, Sotto tells the voices apart and names the ones it has heard before.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                LiveNamesNote(live: shown.live)
                 controls
                 callAudioHelp
+                if let live = shown.live, !live.askMe.isEmpty {
+                    WhichIsYours(
+                        meeting: shown.meeting, choices: live.askMe, likely: nil,
+                        sample: { voice in
+                            let lines = live.segments.filter { $0.speaker == voice }.map(\.text)
+                            return lines.last { $0.wordCount >= 6 } ?? lines.max { $0.count < $1.count }
+                        },
+                        choose: { meetings.liveIsMe($0) }, none: { meetings.liveNoneIsMe() })
+                        .padding(14)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                }
             }
             .padding(20)
 
             Divider()
 
-            let turns = Meeting.turns(store.segments(of: meeting.id))
+            let turns = Meeting.turns(shown.segments)
             if turns.isEmpty {
                 ContentUnavailableView(
                     "Listening",
@@ -247,13 +257,13 @@ struct LiveMeeting: View {
             } else {
                 if let match {
                     MatchScroll(match: match, turns: turns) {
-                        TranscriptLines(meeting: meeting, turns: turns, match: match)
+                        TranscriptLines(meeting: shown.meeting, turns: turns, match: match, live: shown.live != nil)
                             .padding(20)
                     }
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            TranscriptLines(meeting: meeting, turns: turns)
+                            TranscriptLines(meeting: shown.meeting, turns: turns, live: shown.live != nil)
                                 .padding(20)
                             Color.clear.frame(height: 1).id("end")
                         }
@@ -362,6 +372,8 @@ private struct TranscriptLines: View {
     var match: MatchFocus?
     /// A finished meeting's names can be changed right where they stand.
     var editable = false
+    /// Names that are still being worked out, while the meeting runs.
+    var live = false
 
     var body: some View {
         let speakers = turns.reduce(into: [String]()) { if !$0.contains($1.speaker) { $0.append($1.speaker) } }
@@ -373,7 +385,11 @@ private struct TranscriptLines: View {
                         .foregroundStyle(.tertiary)
                         .frame(width: 44, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 2) {
-                        SpeakerLabel(meeting: meeting, turn: turn, speakers: speakers, editable: editable)
+                        if live {
+                            LiveSpeakerLabel(meeting: meeting, speaker: turn.speaker)
+                        } else {
+                            SpeakerLabel(meeting: meeting, turn: turn, speakers: speakers, editable: editable)
+                        }
                         Text(match?.highlighted(turn) ?? AttributedString(turn.text))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -399,9 +415,12 @@ struct MeetingDetail: View {
     @State private var confirmDelete = false
 
     private var segments: [MeetingSegment] { store.segments(of: meeting.id) }
+    /// The call just ended and the voices are being gone over once more:
+    /// the names from the call stay on screen until that is done.
+    private var isSettling: Bool { meetings.liveID == meeting.id }
 
     var body: some View {
-        let turns = Meeting.turns(segments)
+        let turns = Meeting.turns(meetings.shown(meeting).segments)
         MatchScroll(match: match, turns: turns) {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -423,7 +442,7 @@ struct MeetingDetail: View {
                 }
                 if !turns.isEmpty {
                     notes
-                    VoicesCard(meeting: meeting).matchAnchor(MatchFocus.anchor("voices"))
+                    if !isSettling { VoicesCard(meeting: meeting).matchAnchor(MatchFocus.anchor("voices")) }
                     transcript(turns)
                 }
                 HStack {
@@ -508,7 +527,7 @@ struct MeetingDetail: View {
                 BlockTitle(title: "Transcript", caption: "Exactly what the speech model heard. Click a name to change who said it.") {
                     CopyButton(what: "transcript") { meeting.transcript(segments, timestamps: true) }
                 }
-                TranscriptLines(meeting: meeting, turns: turns, match: match, editable: meetings.canCorrect(meeting))
+                TranscriptLines(meeting: meetings.shown(meeting).meeting, turns: turns, match: match, editable: meetings.canCorrect(meeting))
             }
         }
     }

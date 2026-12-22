@@ -55,7 +55,7 @@ struct VoicesCard: View {
                 ForEach(speakers, id: \.self) { speaker in
                     VoiceRow(
                         meeting: meeting, speaker: speaker, others: speakers.filter { $0 != speaker },
-                        share: Double(words[speaker] ?? 0) / Double(total), sample: sample(of: speaker),
+                        share: Double(words[speaker] ?? 0) / Double(total), sample: choices.contains(speaker) ? nil : sample(of: speaker),
                         waiting: waiting)
                 }
                 if let offer = meetings.earlierOffer, offer.meetingID == meeting.id {
