@@ -23,6 +23,10 @@ enum SelfTest {
     }
 
     static func run(model: AppModel) async -> Int32 {
+        if CommandLine.arguments.contains("--voice-eval") {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await VoiceEvaluation.run(model: model)
+        }
         print("Sotto self test, data folder: \(Paths.root.path)")
         vaultChecks(model.vault)
         storeChecks(model)

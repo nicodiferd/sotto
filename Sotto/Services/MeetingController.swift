@@ -29,15 +29,33 @@ final class MeetingController: ObservableObject {
     /// Shown once when a meeting could not start.
     @Published var startProblem: String?
 
-    private let store: Store
-    private let vault: Vault
-    private let settings: AppSettings
+    let store: Store
+    let vault: Vault
+    let settings: AppSettings
     private let models: ModelStatus
     private let transcriber: Transcriber
     private let cleaner: Cleaner
-    private let backups: BackupService
+    let backups: BackupService
     private let permissions: Permissions
-    private let separator = SpeakerSeparator()
+    let voices: SpeakerSeparator
+    let sourceSeparator = SourceSeparator()
+
+    /// How people are told apart. `source` is the method up to 0.2, only
+    /// used to compare the two.
+    enum Method { case voices, source }
+    var method = Method.voices
+    /// What takes part in deciding who a voice is.
+    var evidence = VoiceDecider.Evidence.prints
+    /// Lets the evaluation reuse a transcript instead of transcribing the same recording again.
+    var savedTranscript: ((MeetingSegment.Track, Double) -> Transcriber.Heard?)?
+    /// Lets the evaluation reuse what was heard in a recording, for the new and the old method.
+    var savedSource: ((String, VoiceDecider.Source) async -> VoiceDecider.Source?)?
+    var savedSourceVoices: ((String, Int?) async -> SourceSeparator.Voices?)?
+
+    /// What the last correction in a meeting changed, newest last.
+    @Published var corrections: [String: [VoiceCorrection]] = [:]
+    /// Earlier meetings where a voice that was just named seems to talk too.
+    @Published var earlierOffer: EarlierOffer?
 
     private struct Job {
         let meetingID: String
@@ -51,8 +69,9 @@ final class MeetingController: ObservableObject {
 
     init(
         store: Store, vault: Vault, settings: AppSettings, models: ModelStatus, transcriber: Transcriber,
-        cleaner: Cleaner, backups: BackupService, permissions: Permissions
+        cleaner: Cleaner, backups: BackupService, permissions: Permissions, voices: SpeakerSeparator
     ) {
+        self.voices = voices
         self.store = store
         self.vault = vault
         self.settings = settings
@@ -189,12 +208,20 @@ final class MeetingController: ObservableObject {
     }
 
     private func transcribe(_ job: Job) async {
-        guard let text = try? await transcriber.transcribe(job.chunk.samples), !text.isEmpty else { return }
+        let heard: Transcriber.Heard
+        if let saved = savedTranscript?(job.track, job.chunk.start) {
+            heard = saved
+        } else {
+            guard let fresh = try? await transcriber.hear(job.chunk.samples) else { return }
+            heard = fresh
+        }
+        guard !heard.text.isEmpty else { return }
         let segment = MeetingSegment(
             id: UUID().uuidString, meetingID: job.meetingID, track: job.track,
             speaker: job.track == .mic ? MeetingSegment.me : MeetingSegment.them,
-            start: job.chunk.start, end: job.chunk.end, text: text)
+            start: job.chunk.start, end: job.chunk.end, text: heard.text)
         guard store.addSegment(segment) else { return }
+        store.saveWords(heard.words, for: segment)
         // Only the last stretch of the call can have just come out of the speakers.
         let recent = store.segments(of: job.meetingID).filter { $0.end > segment.start - 30 }
         markEchoes(job.meetingID, among: recent)
@@ -211,7 +238,7 @@ final class MeetingController: ObservableObject {
 
     // MARK: After the call
 
-    private func finish(_ id: String, recovered: Bool = false) async {
+    func finish(_ id: String, recovered: Bool = false) async {
         guard let meeting = store.meeting(id) else { return }
         let segments = store.segments(of: id)
 
@@ -223,10 +250,17 @@ final class MeetingController: ObservableObject {
         }
         markEchoes(id, among: segments)
 
-        if let file = meeting.systemFile, segments.contains(where: { $0.track == .system }) {
+        if !segments.isEmpty {
             working[id] = "Telling voices apart"
-            await separateSpeakers(id, file: file, expected: meeting.details.people.count)
-            recognizeVoices(id)
+            switch method {
+            case .voices:
+                await tellVoicesApart(id)
+            case .source:
+                if let file = meeting.systemFile, segments.contains(where: { $0.track == .system }) {
+                    await separateBySource(id, file: file, expected: meeting.details.people.count)
+                    recognizeBySource(id)
+                }
+            }
         }
 
         store.updateMeeting(id) {
@@ -269,84 +303,6 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    /// Splits the call audio into voices and remembers what each sounds
-    /// like. With one voice the call stays "them"; with more, each gets a key.
-    private func separateSpeakers(_ id: String, file: String, expected: Int) async {
-        guard let samples = try? AudioJournal.read(url: Paths.meetingAudioFile(file), vault: vault),
-            samples.count > AudioJournal.sampleRate * 2,
-            var voices = try? await separator.voices(in: samples, maxSpeakers: expected >= 2 ? expected : nil)
-        else { return }
-        // A stray second of noise is not a person.
-        let total = voices.seconds.values.reduce(0, +)
-        let real = Set(voices.seconds.filter { $0.value >= max(3, total * 0.03) }.keys)
-        voices.spans.removeAll { !real.contains($0.speaker) }
-        voices.prints = voices.prints.filter { real.contains($0.key) }
-
-        let segments = store.segments(of: id)
-        let assigned = SpeakerSeparator.assign(segments, from: voices.spans)
-        let heard = Set(assigned.values)
-        guard heard.count > 1 else {
-            // One voice on the call is simply "them"; its print is still worth keeping.
-            let only = heard.first ?? voices.prints.keys.first
-            if let only, let print = voices.prints[only] {
-                store.updateMeeting(id) { $0.details.voices = [MeetingSegment.them: print] }
-            }
-            return
-        }
-        var changes: [String: (speaker: String, echo: Bool)] = [:]
-        for segment in segments {
-            if let speaker = assigned[segment.id] { changes[segment.id] = (speaker, segment.echo) }
-        }
-        store.relabelSegments(id, changes)
-        store.updateMeeting(id) { $0.details.voices = voices.prints.filter { heard.contains($0.key) } }
-    }
-
-    /// Names the voices Sotto has heard before, and the one remaining voice
-    /// when exactly one expected person is left.
-    private func recognizeVoices(_ id: String) {
-        guard let meeting = store.meeting(id), let voices = meeting.details.voices, !voices.isEmpty else { return }
-        let unnamed = voices.filter { (meeting.details.speakerNames[$0.key] ?? "").isEmpty }
-        let people = store.terms.filter { $0.kind == .person && $0.voice != nil }
-        let matches = VoicePrints.match(unnamed, people: people)
-        var names = meeting.details.speakerNames
-        var recognized = meeting.details.recognized ?? []
-        for (key, person) in matches {
-            names[key] = person.text
-            recognized.append(key)
-        }
-        // Someone expected and not yet heard, and one voice nobody claimed: that is them.
-        let named = Set(names.values.map(VocabularyText.key))
-        let waiting = meeting.details.people.filter { !named.contains(VocabularyText.key($0)) }
-        let open = voices.keys.filter { (names[$0] ?? "").isEmpty }
-        if waiting.count == 1, open.count == 1, let key = open.first {
-            names[key] = waiting[0]
-            if let print = voices[key] { learnVoice(waiting[0], print) }
-        }
-        guard names != meeting.details.speakerNames else { return }
-        store.updateMeeting(id) {
-            $0.details.speakerNames = names
-            $0.details.recognized = recognized.isEmpty ? nil : recognized
-            for name in names.values where !$0.details.people.contains(where: { VocabularyText.key($0) == VocabularyText.key(name) }) {
-                $0.details.people.append(name)
-            }
-            if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
-        }
-    }
-
-    /// Remembers what a named person sounds like, on their Directory entry.
-    /// Someone new is added to the Directory as a person.
-    private func learnVoice(_ name: String, _ print: [Float]) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !print.isEmpty else { return }
-        let key = VocabularyText.key(trimmed)
-        var person = store.terms.first { $0.key == key }
-            ?? VocabularyTerm(
-                text: trimmed, source: .meetings, fixCase: !English.isEveryday(trimmed), kind: .person)
-        person.voice = VoicePrints.merged(person.voice, count: person.voiceCount ?? 0, with: print)
-        person.voiceCount = (person.voiceCount ?? 0) + 1
-        store.saveTerms([person])
-    }
-
     /// Writes (or rewrites) the notes from the saved transcript.
     func writeNotes(_ id: String) async {
         guard let meeting = store.meeting(id) else { return }
@@ -381,6 +337,8 @@ final class MeetingController: ObservableObject {
         }
     }
 
+    func setWorking(_ id: String, _ text: String?) { working[id] = text }
+
     // MARK: Details
 
     func setTitle(_ id: String, _ title: String) {
@@ -401,34 +359,13 @@ final class MeetingController: ObservableObject {
             if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
         }
         guard let meeting = store.meeting(id), meeting.details.people != before else { return }
-        // One name and one voice on the call: that voice is theirs.
-        if meeting.details.people.count == 1, meeting.details.voices?.count == 1,
-            let print = meeting.details.voices?[MeetingSegment.them],
-            (meeting.details.speakerNames[MeetingSegment.them] ?? "").isEmpty
-        {
-            learnVoice(meeting.details.people[0], print)
-        }
-        renameInNotes(id)
-    }
-
-    func setSpeakerName(_ id: String, speaker: String, name: String) {
-        let before = store.meeting(id)?.details.speakerNames
-        store.updateMeeting(id) {
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            $0.details.speakerNames[speaker] = trimmed.isEmpty ? nil : trimmed
-            // A name the user typed is theirs, not a guess.
-            $0.details.recognized?.removeAll { $0 == speaker }
-        }
-        guard let meeting = store.meeting(id), meeting.details.speakerNames != before else { return }
-        if let name = meeting.details.speakerNames[speaker], let print = meeting.details.voices?[speaker] {
-            learnVoice(name, print)
-        }
+        teachOnlyPerson(id)
         renameInNotes(id)
     }
 
     /// Notes written before someone was named still say "Them". Once a
     /// finished meeting's names change, its notes are written again.
-    private func renameInNotes(_ id: String) {
+    func renameInNotes(_ id: String) {
         guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil,
             models.polish == .ready
         else { return }
@@ -497,7 +434,7 @@ final class MeetingController: ObservableObject {
             guard !files.isEmpty else { continue }
             let age = now.timeIntervalSince(meeting.createdAt)
             let remove: Bool
-            switch (meeting.status, settings.audioRetention) {
+            switch (meeting.status, settings.meetingAudio) {
             case (.done, .untilTranscribed): remove = true
             case (.done, .thirtyDays): remove = age > 30 * 86_400
             case (.failed, .untilTranscribed), (.failed, .thirtyDays): remove = age > 7 * 86_400

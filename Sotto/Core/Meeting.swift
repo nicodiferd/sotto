@@ -24,6 +24,16 @@ struct Meeting: Identifiable, Hashable {
         var voices: [String: [Float]]?
         /// Speaker keys Sotto named on its own, from a voice heard before.
         var recognized: [String]?
+        /// What each voice sounds like, by speaker key, with where it was
+        /// heard and which model made the numbers. Replaces `voices`, which
+        /// is only read from meetings saved up to 0.2.
+        var heard: [String: HeardVoice]?
+        /// Names Sotto is guessing, by speaker key.
+        var suggestions: [String: NameSuggestion]?
+        /// Names the user turned down, by speaker key.
+        var rejected: [String: [String]]?
+        /// "Me" was decided by the user's voice, not by the microphone.
+        var meByVoice: Bool?
     }
 
     let id: String
@@ -116,6 +126,8 @@ extension Meeting {
         let speaker: String
         let start: Double
         var text: String
+        /// The segments joined into this turn.
+        var segments: [String] = []
     }
 
     static func turns(_ segments: [MeetingSegment]) -> [Turn] {
@@ -123,8 +135,12 @@ extension Meeting {
         for segment in segments.spoken {
             if let last = turns.last, last.speaker == segment.speaker, segment.start - last.start < 90 {
                 turns[turns.count - 1].text += " " + segment.text
+                turns[turns.count - 1].segments.append(segment.id)
             } else {
-                turns.append(Turn(id: segment.id, speaker: segment.speaker, start: segment.start, text: segment.text))
+                turns.append(
+                    Turn(
+                        id: segment.id, speaker: segment.speaker, start: segment.start, text: segment.text,
+                        segments: [segment.id]))
             }
         }
         return turns
@@ -365,7 +381,7 @@ extension Store {
         meetingSegments[meetingID] = list
     }
 
-    private func persist(_ segment: MeetingSegment) throws {
+    func persist(_ segment: MeetingSegment) throws {
         let sealed = try vault.seal(segment.text, context: segment.id + ":segment")
         try db.run(
             """
@@ -385,6 +401,7 @@ extension Store {
             try? FileManager.default.removeItem(at: Paths.meetingAudioFile(file))
         }
         try? db.run("DELETE FROM meeting_segment WHERE meeting_id = ?", [.text(id)])
+        try? db.run("DELETE FROM segment_words WHERE meeting_id = ?", [.text(id)])
         try? db.run("DELETE FROM meeting WHERE id = ?", [.text(id)])
         meetings.removeAll { $0.id == id }
         meetingSegments[id] = nil

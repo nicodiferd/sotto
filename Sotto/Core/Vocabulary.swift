@@ -71,11 +71,14 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
     var note = ""
     /// The software whose vocabulary this word belongs to, when it came from a word pack.
     var pack = ""
+    /// For a person: one averaged voice print, as saved up to 0.2. Only read,
+    /// through `voiceProfile`, so what was learned then still counts.
+    var voice: [Float]?
+    /// How many meetings that print was learned from.
+    var voiceCount: Int?
     /// For a person: what their voice sounds like, learned from meetings
     /// where one of the voices was given this name. Numbers only, no audio.
-    var voice: [Float]?
-    /// How many meetings the voice print was learned from.
-    var voiceCount: Int?
+    var profile: VoiceProfile?
 
     var key: String { VocabularyText.key(text) }
 }
@@ -96,6 +99,8 @@ extension VocabularyTerm {
         pack = try values.decodeIfPresent(String.self, forKey: .pack) ?? ""
         voice = try values.decodeIfPresent([Float].self, forKey: .voice)
         voiceCount = try values.decodeIfPresent(Int.self, forKey: .voiceCount)
+        // An unreadable profile must never cost the user the entry itself.
+        profile = (try? values.decodeIfPresent(VoiceProfile.self, forKey: .profile)) ?? nil
     }
 }
 
@@ -263,6 +268,14 @@ enum VoicePrints {
     static func normalized(_ vector: [Float]) -> [Float] {
         let length = vector.reduce(Float(0)) { $0 + $1 * $1 }.squareRoot()
         return length > 0 ? vector.map { $0 / length } : vector
+    }
+
+    /// 1 for the same direction, 0 for unrelated. Both prints must be unit length.
+    static func similarity(_ a: [Float], _ b: [Float]) -> Float {
+        guard a.count == b.count, !a.isEmpty else { return -1 }
+        var sum: Float = 0
+        for index in a.indices { sum += a[index] * b[index] }
+        return sum
     }
 
     /// 0 for the same direction, 2 for opposite. Infinite when they cannot be compared.

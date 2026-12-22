@@ -15,6 +15,7 @@ final class AppModel: ObservableObject {
     let permissions = Permissions()
     let transcriber = Transcriber()
     let cleaner = Cleaner()
+    let voices = SpeakerSeparator()
     let vault: Vault
     let store: Store
     let backups: BackupService
@@ -48,10 +49,10 @@ final class AppModel: ObservableObject {
         backups = BackupService(store: store, settings: settings)
         controller = DictationController(
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
-            cleaner: cleaner, backups: backups, permissions: permissions)
+            cleaner: cleaner, backups: backups, permissions: permissions, voices: voices)
         meetings = MeetingController(
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
-            cleaner: cleaner, backups: backups, permissions: permissions)
+            cleaner: cleaner, backups: backups, permissions: permissions, voices: voices)
         watcher = MeetingWatcher(meetings: meetings, dictation: controller, settings: settings)
     }
 
