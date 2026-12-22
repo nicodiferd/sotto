@@ -215,18 +215,24 @@ struct PersonPage {
         _ person: PersonRef, _ book: PeopleBook, _ keys: Set<String>, meetings: [Meeting], voices: [String: [SearchCore.Voice]], core: SearchCore
     ) -> [Task] {
         var tasks: [Task] = []
+        /// Every word of their names, to pass over meetings that have nothing of theirs.
+        let own = Set((book.names(of: person) + (person.isMe ? [SearchItem.me, book.owner.name] : [])).flatMap { SearchText.tokens($0).map(\.text) })
         for meeting in meetings where !meeting.unreadable {
             let key = "m:" + meeting.id
             let speakers = voices[key] ?? []
-            let room = Room(meeting, speakers, book)
             let done = meeting.details.done ?? []
             let isHere = speakers.contains { keys.contains($0.key) || $0.guess.map { keys.contains(SearchText.nameKey($0)) } ?? false }
+            let notes = core.notes(of: key)
+            guard isHere || !done.isEmpty || notes.contains(where: { note in
+                note.text.firstIndex(of: ":").map { end in SearchText.tokens(String(note.text[..<end])).contains { own.contains($0.text) } } ?? false
+            }) else { continue }
+            let room = Room(meeting, speakers, book)
             func isTheirs(_ name: String) -> Bool { room.person(name)?.id == person.id }
 
             // Everyone's, because a tick has to find its own among all of them.
             var all: [(task: Task, owners: [String])] = []
             var section = ""
-            for (line, text) in core.notes(of: key) {
+            for (line, text) in notes {
                 if AskEvidence.sections.contains(text.lowercased()) { section = text.lowercased(); continue }
                 guard section == "action items", let colon = text.firstIndex(of: ":"), text.distance(from: text.startIndex, to: colon) <= 60 else { continue }
                 let owners = owners(String(text[..<colon]))
