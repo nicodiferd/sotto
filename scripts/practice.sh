@@ -12,6 +12,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+for arg in "$@"; do
+  case "$arg" in
+    --empty | --dark | --light | --no-model) ;;
+    *) echo "Unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
 SOURCE="build/Build/Products/Debug/Sotto.app"
 COPY="build/practice/Sotto Practice.app"
 ID="app.sotto.practice"

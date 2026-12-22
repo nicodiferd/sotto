@@ -64,7 +64,7 @@ enum Practice {
         source.setEventHandler { NSApp.terminate(nil) }
         source.resume()
         quitSignal = source
-        DashboardWindow.shared.show()
+        DashboardWindow.shared.show(behind: true)
     }
 
     @MainActor private static var quitSignal: DispatchSourceSignal?

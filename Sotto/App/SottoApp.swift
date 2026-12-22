@@ -5,6 +5,9 @@ import SwiftUI
 struct SottoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
+    /// Before anything reads the history or the key.
+    init() { Practice.refuseOutsideTheCopy() }
+
     var body: some Scene {
         MenuBarExtra {
             MenuBarContent(
@@ -21,10 +24,6 @@ struct SottoApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hud: HUDController?
     private var meetingPrompt: MeetingPromptController?
-
-    func applicationWillFinishLaunching(_ notification: Notification) {
-        Practice.refuseOutsideTheCopy()
-    }
 
     func applicationWillTerminate(_ notification: Notification) { Practice.cleanUp() }
 

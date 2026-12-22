@@ -323,7 +323,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Button("Choose…") { chooseMeetingFolder() }
+                    Button("Choose…") { chooseMeetingFolder() }.disabled(Practice.isOn)
                     if !settings.meetingExportFolderPath.isEmpty {
                         Button("Turn Off") { settings.meetingExportFolderPath = "" }
                     }
@@ -380,7 +380,7 @@ struct SettingsView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .foregroundStyle(.secondary)
-                    Button("Change…") { chooseBackupFolder() }
+                    Button("Change…") { chooseBackupFolder() }.disabled(Practice.isOn)
                     Button("Show") {
                         try? Paths.ensureDirectory(settings.backupFolder)
                         NSWorkspace.shared.activateFileViewerSelecting([settings.backupFolder])

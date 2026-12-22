@@ -7,7 +7,7 @@ import Foundation
 /// Builds and holds the app's long-lived objects.
 @MainActor
 final class AppModel: ObservableObject {
-    static let isSelfTest = CommandLine.arguments.contains("--selftest")
+    static let isSelfTest = !Practice.isOn && CommandLine.arguments.contains("--selftest")
     static let shared = AppModel()
 
     let settings = AppSettings.shared

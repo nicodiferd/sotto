@@ -198,7 +198,8 @@ final class AppSettings: ObservableObject {
     }
 
     var backupFolder: URL {
-        backupFolderPath.isEmpty ? Paths.defaultBackupDir : URL(fileURLWithPath: backupFolderPath, isDirectory: true)
+        // The copy's backups never land among, or replace, the user's.
+        Practice.isOn || backupFolderPath.isEmpty ? Paths.defaultBackupDir : URL(fileURLWithPath: backupFolderPath, isDirectory: true)
     }
 
     /// Remembers that a polish model finished downloading, so later launches

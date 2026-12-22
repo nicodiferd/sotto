@@ -101,7 +101,8 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             .environmentObject(navigation)
     }
 
-    func show(_ tab: DashboardTab? = nil) {
+    /// `behind` opens it under the other windows and leaves the keyboard alone.
+    func show(_ tab: DashboardTab? = nil, behind: Bool = false) {
         if tab != nil { navigation.pages = [] }
         if tab == .search { navigation.openSearch() } else if let tab { navigation.tab = tab }
         if window == nil {
@@ -123,8 +124,7 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             self.window = window
         }
         NSApp.setActivationPolicy(.regular)
-        if Practice.isOn, !NSApp.isActive {
-            // Behind everything: somebody else is using this Mac.
+        if behind {
             window?.orderBack(nil)
             return
         }
