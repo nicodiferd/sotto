@@ -24,6 +24,8 @@ struct VoiceSample: Codable, Hashable {
     /// The meeting it came from, so a wrong name can be taken back.
     var meetingID: String?
     var speaker: String?
+    /// The user said themselves that this is their voice.
+    var confirmed: Bool?
     /// How the person talked, when there was enough speech to tell.
     var cadence: Cadence?
 
@@ -133,6 +135,8 @@ struct OwnerVoice: Codable, Hashable {
     static let neededSamples = 3
     /// ...with this much speech between them.
     static let neededSeconds = 20.0
+    /// A voice the user pointed out themselves needs only this much speech.
+    static let confirmedSeconds = 6.0
     /// Two dictations this alike (cosine) are the same person.
     static let alike: Float = 0.6
 
@@ -143,8 +147,8 @@ struct OwnerVoice: Codable, Hashable {
         // Prefer dropping what does not fit the owner, then what says least.
         let kept = Set(group)
         let victim = samples.indices.dropLast().min {
-            (kept.contains($0) ? 1 : 0, min(samples[$0].seconds, 20), samples[$0].heardAt)
-                < (kept.contains($1) ? 1 : 0, min(samples[$1].seconds, 20), samples[$1].heardAt)
+            (kept.contains($0) ? 1 : 0, (samples[$0].confirmed == true ? 1_000 : 0) + min(samples[$0].seconds, 20), samples[$0].heardAt)
+                < (kept.contains($1) ? 1 : 0, (samples[$1].confirmed == true ? 1_000 : 0) + min(samples[$1].seconds, 20), samples[$1].heardAt)
         }
         if let victim { samples.remove(at: victim) }
     }
@@ -160,7 +164,8 @@ struct OwnerVoice: Codable, Hashable {
                     && VoicePrints.similarity(prints[$0], prints[center]) >= Self.alike
             }
             // Many dictations beat one long one.
-            let total = members.reduce(0.0) { $0 + min(samples[$1].seconds, 15) }
+            // The user's own word beats any number of dictations.
+            let total = members.reduce(0.0) { $0 + min(samples[$1].seconds, 15) + (samples[$1].confirmed == true ? 1_000 : 0) }
             if total > weight {
                 weight = total
                 best = members
@@ -169,9 +174,15 @@ struct OwnerVoice: Codable, Hashable {
         return best
     }
 
+    /// Too little to know the owner, enough to guess.
+    var hint: VoiceProfile? { samples.isEmpty || profile != nil ? nil : VoiceProfile(samples: group.map { samples[$0] }) }
+
     /// The owner's voice, or nil until enough dictations agree.
     var profile: VoiceProfile? {
         let chosen = group.map { samples[$0] }
+        if chosen.filter({ $0.confirmed == true }).reduce(0, { $0 + $1.seconds }) >= Self.confirmedSeconds {
+            return VoiceProfile(samples: chosen)
+        }
         guard chosen.count >= Self.neededSamples, chosen.reduce(0, { $0 + $1.seconds }) >= Self.neededSeconds,
             chosen.count * 2 > samples.count
         else { return nil }

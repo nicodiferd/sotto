@@ -121,8 +121,26 @@ enum VoiceTests {
         var unsure = decider
         unsure.owner = nil
         let old = unsure.decide([source(.mic, room, [first, second, third])], meetingID: "m")
-        check("until the owner's voice is known, the microphone is me",
-            Set(old.labels.values.map(\.speaker)) == [MeetingSegment.me] && old.splits.isEmpty && !old.meByVoice, "")
+        check("several voices with an unknown owner stay apart, and nobody is me",
+            Set(old.labels.values.map(\.speaker)) == ["s1", "s2"] && old.splits.count == 1 && !old.meByVoice, "")
+        check("the owner is asked which one is theirs", old.askMe == ["s1", "s2"] && old.likelyMe == nil, "\(old.askMe)")
+        unsure.ownerHint = profile(VoicePrints.normalized([0, 0, 0.6, 0.9]) + [Float](repeating: 0, count: 12))
+        let hinted = unsure.decide([source(.mic, room, [first, second, third])], meetingID: "m")
+        check("a likely voice is only pointed out", hinted.likelyMe == "s1" && hinted.askMe.count == 2 && !hinted.labels.values.contains { $0.speaker == MeetingSegment.me }, "")
+        let single = unsure.decide(
+            [source(.mic, track(40, [(0, mine, [0..<20])]), [said(.mic, 0, 10, "only me in this room")]),
+             source(.system, track(40, [(0, ana, [20..<36])]), [said(.system, 20, 30, "and me on the call")])], meetingID: "m")
+        check("one voice at the microphone is still me, without asking",
+            Set(single.labels.values.map(\.speaker)) == [MeetingSegment.me, MeetingSegment.them] && single.askMe.isEmpty, "")
+        // Someone here whose voice also shows up for a moment on the call.
+        let scrap = unsure.decide(
+            [source(.mic, track(80, [(0, mine, [0..<30]), (1, ben, [32..<60])]), [
+                said(.mic, 0, 25, "a long line from the owner in the room with many words in it for good measure"),
+                said(.mic, 32, 58, "and a long line from the colleague next to them with many words in it as well"),
+            ]), source(.system, track(80, [(0, ana, [60..<78]), (1, voice(3, mix: 0.2), [30..<34])]), [
+                said(.system, 30.2, 33, "in it"), said(.system, 60, 76, "and the caller says something longer than that"),
+            ])], meetingID: "m")
+        check("a scrap of someone on the call does not decide who is me", scrap.askMe.count == 2 && !scrap.labels.values.contains { $0.speaker == MeetingSegment.me }, "\(scrap.askMe)")
 
         // Someone else at the Mac.
         let guest = decider.decide(
@@ -251,6 +269,12 @@ enum VoiceTests {
         owner.add(dictation(voice(3, mix: 0.1)))
         check("someone else dictating once does not become the owner",
             owner.profile?.samples.count == 3 && owner.samples.count == 4, "\(owner.profile?.samples.count ?? 0)")
+        var chosen = OwnerVoice(samples: (0..<5).map { _ in dictation(voice(3)) })
+        var pointed = dictation(voice(6))
+        pointed.confirmed = true
+        chosen.add(pointed)
+        check("a voice I point out myself beats what was guessed from dictations",
+            chosen.profile?.samples.map(\.confirmed) == [true], "")
         for _ in 0..<60 { owner.add(dictation(voice(3))) }
         check("the owner's voice stays small", owner.samples.count == OwnerVoice.limit, "")
         check("and drops the dictation that was not theirs",
@@ -531,8 +555,19 @@ enum VoiceTests {
         func speaker(_ part: Int) -> String? { store.segments(of: id).first { $0.id == parts[part].0.id }?.speaker }
 
         await meetings.separateAgain(id)
-        check("without my voice, the microphone stays me",
-            speaker(0) == MeetingSegment.me && speaker(1) == MeetingSegment.me && speaker(2) != speaker(3), "")
+        check("without my voice, two people at the microphone are two people",
+            speaker(0) != speaker(1) && speaker(0) != MeetingSegment.me && speaker(1) != MeetingSegment.me && speaker(2) != speaker(3), "")
+        let asked = store.meeting(id)!
+        check("the question names both voices at the microphone", Set(meetings.voicesToChoose(asked)) == [speaker(0) ?? "", speaker(1) ?? ""], "")
+        meetings.noneIsMe(id)
+        check("none of these is an answer too", meetings.voicesToChoose(store.meeting(id)!).isEmpty, "")
+        meetings.undoCorrection(id)
+        check("and can be undone", meetings.voicesToChoose(store.meeting(id)!).count == 2, "")
+        meetings.mergeVoices(id, speaker(0) ?? "", into: MeetingSegment.me)
+        check("choosing my voice names it and teaches it at once",
+            speaker(0) == MeetingSegment.me && store.ownerVoice.profile != nil && meetings.voicesToChoose(store.meeting(id)!).isEmpty, "")
+        meetings.undoCorrection(id)
+        check("a wrong choice is taken back, with what it taught", speaker(0) != MeetingSegment.me && store.ownerVoice.samples.isEmpty, "")
         meetings.setSpeakerName(id, speaker: speaker(2) ?? "", name: "Ines")
         store.updateMeeting(id) { $0.details.suggestions = [speaker(3) ?? "": NameSuggestion(name: "Goran", reason: .voice)] }
         meetings.rejectSuggestion(id, speaker: speaker(3) ?? "")

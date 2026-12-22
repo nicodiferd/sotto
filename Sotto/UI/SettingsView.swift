@@ -23,6 +23,7 @@ struct SettingsView: View {
     @State private var importKeyText = ""
     @State private var restoreTarget: BackupService.Snapshot?
     @State private var message: String?
+    @State private var readingAloud = false
     @State private var microphones: [AudioDevices.Input] = []
     @State private var mediaPermission: [String: MediaPauser.Permission] = [:]
 
@@ -47,6 +48,7 @@ struct SettingsView: View {
             Text(message ?? "")
         }
         .sheet(isPresented: $showKey) { recoveryKeySheet }
+        .sheet(isPresented: $readingAloud) { ReadAloudSheet() }
         .sheet(isPresented: $showImportKey) { importKeySheet }
     }
 
@@ -303,6 +305,8 @@ struct SettingsView: View {
             LabeledContent("My voice") {
                 HStack {
                     Text(ownVoice).foregroundStyle(.secondary)
+                    Button("Read a Short Text\u{2026}") { readingAloud = true }
+                        .help("Teaches Sotto your voice right away, in about 20 seconds")
                     if !store.ownerVoice.samples.isEmpty {
                         Button("Forget") { store.forgetOwnerVoice() }
                     }

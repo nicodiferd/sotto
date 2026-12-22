@@ -46,6 +46,7 @@ final class MeetingController: ObservableObject {
     var method = Method.voices
     /// What takes part in deciding who a voice is.
     var evidence = VoiceDecider.Evidence.prints
+    var tuning = VoiceDecider.Tuning()
     /// Lets the evaluation reuse a transcript instead of transcribing the same recording again.
     var savedTranscript: ((MeetingSegment.Track, Double) -> Transcriber.Heard?)?
     /// Lets the evaluation reuse what was heard in a recording, for the new and the old method.

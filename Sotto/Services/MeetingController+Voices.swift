@@ -73,7 +73,9 @@ extension MeetingController {
 
         var decider = VoiceDecider()
         decider.evidence = evidence
+        decider.tuning = tuning
         decider.owner = store.ownerVoice.profile
+        decider.ownerHint = store.ownerVoice.hint
         decider.people = store.terms.filter { $0.kind == .person && $0.enabled && $0.knowsVoice }
             .map { .init(id: $0.id, name: $0.text, profile: $0.voiceProfile) }
         decider.typed = meeting.typedPeople
@@ -97,6 +99,8 @@ extension MeetingController {
             meeting.details.heard = outcome.heard
             meeting.details.voices = nil
             meeting.details.meByVoice = outcome.meByVoice ? true : nil
+            meeting.details.askMe = outcome.askMe.isEmpty ? nil : outcome.askMe
+            meeting.details.likelyMe = outcome.likelyMe
             var sure: [String] = []
             for (key, name) in outcome.names where (meeting.details.speakerNames[key] ?? "").isEmpty
                 && meeting.details.rejected?[key]?.contains(VocabularyText.key(name)) != true
@@ -296,6 +300,7 @@ extension MeetingController {
             $0.details.voices = last.details.voices
             $0.details.meByVoice = last.details.meByVoice
             $0.details.markedMine = last.details.markedMine
+            $0.details.askMe = last.details.askMe
             $0.details.people.removeAll { last.addedPeople.contains($0) }
             $0.details.addedPeople?.removeAll { last.addedPeople.contains($0) }
             if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
@@ -455,7 +460,7 @@ extension MeetingController {
     /// Two voices are one person: everything the first said becomes the second's.
     func mergeVoices(_ id: String, _ speaker: String, into target: String) {
         guard speaker != target, let meeting = store.meeting(id) else { return }
-        correcting(id, "Voices merged") {
+        correcting(id, target == MeetingSegment.me ? "Your voice" : "Voices merged") {
             var changes: [String: (speaker: String, echo: Bool)] = [:]
             for segment in store.segments(of: id) where segment.speaker == speaker { changes[segment.id] = (target, segment.echo) }
             store.relabelSegments(id, changes)
@@ -494,15 +499,38 @@ extension MeetingController {
             if target == MeetingSegment.me {
                 store.updateMeeting(id) {
                     $0.details.markedMine = Set(($0.details.markedMine ?? []) + changes.keys).sorted()
+                    $0.details.askMe = nil
                 }
                 var owner = store.ownerVoice
-                for sample in best where sample.seconds >= 2 { owner.add(sample) }
+                for var sample in best where sample.seconds >= 2 {
+                    sample.confirmed = true
+                    owner.add(sample)
+                }
                 store.saveOwnerVoice(owner)
             } else if let now = store.meeting(id), let name = now.details.speakerNames[target],
                 now.details.recognized?.contains(target) != true
             {
                 teach(name, best, meeting: id, speaker: target)
             }
+        }
+    }
+
+    /// The voices at the microphone the user can pick theirs from, or
+    /// nothing once they answered.
+    func voicesToChoose(_ meeting: Meeting) -> [String] {
+        let there = Set(store.segments(of: meeting.id).spoken.map(\.speaker))
+        let open = (meeting.details.askMe ?? []).filter { key in
+            guard there.contains(key) else { return false }
+            if case .given = meeting.nameSource(for: key) { return false }
+            return true
+        }
+        return there.contains(MeetingSegment.me) ? [] : open
+    }
+
+    /// "None of these is me." Not asked again in this meeting.
+    func noneIsMe(_ id: String) {
+        correcting(id, "None of these is you") {
+            store.updateMeeting(id) { $0.details.askMe = nil }
         }
     }
 

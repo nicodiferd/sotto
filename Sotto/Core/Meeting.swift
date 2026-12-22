@@ -42,6 +42,11 @@ struct Meeting: Identifiable, Hashable {
         var addedPeople: [String]?
         /// Segments the user said are their own.
         var markedMine: [String]?
+        /// Voices at the microphone the user is asked to pick theirs from.
+        /// Empty once they said none of them is.
+        var askMe: [String]?
+        /// The likely one of those. A hint in the question, never applied.
+        var likelyMe: String?
         /// Action items the user ticked off.
         var done: [DoneTask]?
     }

@@ -43,6 +43,15 @@ struct VoicesCard: View {
                             .help("Listens to the saved recording again")
                     }
                 }
+                let choices = meetings.voicesToChoose(meeting)
+                if !choices.isEmpty {
+                    WhichIsYours(
+                        meeting: meeting, choices: choices, likely: meeting.details.likelyMe,
+                        sample: { sample(of: $0) },
+                        choose: { meetings.mergeVoices(meeting.id, $0, into: MeetingSegment.me) },
+                        none: { meetings.noneIsMe(meeting.id) })
+                    Divider()
+                }
                 ForEach(speakers, id: \.self) { speaker in
                     VoiceRow(
                         meeting: meeting, speaker: speaker, others: speakers.filter { $0 != speaker },
@@ -64,10 +73,11 @@ struct VoicesCard: View {
     }
 
     private var caption: String {
+        if !meetings.voicesToChoose(meeting).isEmpty { return "Told apart by how they sound." }
         if meeting.details.meByVoice != true, store.ownerVoice.profile == nil {
             return settings.learnOwnVoice
-                ? "Sotto does not know your voice yet, so your microphone counts as you. It learns your voice as you dictate."
-                : "Sotto does not know your voice, so your microphone counts as you. Settings, Meetings can let it learn from your dictations."
+                ? "Sotto does not know your voice yet, so a single voice at your microphone counts as you. It learns your voice as you dictate."
+                : "Sotto does not know your voice, so a single voice at your microphone counts as you. Settings, Meetings can teach it."
         }
         return "Told apart by how they sound. A name you give is remembered for the next meeting."
     }
@@ -83,6 +93,48 @@ struct VoicesCard: View {
     private func sample(of key: String) -> String? {
         let lines = segments.spoken.filter { $0.speaker == key }.map(\.text)
         return lines.first { $0.wordCount >= 8 } ?? lines.max { $0.count < $1.count }
+    }
+}
+
+/// Asked once, when several people share the microphone and Sotto does not
+/// know the user's voice yet: which of these are you?
+struct WhichIsYours: View {
+    let meeting: Meeting
+    let choices: [String]
+    let likely: String?
+    let sample: (String) -> String?
+    let choose: (String) -> Void
+    let none: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Which voice is yours?").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Several people used your microphone. Pick yourself once, and Sotto knows your voice from then on.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(choices, id: \.self) { voice in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(meeting.name(for: voice)).font(.subheadline.weight(.semibold))
+                            if voice == likely {
+                                Text("sounds most like your dictations").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let line = sample(voice) {
+                            Text("\u{201C}\(line)\u{201D}").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Button("This Is Me") { choose(voice) }
+                        .accessibilityLabel("\(meeting.name(for: voice)) is me")
+                }
+            }
+            Button("None of These Is Me", action: none)
+                .buttonStyle(.link)
+        }
     }
 }
 
@@ -204,7 +256,8 @@ private struct NameStatus: View {
         switch meeting.nameSource(for: speaker) {
         case .given:
             if speaker == MeetingSegment.me, (meeting.details.speakerNames[speaker] ?? "").isEmpty {
-                Label("From your microphone", systemImage: "mic")
+                let chosen = !(meeting.details.markedMine ?? []).isEmpty
+                Label(chosen ? "Picked by you" : "From your microphone", systemImage: chosen ? "checkmark" : "mic")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {

@@ -28,11 +28,23 @@ struct VoiceDecider {
         /// How much the microphone speaks for the owner, and an expected name for a person.
         var hint: Float = 0.06
         /// A voice with less clear speech than this is checked against the others first.
-        var smallSeconds = 3.0
+        /// In a long meeting; a short one asks for less, down to `leastSeconds`.
+        var smallSeconds = 5.0
+        var leastSeconds = 3.0
         /// Up to this much speech, a voice also has to sound like one person
         /// throughout. People talking over each other make short voices that do not.
         var briefSeconds = 15.0
         var steady: Float = 0.58
+        /// A brief voice at least this much like someone who talks more, and
+        /// clearly more than like anyone else, is a scrap of them.
+        var scrap: Float = 0.45
+        /// Beside one main voice on the microphone, less talk than this is
+        /// background, not a second person to choose from.
+        var asideShare = 0.05
+        var asideSeconds = 10.0
+        /// False calls everyone at the microphone "me" until the owner's
+        /// voice is known, as before. Only for comparing.
+        var asksWhenShared = true
     }
 
     struct Person {
@@ -85,11 +97,18 @@ struct VoiceDecider {
         var suggestions: [String: NameSuggestion] = [:]
         /// The owner was found by voice.
         var meByVoice = false
+        /// Several people share the microphone and the owner's voice is not
+        /// known: the voices they can choose theirs from.
+        var askMe: [String] = []
+        /// The one of them that sounds most like the few dictations so far.
+        var likelyMe: String?
     }
 
     var tuning = Tuning()
     var evidence = Evidence.prints
     var owner: VoiceProfile?
+    /// What few dictations there are, while they are too few to know the owner.
+    var ownerHint: VoiceProfile?
     var people: [Person] = []
     /// Names typed for this meeting, from the calendar, or from earlier
     /// meetings with the same title. A hint, never proof and never a limit.
@@ -150,19 +169,20 @@ struct VoiceDecider {
 
         // 3. The owner.
         let me = findOwner(voices, members, sources)
+        let choices = me.asks ? members.keys.filter { isMicrophone(members[$0]!, voices, sources) } : []
         outcome.meByVoice = me.byVoice && !me.groups.isEmpty
 
         // 4. Keys: "me", then "them" for a single other person, or s1, s2... as they are first heard.
-        let others = members.keys.filter { !me.groups.contains($0) }.sorted { a, b in
-            let first = { (g: Int) in members[g]!.map { voices[$0].firstWord }.min() ?? 0 }
-            return (first(a), a) < (first(b), b)
-        }
+        let first = { (g: Int) in members[g]!.map { voices[$0].firstWord }.min() ?? 0 }
+        let others = members.keys.filter { !me.groups.contains($0) }.sorted { (first($0), $0) < (first($1), $1) }
         var keys: [Int: String] = [:]
         for g in me.groups { keys[g] = MeetingSegment.me }
         for (index, g) in others.enumerated() {
             keys[g] = others.count == 1 && !contradictsTypedName(members[g]!.map { voices[$0] })
                 ? MeetingSegment.them : "s\(index + 1)"
         }
+
+        outcome.askMe = choices.sorted { first($0) < first($1) }.compactMap { keys[$0] }
 
         // 5. Cut and label the transcript.
         let owning = me.byVoice
@@ -198,7 +218,23 @@ struct VoiceDecider {
         let match = match(open)
         outcome.names = match.sure.mapValues(\.name)
         outcome.suggestions = match.maybe.mapValues { NameSuggestion(name: $0.name, reason: .voice) }
+        // Too few dictations to be sure of the owner can still be a hint.
+        if !outcome.askMe.isEmpty, let hint = ownerHint {
+            let likely = outcome.askMe.compactMap { key in
+                outcome.heard[key].flatMap { Self.printScore($0.samples, hint) }.map { (key, $0) }
+            }.sorted { $0.1 > $1.1 }
+            if let best = likely.first, best.1 >= tuning.maybe, best.1 - (likely.dropFirst().first?.1 ?? -1) >= tuning.lead {
+                outcome.likelyMe = best.0
+            }
+        }
         return outcome
+    }
+
+    /// Someone at the microphone, not the call heard through it. An echo has
+    /// about as many words on the call; a person here has a scrap at most.
+    private func isMicrophone(_ members: [Int], _ voices: [Heard], _ sources: [Source]) -> Bool {
+        let words = members.reduce(into: [MeetingSegment.Track: Int]()) { $0[sources[voices[$1].source].track, default: 0] += voices[$1].words }
+        return (words[.mic] ?? 0) > 2 * (words[.system] ?? 0)
     }
 
     /// A single other voice is shown under the one name typed for the
@@ -247,6 +283,8 @@ struct VoiceDecider {
         func seconds(_ voice: Int) -> Double {
             voice < prints.count ? prints[voice].reduce(0) { $0 + $1.seconds } : 0
         }
+        let total = words.keys.reduce(0) { $0 + seconds($1) }
+        let limit = max(tuning.leastSeconds, min(tuning.smallSeconds, total * 0.02))
         var folded: [Int: Int] = [:]
         let bySize = words.keys.sorted { (words[$0]!, $1) < (words[$1]!, $0) }
         for voice in bySize where words.count - folded.count > 1 {
@@ -257,10 +295,9 @@ struct VoiceDecider {
                 return (other, VoicePrints.similarity(mine, theirs))
             }
             guard let best = scored.max(by: { ($0.1, words[$0.0]!) < ($1.1, words[$1.0]!) }) else { continue }
-            let small = seconds(voice) < tuning.smallSeconds
+            let small = seconds(voice) < limit
                 || (seconds(voice) < tuning.briefSeconds && VoiceTrack.steadiness(prints[voice]) < tuning.steady)
-            let limit = small ? -1 : tuning.sameWithin
-            if best.1 >= limit { folded[voice] = best.0 }
+            if best.1 >= (small ? -1 : tuning.sameWithin) { folded[voice] = best.0 }
         }
         // Follow chains to the voice that stayed.
         for voice in folded.keys {
@@ -284,11 +321,25 @@ struct VoiceDecider {
             }
         }
         var used = Set<Int>()
-        return pairs.sorted { $0.2 > $1.2 }.compactMap { a, b, _ in
+        var links = pairs.sorted { $0.2 > $1.2 }.compactMap { a, b, _ -> (Int, Int)? in
             guard !used.contains(a), !used.contains(b) else { return nil }
             used.formUnion([a, b])
             return (a, b)
         }
+        // Scraps: a few seconds of someone who is heard better elsewhere.
+        for scrap in voices.indices where !used.contains(scrap) && voices[scrap].seconds < tuning.briefSeconds {
+            guard let print = voices[scrap].print else { continue }
+            let near = voices.indices.compactMap { other -> (Int, Float)? in
+                guard voices[other].seconds >= tuning.briefSeconds,
+                    let theirs = voices[other].print
+                else { return nil }
+                return (other, VoicePrints.similarity(print, theirs))
+            }.sorted { $0.1 > $1.1 }
+            if let best = near.first, best.1 >= tuning.scrap, best.1 - (near.dropFirst().first?.1 ?? 0) >= tuning.lead {
+                links.append((best.0, scrap))
+            }
+        }
+        return links
     }
 
     /// Share of the first voice's talk during which the second is talking too, give or take an echo's delay.
@@ -310,13 +361,23 @@ struct VoiceDecider {
 
     private func findOwner(
         _ voices: [Heard], _ members: [Int: [Int]], _ sources: [Source]
-    ) -> (groups: Set<Int>, byVoice: Bool) {
+    ) -> (groups: Set<Int>, byVoice: Bool, asks: Bool) {
         func onMicrophone(_ g: Int) -> Bool { members[g]!.contains { sources[voices[$0].source].track == .mic } }
-        func onCall(_ g: Int) -> Bool { members[g]!.contains { sources[voices[$0].source].track == .system } }
         let microphone = Set(members.keys.filter(onMicrophone))
         // Without the owner's voice, the microphone is all there is to go by.
-        // A voice that is also on the call is the call coming out of the speakers.
-        guard let owner, !owner.isEmpty else { return (microphone.filter { !onCall($0) }, false) }
+        // A voice that is mostly on the call is the call coming out of the speakers.
+        guard let owner, !owner.isEmpty else {
+            let own = microphone.filter { isMicrophone(members[$0]!, voices, sources) }
+            let words = own.reduce(into: [Int: Int]()) { $0[$1] = members[$1]!.reduce(0) { $0 + voices[$1].words } }
+            let total = Double(max(1, words.values.reduce(0, +)))
+            // One person at the microphone is the owner; several are a question for them.
+            let people = own.filter { g in
+                Double(words[g]!) / total >= tuning.asideShare
+                    || members[g]!.reduce(0, { $0 + voices[$1].seconds }) >= tuning.asideSeconds
+            }
+            guard tuning.asksWhenShared else { return (own, false, false) }
+            return people.count > 1 ? ([], false, true) : (people.isEmpty ? own : people, false, false)
+        }
         let scored = members.keys.map { g -> (Int, Float, Double) in
             let own = members[g]!.compactMap { index -> VoiceSample? in
                 guard let print = voices[index].print else { return nil }
@@ -326,24 +387,24 @@ struct VoiceDecider {
             let score = self.score(own, against: owner) ?? -1
             return (g, score + (onMicrophone(g) ? tuning.hint : -tuning.hint), own.reduce(0) { $0 + $1.seconds })
         }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }
-        guard let best = scored.first else { return ([], false) }
+        guard let best = scored.first else { return ([], false, false) }
         // Less than sure is enough only for the best of several voices, on the
         // microphone, and well ahead of the others.
         let runnerUp = scored.dropFirst().first?.1
-        if best.2 >= tuning.smallSeconds,
+        if best.2 >= tuning.leastSeconds,
             best.1 >= tuning.sure
                 || (best.1 >= tuning.maybe && onMicrophone(best.0) && best.1 - (runnerUp ?? best.1) >= tuning.lead)
         {
-            return ([best.0], true)
+            return ([best.0], true, false)
         }
         // Nobody sounds like the owner. A lone voice with too little speech to
         // tell is still theirs; one that clearly sounds different is not.
         if microphone.count == 1, let only = microphone.first, let entry = scored.first(where: { $0.0 == only }),
             entry.2 < tuning.enough || entry.1 >= tuning.different
         {
-            return ([only], false)
+            return ([only], false, false)
         }
-        return ([], true)
+        return ([], true, false)
     }
 
     // MARK: Matching people

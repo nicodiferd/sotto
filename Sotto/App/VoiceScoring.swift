@@ -195,6 +195,8 @@ extension VoiceEvaluation {
         var strangers = (wrong: 0, none: 0, asked: 0)
         /// Share of words shown under a name (or "Me") that is not the speaker's.
         var wrongName = 0.0
+        /// The user was asked which voice is theirs.
+        var asked = false
     }
 
     // MARK: Running a method
@@ -236,6 +238,18 @@ extension VoiceEvaluation {
         let ownerKnown = !CommandLine.arguments.contains("--no-owner")
         model.settings.audioRetention = .forever
         model.settings.learnOwnVoice = false
+        // "scrap=0.45,ask=0": what a rule changes, one run with it and one without.
+        for pair in (argument(after: "--tune") ?? "").split(separator: ",").map({ $0.split(separator: "=") }) where pair.count == 2 {
+            let value = Double(pair[1]) ?? 0
+            switch pair[0] {
+            case "scrap": model.meetings.tuning.scrap = Float(value)
+            case "ask": model.meetings.tuning.asksWhenShared = value > 0
+            case "small": model.meetings.tuning.smallSeconds = value
+            case "steady": model.meetings.tuning.steady = Float(value)
+            case "aside": model.meetings.tuning.asideShare = value
+            default: say("Unknown setting \(pair[0])")
+            }
+        }
         var owners: [String: OwnerVoice] = [:]
         for entry in all { owners[entry.id] = await ownerVoice(entry, all: all, model: model) }
         say("owner known from dictations: \(owners.values.filter { $0.profile != nil }.count) of \(all.count) meetings")
@@ -293,11 +307,13 @@ extension VoiceEvaluation {
 
         var results: [Result] = []
         var met = Set<String>()
+        var answered: [String: OwnerVoice] = [:]
         // First every session where people are met, then the ones where they should be recognized.
         for entry in all.filter({ isFirst($0, in: all) }) + all.filter({ !isFirst($0, in: all) }) {
             running = entry
             let id = UUID().uuidString
-            store.saveOwnerVoice(owners[entry.id] ?? OwnerVoice())
+            // An answer given in an earlier meeting of the same group still counts.
+            store.saveOwnerVoice(answered[entry.group + entry.owner] ?? owners[entry.id] ?? OwnerVoice())
             guard (try? store.beginMeeting(id: id, micFile: id + ".mic.sjournal", systemFile: id + ".call.sjournal")) != nil,
                 let reference = try? words(entry)
             else { continue }
@@ -315,11 +331,20 @@ extension VoiceEvaluation {
                 $0.status = .finishing
             }
             await meetings.finish(id)
+            let wasAsked = store.meeting(id).map { !meetings.voicesToChoose($0).isEmpty } ?? false
+            // The owner points out their voice, as they would on the screen.
+            if wasAsked, CommandLine.arguments.contains("--answers"),
+                let key = measure(store, id, entry, situation, reference, met: [], later: false).1[entry.owner]
+            {
+                meetings.mergeVoices(id, key, into: MeetingSegment.me)
+                answered[entry.group + entry.owner] = store.ownerVoice
+            }
             if before.reduce(0, { $0 + $1.wordCount }) != store.segments(of: id).reduce(0, { $0 + $1.text.wordCount }) {
                 say("WORDS LOST in \(entry.id)")
             }
 
-            let (result, speakers, _) = measure(store, id, entry, situation, reference, met: met, later: !isFirst(entry, in: all))
+            var (result, speakers, _) = measure(store, id, entry, situation, reference, met: met, later: !isFirst(entry, in: all))
+            result.asked = wasAsked
             // Strangers and known people swap between the two folds.
             let everyone = Set(all.filter { $0.group == entry.group }.flatMap(\.people)).sorted()
             let others = everyone.filter { $0 != entry.owner && entry.people.contains($0) }
@@ -440,7 +465,7 @@ extension VoiceEvaluation {
                 + pad("\(sum(\.known.right)) \(sum(\.known.wrong)) \(sum(\.known.none)) (\(sum(\.known.asked)))", 33)
                 + pad("\(sum(\.strangers.wrong)) \(sum(\.strangers.none)) (\(sum(\.strangers.asked)))", 31)
                 + pad(String(format: "%.1f%%", results.map(\.wrongName).reduce(0, +) / Double(results.count) * 100), 18)
-                + String(format: "%.1f%%", mean(\.hidden)))
+                + pad(String(format: "%.1f%%", mean(\.hidden)), 8) + "asked \(once.filter(\.asked).count)")
         if detail {
             for result in once {
                 say(String(

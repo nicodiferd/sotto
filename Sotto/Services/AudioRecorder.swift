@@ -23,8 +23,9 @@ final class AudioRecorder {
     /// system default was used instead.
     private(set) var usedChosenMicrophone = true
 
+    /// Without a `writer` the audio only stays in memory.
     /// `microphone` is a device uid from `AudioDevices`; empty means the system default.
-    func start(writer: AudioJournalWriter, microphone: String = "") throws {
+    func start(writer: AudioJournalWriter?, microphone: String = "") throws {
         let engine = AVAudioEngine()
         usedChosenMicrophone = AudioDevices.select(uid: microphone, on: engine)
         let input = engine.inputNode
