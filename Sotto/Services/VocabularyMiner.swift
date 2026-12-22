@@ -71,6 +71,12 @@ enum VocabularyMiner {
 
     static func read(_ sources: Sources, sotto: [SottoText]) -> Corpus {
         var corpus = Corpus()
+        // Only its own made-up history, never another app's data.
+        guard !Practice.isOn else {
+            corpus.sotto = sotto.map(\.delivered)
+            corpus.heard = sotto.map(\.raw)
+            return corpus
+        }
         if sources.wisprFlow { readWisprFlow(into: &corpus) }
         if sources.sottoHistory {
             corpus.sotto += sotto.map(\.delivered)

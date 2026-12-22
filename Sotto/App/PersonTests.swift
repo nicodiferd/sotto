@@ -6,7 +6,7 @@ extension SelfTest {
     /// Meetings that have the hard cases: two people called Dana, a guess, a
     /// rename, someone only invited, and notes that list action items.
     @discardableResult
-    private static func addPeopleMeetings(_ store: Store) -> [String: String] {
+    static func addPeopleMeetings(_ store: Store) -> [String: String] {
         var ids: [String: String] = [:]
         func add(
             _ title: String, daysAgo: Double, names: [String: String], people: [String], calendar: Bool = false,

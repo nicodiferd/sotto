@@ -207,7 +207,7 @@ final class MeetingWatcher: ObservableObject {
     private let meetings: MeetingController
     private let dictation: DictationController
     private let settings: AppSettings
-    private let events = EKEventStore()
+    private lazy var events = EKEventStore()
     private var watch = CallWatch()
     private var timer: Timer?
     /// The call app whose call is being recorded because the user said yes.
@@ -222,6 +222,7 @@ final class MeetingWatcher: ObservableObject {
     }
 
     func start() {
+        guard !Practice.isOn else { return }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -309,10 +310,11 @@ final class MeetingWatcher: ObservableObject {
 
     // MARK: Calendar
 
-    var calendarAllowed: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    var calendarAllowed: Bool { !Practice.isOn && EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
     func requestCalendar() async -> Bool {
-        (try? await events.requestFullAccessToEvents()) ?? false
+        guard !Practice.isOn else { return false }
+        return (try? await events.requestFullAccessToEvents()) ?? false
     }
 
     /// The calendar meeting going on now, for the New Meeting sheet and the call offer.

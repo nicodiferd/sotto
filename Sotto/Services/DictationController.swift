@@ -157,6 +157,7 @@ final class DictationController: ObservableObject {
 
     func start() {
         guard !phase.isBusy else { return }
+        guard !Practice.isOn else { return flash(.notice("The practice copy does not record")) }
         guard models.speech == .ready else {
             flash(.notice(models.speech.isBusy ? "Speech model is still loading" : "Speech model is not ready"))
             return

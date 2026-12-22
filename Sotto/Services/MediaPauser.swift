@@ -61,7 +61,7 @@ final class MediaPauser {
     // MARK: Apple Events
 
     private static func isRunning(_ player: Player) -> Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundleID).isEmpty
+        !Practice.isOn && !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundleID).isEmpty
     }
 
     private static func permission(for player: Player, ask: Bool) -> Permission {

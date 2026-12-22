@@ -22,6 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hud: HUDController?
     private var meetingPrompt: MeetingPromptController?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        Practice.refuseOutsideTheCopy()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { Practice.cleanUp() }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let model = AppModel.shared
         if AppModel.isSelfTest {
@@ -31,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        // Whatever else was asked for: the copy only ever runs on made-up data.
+        if Practice.isOn { return model.boot() }
         if LearnCommand.isRequested {
             Task { exit(await LearnCommand.run(model: model)) }
             return

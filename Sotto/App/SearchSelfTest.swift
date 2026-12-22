@@ -589,7 +589,8 @@ extension SelfTest {
     }
 
     /// Long enough that the line searched for starts far off the screen.
-    private static func longMeeting(_ store: Store) -> String {
+    @discardableResult
+    static func longMeeting(_ store: Store) -> String {
         let id = UUID().uuidString
         _ = try? store.beginMeeting(id: id, micFile: "none", systemFile: "none")
         for index in 0..<160 {

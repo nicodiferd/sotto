@@ -39,6 +39,9 @@ final class AppModel: ObservableObject {
                     .appendingPathComponent("sotto-selftest-\(UUID().uuidString)", isDirectory: true)
                 Paths.overrideRoot = root
                 vault = Vault(key: SymmetricKey(size: .bits256))
+            } else if Practice.isOn {
+                Paths.overrideRoot = Practice.makeRoot()
+                vault = Vault(key: SymmetricKey(size: .bits256))
             } else {
                 vault = try Vault.fromKeychain()
             }
@@ -72,6 +75,8 @@ final class AppModel: ObservableObject {
 
     /// Called once at launch in normal (not self test) mode.
     func boot() {
+        // None of the below: it listens for keys, calls and the calendar.
+        guard !Practice.isOn else { return Practice.start(self) }
         Hotkeys.register(controller: controller)
         modifierHotkey = ModifierHotkey(controller: controller, settings: settings, permissions: permissions)
         permissions.startWatching()
@@ -119,7 +124,7 @@ final class AppModel: ObservableObject {
     // MARK: Models
 
     func loadSpeechModel() async {
-        guard !models.speech.isBusy, models.speech != .ready else { return }
+        guard !Practice.isOn, !models.speech.isBusy, models.speech != .ready else { return }
         models.speech = Transcriber.isDownloaded ? .loading : .downloading(0)
         let status = models
         do {
@@ -162,7 +167,7 @@ final class AppModel: ObservableObject {
     /// Downloads (first time, about 100 MB) and loads the model that listens
     /// for dictionary words, then hands it the dictionary.
     func loadBoostModel() async {
-        guard !models.boost.isBusy else { return }
+        guard !Practice.isOn, !models.boost.isBusy else { return }
         if models.boost != .ready {
             models.boost = Transcriber.isBoostModelDownloaded ? .loading : .downloading(0)
             let status = models
@@ -185,6 +190,7 @@ final class AppModel: ObservableObject {
     /// setting. The helper model is fetched the first time there is something
     /// to listen for; a failed download waits for Retry instead of looping.
     func syncVocabulary() async {
+        guard !Practice.isOn else { return }
         let wanted = settings.vocabularyBoost && store.terms.contains(where: \.enabled)
         guard wanted else {
             await transcriber.unloadBoosting()

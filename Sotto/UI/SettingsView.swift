@@ -15,7 +15,7 @@ struct SettingsView: View {
     @EnvironmentObject private var backups: BackupService
     @EnvironmentObject private var navigation: DashboardNavigation
 
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLogin = !Practice.isOn && SMAppService.mainApp.status == .enabled
     @State private var confirmDeleteAll = false
     @State private var confirmShowKey = false
     @State private var showKey = false
@@ -62,13 +62,14 @@ struct SettingsView: View {
                         : "Needs Accessibility access, the same permission as pasting."
                 )
             }
-            KeyboardShortcuts.Recorder("Dictate, custom shortcut", name: .dictate)
+            if !Practice.isOn { KeyboardShortcuts.Recorder("Dictate, custom shortcut", name: .dictate) }
             LabeledContent("Hold") { Text("Records while held, finishes when you let go") }
             LabeledContent("Tap twice") { Text("Records hands-free, one more tap finishes") }
-            KeyboardShortcuts.Recorder("Paste last dictation", name: .pasteLast)
+            if !Practice.isOn { KeyboardShortcuts.Recorder("Paste last dictation", name: .pasteLast) }
             LabeledContent("Cancel a recording", value: "Escape")
             Toggle("Play start and stop sounds", isOn: $settings.playSounds)
             Toggle("Open Sotto at login", isOn: $launchAtLogin)
+                .disabled(Practice.isOn)
                 .onChange(of: launchAtLogin) { _, enabled in
                     do {
                         if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }

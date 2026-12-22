@@ -76,6 +76,7 @@ final class Vault {
     /// when the Keychain says there is none, never on a read error, so a
     /// transient failure cannot orphan existing data.
     static func fromKeychain() throws -> Vault {
+        guard !Practice.isOn else { return Vault(key: SymmetricKey(size: .bits256)) }
         var query = baseQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -106,6 +107,7 @@ final class Vault {
 
     /// Replaces the Keychain key with one exported from another install.
     static func importRecoveryKey(_ text: String) throws {
+        guard !Practice.isOn else { throw SottoError.message("The practice copy has no key in the Keychain.") }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let data = Data(base64Encoded: trimmed), data.count == 32 else {
             throw VaultError.invalidRecoveryKey
@@ -115,6 +117,7 @@ final class Vault {
     }
 
     static func deleteKeychainKey() {
+        guard !Practice.isOn else { return }
         SecItemDelete(baseQuery as CFDictionary)
     }
 }
