@@ -488,11 +488,11 @@ struct MeetingDetail: View {
         }
         .confirmationDialog("Delete this meeting?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
-                store.deleteMeeting(meeting.id)
+                meetings.delete(meeting.id)
                 onDelete()
             }
         } message: {
-            Text("The notes, the transcript and any saved audio are removed from this Mac. Existing backups still contain them until they rotate out.")
+            Text(meetings.deleteMessage(meeting))
         }
     }
 

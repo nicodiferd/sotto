@@ -189,6 +189,13 @@ final class AppSettings: ObservableObject {
             ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
     }
 
+    /// Forgets every preference, names and folders included. Only for Delete
+    /// Everything, which quits right after: what is in memory stays as it is.
+    func deleteAll() {
+        let domain: String? = Practice.isOn ? Practice.bundleID : AppModel.isSelfTest ? "app.sotto.selftest" : Bundle.main.bundleIdentifier
+        if let domain { defaults.removePersistentDomain(forName: domain) }
+    }
+
     /// The retention that applies to meeting audio.
     var meetingAudio: AudioRetention {
         switch meetingAudioRetention {

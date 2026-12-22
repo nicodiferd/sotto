@@ -310,6 +310,7 @@ struct SettingsView: View {
                         .help("Teaches Sotto your voice right away, in about 20 seconds")
                     if !store.ownerVoice.samples.isEmpty {
                         Button("Forget") { store.forgetOwnerVoice() }
+                            .help(BackupService.voiceStays)
                     }
                 }
             }
@@ -457,7 +458,7 @@ struct SettingsView: View {
                 .confirmationDialog("Delete everything Sotto has stored?", isPresented: $confirmDeleteAll) {
                     Button("Delete Everything and Quit", role: .destructive) { model.deleteEverything() }
                 } message: {
-                    Text("This removes your history, saved audio, every backup snapshot and the encryption key. It cannot be undone.")
+                    Text(meetings.deleteAllMessage)
                 }
         } footer: {
             Text("\(store.items.count) dictations stored.")

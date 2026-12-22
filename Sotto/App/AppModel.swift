@@ -244,12 +244,14 @@ final class AppModel: ObservableObject {
 
     // MARK: Destructive
 
-    /// Removes the history, all audio, all backups and the Keychain key, then quits.
+    /// Removes the history, all audio, all backups, the settings and the Keychain key, then quits.
+    /// Markdown copies stay: the dialog says where.
     func deleteEverything() {
         store.deleteAll()
         backups.deleteAll()
         try? FileManager.default.removeItem(at: Paths.root)
         Vault.deleteKeychainKey()
+        settings.deleteAll()
         NSApp.terminate(nil)
     }
 }

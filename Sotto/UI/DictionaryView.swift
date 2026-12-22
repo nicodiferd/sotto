@@ -260,6 +260,7 @@ struct DictionaryView: View {
                 }
                 if store.terms.contains(where: { ids.contains($0.id) && $0.knowsVoice }) {
                     Button("Forget Voice") { store.forgetVoices(of: ids) }
+                        .help(BackupService.voiceStays)
                 }
                 Button(ids.count > 1 ? "Delete \(ids.count) Entries" : "Delete", role: .destructive) {
                     store.deleteTerms(ids)
@@ -370,6 +371,7 @@ struct TermEditor: View {
                             Text(voice)
                                 .foregroundStyle(.secondary)
                             Button("Forget Voice") { store.forgetVoices(of: [term.id]) }
+                                .help(BackupService.voiceStays)
                         }
                     }
                 }

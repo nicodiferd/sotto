@@ -23,6 +23,7 @@ enum SafetyTests {
         leftovers(model, check)
         backups(model, check)
         exports(model, check)
+        deleting(model, check)
         await toldToTheNotes(check)
     }
 
@@ -318,6 +319,48 @@ enum SafetyTests {
         meetings.corrections = [:]
         try? fm.removeItem(at: folder)
         model.settings.meetingExportFolderPath = ""
+    }
+
+    // MARK: Deleting
+
+    private static func deleting(_ model: AppModel, _ check: Check) {
+        let store = model.store
+        let meetings = model.meetings
+        let settings = model.settings
+        let (id, other) = (finished(model, "the lantern hangs by the door"), finished(model, "nobody saw the lantern"))
+        settings.meetingExportFolderPath = ""
+        settings.olderSnapshotPath = ""
+        check("without an export folder nothing is said about one",
+            !meetings.deleteAllMessage.contains("Markdown") && store.meeting(id).map(meetings.deleteMessage)?.contains("Markdown") == false, "")
+        settings.meetingExportFolderPath = "/tmp/lantern notes"
+        check("both delete dialogs say that Markdown copies stay, and where",
+            meetings.deleteAllMessage.contains("/tmp/lantern notes") && store.meeting(id).map(meetings.deleteMessage)?.contains("/tmp/lantern notes") == true, meetings.deleteAllMessage)
+        settings.meetingExportFolderPath = ""
+        store.updateMeeting(id) { $0.details.exported = .init(folder: "/tmp/old notes", name: "a.md", digest: Data()) }
+        check("also after exporting was turned off",
+            meetings.deleteAllMessage.contains("/tmp/old notes") && store.meeting(id).map(meetings.deleteMessage)?.contains("/tmp/old notes") == true, "")
+
+        let quiet = store.meeting(id).map(meetings.deleteMessage) ?? ""
+        store.updateMeeting(id) { $0.details.heard = ["s1": HeardVoice(samples: [VoiceSample(print: VoiceTests.voice(2), seconds: 30, source: .call, meetingID: id, speaker: "s1")])] }
+        meetings.setSpeakerName(id, speaker: "s1", name: "Priya")
+        let taught = store.meeting(id).map(meetings.deleteMessage) ?? ""
+        check("the dialog says that a voice named there stays known", !quiet.contains("Voices you named") && taught.contains("Voices you named"), taught)
+
+        meetings.earlierOffer = .init(meetingID: other, name: "Priya", places: [.init(meetingID: id, speaker: "s1")])
+        let could = meetings.corrections[id]?.isEmpty == false
+        meetings.delete(id)
+        check("deleting a meeting also drops what could undo its corrections",
+            could && meetings.corrections[id] == nil && meetings.earlierOffer == nil && store.meeting(id) == nil, "")
+        meetings.delete(other)
+        store.deleteTerms(Set(store.terms.map(\.id)))
+
+        let suite = UserDefaults(suiteName: "app.sotto.selftest")
+        let name = settings.meetingName
+        settings.meetingName = "Somebody"
+        let there = suite?.string(forKey: "meetingName") == "Somebody"
+        settings.deleteAll()
+        check("Delete everything forgets the settings", there && suite?.persistentDomain(forName: "app.sotto.selftest")?.isEmpty != false, "")
+        settings.meetingName = name
     }
 
     // MARK: Words meant for the model

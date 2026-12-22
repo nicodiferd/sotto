@@ -86,6 +86,17 @@ final class BackupService: ObservableObject {
         return URL(fileURLWithPath: path)
     }
 
+    static let voiceStays = "Forgets the voice here and in past meetings. Existing backups keep it until they rotate out."
+
+    /// What a dialog says about the copies of something being deleted.
+    /// `date` is when it was made: the copy from before 3.0 may have it too.
+    func staysInBackups(_ it: String, since date: Date) -> String {
+        var text = "Existing backups still contain \(it) until they rotate out."
+        let made = olderSnapshot.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        if let made, date < made { text += " The copy from before 3.0 keeps \(it) until you delete that under Settings, Backups." }
+        return text
+    }
+
     func deleteOlderSnapshot() {
         if let url = olderSnapshot { try? FileManager.default.removeItem(at: url) }
         if olderSnapshot == nil { settings.olderSnapshotPath = "" }

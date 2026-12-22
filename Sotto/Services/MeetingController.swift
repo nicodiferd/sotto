@@ -618,6 +618,47 @@ final class MeetingController: ObservableObject {
         OutputService.copy(meeting.transcript(store.segments(of: id), timestamps: true))
     }
 
+    // MARK: Deleting
+
+    /// Deletes a meeting, and what is only kept in memory to undo corrections in it.
+    func delete(_ id: String) {
+        corrections[id] = nil
+        notesProblem[id] = nil
+        exportProblem[id] = nil
+        if earlierOffer?.meetingID == id { earlierOffer = nil }
+        earlierOffer?.places.removeAll { $0.meetingID == id }
+        if earlierOffer?.places.isEmpty == true { earlierOffer = nil }
+        store.deleteMeeting(id)
+    }
+
+    /// Says what deleting a meeting does not remove.
+    func deleteMessage(_ meeting: Meeting) -> String {
+        var parts = [
+            "The notes, the transcript and any saved audio are deleted from Sotto.",
+            backups.staysInBackups("them", since: meeting.createdAt),
+        ]
+        if let copies = copiesStay(meeting.details.exported.map { [$0.folder] } ?? []) { parts.append(copies) }
+        let taught = store.ownerVoice.samples.contains { $0.meetingID == meeting.id }
+            || store.terms.contains { $0.profile?.samples.contains { $0.meetingID == meeting.id } == true }
+        if taught { parts.append("Voices you named here stay known. Forget Voice in the Directory removes one.") }
+        return parts.joined(separator: " ")
+    }
+
+    var deleteAllMessage: String {
+        let copies = copiesStay(store.meetings.compactMap(\.details.exported?.folder))
+        return (["This removes your history, saved audio, every backup snapshot, your settings and the encryption key."] + [copies].compactMap { $0 }
+            + ["It cannot be undone."]).joined(separator: " ")
+    }
+
+    /// Nil when no meeting is saved as Markdown.
+    private func copiesStay(_ used: [String]) -> String? {
+        var folders: [String] = []
+        for folder in used + [settings.meetingExportFolderPath] where !folder.isEmpty && !folders.contains(folder) { folders.append(folder) }
+        guard !folders.isEmpty else { return nil }
+        let names = folders.map { "\u{201C}\(($0 as NSString).abbreviatingWithTildeInPath)\u{201D}" }
+        return "Markdown copies in \(names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))) are not deleted. Anyone who can open that folder can read them."
+    }
+
     // MARK: Crash recovery
 
     /// Finishes any meeting a crash or force quit cut short, from its audio
