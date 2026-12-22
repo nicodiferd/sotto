@@ -114,7 +114,7 @@ struct SearchSample {
                     SearchItem(
                         key: "m:\(number)", source: .meeting, date: date, title: lines[0].text, lines: lines,
                         speakers: ["me": "Me", "s1": people[0], "s2": people[1]],
-                        context: lines[0].text + " " + lines[1].text))
+                        context: lines[0].text + " " + lines[1].text, with: lines[1].text))
                 made += size
             }
         }
@@ -154,7 +154,8 @@ enum SearchBench {
         var item: String
         /// nil when only the whole meeting is returned.
         var line: String?
-        /// Shown as a close spelling or as words on nearby lines.
+        /// Shown with a reason: a close spelling, words on nearby lines, or a
+        /// word highlighted in the title, the people or the speaker.
         var marked = false
     }
 
@@ -413,7 +414,7 @@ enum SearchBench {
             row("sqlite fts5", score(questions, reference) { fts?.search($0.typed, phrase: $0.kind == .phrase) ?? [] })
             let new = { (question: Question) -> [Answer] in
                 let typed = question.kind == .phrase ? "\"\(question.typed)\"" : question.typed
-                return core.search(SearchQuery(typed)).hits.map { Answer(item: $0.item, line: $0.line, marked: $0.near || $0.reach == .spread) }
+                return core.search(SearchQuery(typed)).hits.map { Answer(item: $0.item, line: $0.line, marked: $0.near || $0.reach != .line) }
             }
             row("index", score(questions, reference, new))
 

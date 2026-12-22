@@ -329,7 +329,10 @@ private struct ResultRow: View {
             Text(hit.highlighted)
                 .lineLimit(3)
             HStack(spacing: 6) {
-                Text(place).lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(place).lineLimit(1)
+                    if hit.source == .meeting, let with = hit.highlightedWith { Text(with).lineLimit(2) }
+                }
                 Spacer(minLength: 8)
                 if let remark = hit.remark { Badge(text: remark, color: .secondary) }
             }
@@ -349,21 +352,27 @@ private struct ResultRow: View {
         }
     }
 
-    private var who: String {
+    private var who: AttributedString {
         switch hit.field {
-        case .title: return "Meeting title"
-        case .people: return "People on the call"
-        case .note: return "Notes"
-        case .entry, .aliases, .about: return hit.title
-        default: return hit.speaker ?? SearchItem.me
+        case .title: return AttributedString("Meeting title")
+        case .people: return AttributedString("People on the call")
+        case .note: return AttributedString("Notes")
+        case .entry, .aliases, .about: return hit.highlightedTitle
+        default: return hit.highlightedSpeaker
         }
     }
 
-    private var place: String {
+    private var place: AttributedString {
         switch hit.source {
-        case .dictation: return hit.title.isEmpty ? "Dictation" : "Dictation in \(hit.title)"
-        case .meeting: return hit.field == .spoken ? "\(formatClock(hit.start)) in \(hit.title)" : hit.title
-        case .entry: return hit.field == .aliases ? "Directory, misheard as" : "Directory"
+        case .dictation:
+            return hit.title.isEmpty ? AttributedString("Dictation") : AttributedString("Dictation in ") + hit.highlightedTitle
+        case .meeting:
+            return hit.field == .spoken
+                ? AttributedString("\(formatClock(hit.start)) in ") + hit.highlightedTitle : hit.highlightedTitle
+        case .entry:
+            // A word that only names the kind of entry: "person".
+            if let kind = hit.with { return AttributedString(kind, marking: hit.withHighlights) + AttributedString(" in the Directory") }
+            return AttributedString(hit.field == .aliases ? "Directory, misheard as" : "Directory")
         }
     }
 }

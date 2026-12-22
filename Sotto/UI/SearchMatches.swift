@@ -55,12 +55,25 @@ extension AttributedString {
 
 extension SearchHit {
     var highlighted: AttributedString { AttributedString(snippet, marking: highlights) }
+    var highlightedTitle: AttributedString { AttributedString(title, marking: titleHighlights) }
+    var highlightedSpeaker: AttributedString { AttributedString(speaker ?? SearchItem.me, marking: speakerHighlights) }
+    /// "With Chris, Dana", when a word was found there and nowhere else shown.
+    var highlightedWith: AttributedString? {
+        with.map { AttributedString("With ") + AttributedString($0, marking: withHighlights) }
+    }
 
     /// Said next to a result that is not a plain match.
     var remark: String? {
         if near { return "Close spelling" }
-        if reach == .spread { return source == .meeting ? "On nearby lines" : nil }
+        if reach == .spread {
+            switch source {
+            case .meeting: return "On nearby lines"
+            case .dictation: return "In both versions"
+            case .entry: return "Across the entry"
+            }
+        }
         if field == .original { return "As first heard" }
+        if goesOn { return "Other words further on" }
         return nil
     }
 }

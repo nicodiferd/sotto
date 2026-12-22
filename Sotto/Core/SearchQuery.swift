@@ -195,6 +195,18 @@ struct SearchFilter: Hashable {
     var isEmpty: Bool { self == SearchFilter() }
 }
 
+extension SearchQuery {
+    /// Which words of the query this text answers, by position.
+    func answered(by text: String) -> Set<Int> {
+        guard !text.isEmpty else { return [] }
+        return Set(units.indices.filter { index in
+            var one = self
+            one.units = [units[index]]
+            return !one.highlights(in: text).isEmpty
+        })
+    }
+}
+
 // MARK: Highlighting
 
 struct SearchHighlight: Hashable {

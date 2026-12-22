@@ -209,6 +209,19 @@ extension SelfTest {
         check("every word finds the line it came from", result.missed.isEmpty && result.tried > 5_000,
             "\(result.tried) words, \(result.missed.count) missed \(result.missed.prefix(8))")
 
+        // A result without all the words has to say why it is there.
+        var silent: [String] = []
+        for question in SearchBench.questions(sample, each: 30) {
+            for hit in core.search(SearchQuery(question.typed)).hits where !hit.near && hit.reach != .spread {
+                let query = SearchQuery(question.typed)
+                let shown = [hit.snippet, hit.title, hit.speaker ?? "", hit.with ?? ""].reduce(into: Set<Int>()) {
+                    $0.formUnion(query.answered(by: $1))
+                }
+                if shown.count < query.units.count, hit.remark == nil { silent.append("\(question.typed): \(hit.id)") }
+            }
+        }
+        check("every result shows all the words or why it is there", silent.isEmpty, "\(silent.prefix(4))")
+
         // Unusual words, the kind real speech and notes have.
         let odd = """
             O'Brien's co-founder e.g. re:invent 24/7 $1,299.99 50% #42 a I \u{E9}t\u{E9} \u{D8}yvind \u{141}ukasz na\u{EF}ve \

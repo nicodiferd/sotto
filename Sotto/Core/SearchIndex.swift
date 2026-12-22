@@ -147,7 +147,8 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
         return SearchItem(
             key: "m:" + meeting.id, source: .meeting, date: meeting.createdAt, title: meeting.title, lines: lines,
-            speakers: names, context: ([meeting.title] + people + voices).joined(separator: " "))
+            speakers: names, context: ([meeting.title] + people + voices).joined(separator: " "),
+            with: (people + voices).joined(separator: ", "))
     }
 
     static func source(_ term: VocabularyTerm) -> SearchItem {
@@ -159,7 +160,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         if !term.pack.isEmpty { lines.append(.init(id: "pack", field: .about, text: term.pack)) }
         return SearchItem(
             key: "t:" + term.id, source: .entry, date: term.createdAt, title: term.text, lines: lines,
-            context: term.kind.title)
+            context: term.kind.title, with: term.kind.title)
     }
 
     // MARK: Searching

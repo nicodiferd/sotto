@@ -35,6 +35,9 @@ struct SearchItem {
     /// Words that describe the whole item: the app dictated into, a meeting's
     /// title and people. They narrow a search. Only the app finds anything alone.
     var context: String = ""
+    /// What a result shows of `context` besides the title: a meeting's people,
+    /// or what kind of Directory entry it is.
+    var with: String = ""
 
     var id: String { String(key.dropFirst(2)) }
     static let me = "Me"
@@ -69,6 +72,14 @@ struct SearchHit: Identifiable, Hashable {
     /// The part of the line around the match, ready to show.
     var snippet = ""
     var highlights: [SearchHighlight] = []
+    /// The text goes on, with words of the query past the part shown.
+    var goesOn = false
+    /// Words of the query found in the title and in who said it.
+    var titleHighlights: [SearchHighlight] = []
+    var speakerHighlights: [SearchHighlight] = []
+    /// The people on the call, set when that is where a word was found.
+    var with: String?
+    var withHighlights: [SearchHighlight] = []
 
     var itemID: String { String(item.dropFirst(2)) }
 }
@@ -1047,6 +1058,15 @@ final class SearchCore {
             start: docStart[Int(doc)],
             score: score, reach: reach, near: near)
         (hit.snippet, hit.highlights) = Self.snippet(text, query: query)
+        guard !query.isEmpty else { return hit }
+        hit.goesOn = !query.answered(by: text).isSubset(of: query.answered(by: hit.snippet))
+        hit.titleHighlights = query.highlights(in: hit.title)
+        hit.speakerHighlights = query.highlights(in: hit.speaker ?? "")
+        let shown = query.answered(by: text).union(query.answered(by: hit.title)).union(query.answered(by: hit.speaker ?? ""))
+        if shown.count < query.units.count, !query.answered(by: entry.item.with).subtracting(shown).isEmpty {
+            hit.with = entry.item.with
+            hit.withHighlights = query.highlights(in: entry.item.with)
+        }
         return hit
     }
 

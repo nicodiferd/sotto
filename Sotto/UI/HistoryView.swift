@@ -82,7 +82,7 @@ private struct HistoryRow: View {
                 .foregroundStyle(item.status == .done ? .primary : .secondary)
             HStack(spacing: 6) {
                 Text(item.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
-                if let app = item.targetApp { Text("· \(app)") }
+                if let app = item.targetApp { Text(AttributedString("· ") + (hit?.highlightedTitle ?? AttributedString(app))) }
                 Spacer()
                 if let remark = hit?.remark { Badge(text: remark, color: .secondary) }
                 if item.recovered { Badge(text: "Recovered", color: Theme.accent) }

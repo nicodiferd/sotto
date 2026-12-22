@@ -115,14 +115,18 @@ private struct MeetingRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(meeting.unreadable ? "Encrypted with a different key" : meeting.title)
+            Text(meeting.unreadable ? "Encrypted with a different key" : hit?.highlightedTitle ?? AttributedString(meeting.title))
                 .lineLimit(1)
             if let hit, hit.field != .title {
                 VStack(alignment: .leading, spacing: 1) {
-                    if let speaker = hit.speaker {
-                        Text("\(speaker), \(formatClock(hit.start))").font(.caption.weight(.semibold))
+                    if hit.speaker != nil {
+                        Text(hit.highlightedSpeaker + AttributedString(", \(formatClock(hit.start))"))
+                            .font(.caption.weight(.semibold))
                     }
                     Text(hit.highlighted).font(.callout).lineLimit(3)
+                    if let with = hit.highlightedWith {
+                        Text(with).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
             }
             HStack(spacing: 6) {
