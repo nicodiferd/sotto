@@ -319,38 +319,76 @@ final class MeetingController: ObservableObject {
             return false
         }
         store.saveWords(heard.words, for: segment)
+        saveMisses(job.meetingID)
         markRecentEchoes(segment)
         hintLive(segment, job.chunk.samples)
         return true
     }
 
+    /// Speech that failed and could not even be noted down, for example on a full disk.
+    private var unsavedMisses: [String: [Meeting.Spot]] = [:]
+
     private func miss(_ job: Job) {
-        let spot = Meeting.Spot(track: job.track.rawValue, start: job.chunk.start, end: job.chunk.end)
-        store.updateMeeting(job.meetingID) {
-            guard $0.details.missed?.contains(spot) != true else { return }
-            $0.details.missed = ($0.details.missed ?? []) + [spot]
-        }
+        unsavedMisses[job.meetingID, default: []].append(
+            Meeting.Spot(track: job.track.rawValue, start: job.chunk.start, end: job.chunk.end))
+        saveMisses(job.meetingID)
     }
 
-    /// Tries the speech that could not be transcribed again, from the recording.
-    private func retryMissed(_ id: String) async {
+    /// False while something that failed is only known in memory.
+    @discardableResult
+    private func saveMisses(_ id: String) -> Bool {
+        guard let spots = unsavedMisses[id], store.meeting(id) != nil else {
+            unsavedMisses[id] = nil
+            return true
+        }
+        store.updateMeeting(id) {
+            var missed = $0.details.missed ?? []
+            // One end may differ when a crash cut the recording short.
+            for spot in spots where !missed.contains(where: { Self.isSame($0, spot) }) { missed.append(spot) }
+            $0.details.missed = missed
+        }
+        let saved = store.meeting(id)?.details.missed ?? []
+        guard spots.allSatisfy({ spot in saved.contains { Self.isSame($0, spot) } }) else { return false }
+        unsavedMisses[id] = nil
+        return true
+    }
+
+    private static func isSame(_ one: Meeting.Spot, _ two: Meeting.Spot) -> Bool {
+        one.track == two.track && abs(one.start - two.start) < 0.05
+    }
+
+    /// Tries the speech that could not be transcribed again, from the
+    /// recording. True when some of it is not in the recording any more.
+    private func retryMissed(_ id: String) async -> Bool {
+        var isGone = false
         for spot in store.meeting(id)?.details.missed ?? [] {
-            guard let meeting = store.meeting(id), let track = MeetingSegment.Track(rawValue: spot.track),
-                let file = track == .mic ? meeting.micFile : meeting.systemFile
-            else { continue }
-            let url = Paths.meetingAudioFile(file)
-            let vault = self.vault
-            let samples = await Task.detached(priority: .userInitiated) {
-                (try? AudioJournal.read(url: url, vault: vault, seconds: spot.start..<spot.end)) ?? []
-            }.value
-            guard !samples.isEmpty,
-                await transcribe(Job(meetingID: id, track: track, chunk: .init(start: spot.start, samples: samples)))
-            else { continue }
+            guard let meeting = store.meeting(id), let track = MeetingSegment.Track(rawValue: spot.track) else { continue }
+            let url = (track == .mic ? meeting.micFile : meeting.systemFile).map(Paths.meetingAudioFile)
+            // Sotto may have been killed right after the line was saved.
+            let isThere = store.segments(of: id).contains { $0.track == track && abs($0.start - spot.start) < 0.05 }
+            if !isThere {
+                if let url, FileManager.default.fileExists(atPath: url.path) {
+                    let vault = self.vault
+                    let samples = await Task.detached(priority: .userInitiated) {
+                        try? AudioJournal.read(url: url, vault: vault, seconds: spot.start..<spot.end)
+                    }.value
+                    // Unreadable is not the same as nothing there: it may be the wrong key.
+                    guard let samples else { continue }
+                    if samples.isEmpty {
+                        isGone = true
+                    } else if !(await transcribe(Job(meetingID: id, track: track, chunk: .init(start: spot.start, samples: samples)))) {
+                        continue
+                    }
+                } else {
+                    isGone = true
+                }
+            }
             store.updateMeeting(id) {
-                $0.details.missed?.removeAll { $0 == spot }
+                $0.details.missed?.removeAll { Self.isSame($0, spot) }
                 if $0.details.missed?.isEmpty == true { $0.details.missed = nil }
             }
         }
+        return isGone
     }
 
     /// Transcribes what is missing from a finished meeting, when the user asks.
@@ -361,27 +399,32 @@ final class MeetingController: ObservableObject {
         working[id] = "Transcribing the rest"
         // Nothing was done with a meeting that had no text at all, so it goes through everything.
         guard meeting.status == .done else { return await finish(id, recovered: meeting.recovered) }
-        let before = store.segments(of: id).count
-        await retryMissed(id)
+        recognizeExport(id)
+        separating.insert(id)
+        let before = Set(store.segments(of: id).map(\.id))
+        let isGone = await retryMissed(id)
+        let hasMore = store.segments(of: id).contains { !before.contains($0.id) }
+        if hasMore {
+            markEchoes(id, among: store.segments(of: id))
+            await placeLines(id, besides: before)
+        }
+        separating.remove(id)
         working[id] = nil
-        store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true) }
-        guard store.segments(of: id).count > before else { return sweepAudio() }
-        markEchoes(id, among: store.segments(of: id))
-        // Names the user gave stay with their voices.
-        if !(await separateAgain(id)) {
-            renameInNotes(id)
+        store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true, isGone: isGone) }
+        sweepAudio()
+        // Also when somebody was renamed in the meantime.
+        if hasMore || staleNotes.remove(id) != nil {
+            if store.meeting(id)?.details.notes == nil { rewriteNotes(id) } else { renameInNotes(id) }
             exportMarkdown(id)
             backups.scheduleSoon()
         }
-        if store.meeting(id)?.details.notes == nil { rewriteNotes(id) }
-        sweepAudio()
     }
 
     /// What to say about a meeting whose transcript is not complete.
-    private static func problem(_ meeting: Meeting, hasText: Bool) -> String? {
-        if meeting.details.missed != nil {
-            return "\(hasText ? "Part of this meeting" : "This meeting") could not be transcribed. Its recording is kept so you can try again."
-        }
+    private static func problem(_ meeting: Meeting, hasText: Bool, isGone: Bool = false) -> String? {
+        let what = hasText ? "Part of this meeting" : "This meeting"
+        if meeting.details.missed != nil { return "\(what) could not be transcribed. Its recording is kept so you can try again." }
+        if isGone { return "\(what) could not be transcribed, and its recording is no longer there." }
         return hasText ? nil : "No speech was heard"
     }
 
@@ -402,8 +445,14 @@ final class MeetingController: ObservableObject {
     // MARK: After the call
 
     func finish(_ id: String, recovered: Bool = false) async {
-        await retryMissed(id)
-        guard let meeting = store.meeting(id) else {
+        guard saveMisses(id) else {
+            // Not finished: the recording stays, and the next launch goes over it again.
+            working[id] = nil
+            endLiveNames(id)
+            return
+        }
+        let isGone = await retryMissed(id)
+        guard saveMisses(id), let meeting = store.meeting(id) else {
             // Deleted while its last lines were being written.
             working[id] = nil
             endLiveNames(id)
@@ -412,7 +461,7 @@ final class MeetingController: ObservableObject {
         let segments = store.segments(of: id)
 
         // A click by mistake is not a meeting.
-        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil {
+        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil, !isGone, meeting.status != .failed {
             working[id] = nil
             endLiveNames(id)
             store.deleteMeeting(id)
@@ -437,7 +486,7 @@ final class MeetingController: ObservableObject {
         store.updateMeeting(id) {
             $0.details.liveNames = nil
             $0.status = segments.isEmpty ? .failed : .done
-            $0.error = Self.problem($0, hasText: !segments.isEmpty)
+            $0.error = Self.problem($0, hasText: !segments.isEmpty, isGone: isGone)
             $0.sttModel = Transcriber.modelName
             if recovered { $0.recovered = true }
         }
@@ -791,10 +840,11 @@ final class MeetingController: ObservableObject {
         for name in onDisk where !referenced.contains(name) {
             let url = Paths.meetingAudioFile(name)
             switch settings.meetingAudio {
-            case .untilTranscribed: break
-            case .thirtyDays:
+            case .untilTranscribed, .thirtyDays:
+                // Like a failed recording: a week, in case the restore is undone.
+                let days: Double = settings.meetingAudio == .thirtyDays ? 30 : 7
                 let changed = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-                guard let changed, now.timeIntervalSince(changed) > 30 * 86_400 else { continue }
+                guard now.timeIntervalSince(changed ?? .distantPast) > days * 86_400 else { continue }
             case .forever: continue
             }
             try? FileManager.default.removeItem(at: url)

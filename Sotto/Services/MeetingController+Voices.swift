@@ -775,20 +775,49 @@ extension MeetingController {
 
     /// Tells the voices apart again from the kept recording. Names the user
     /// gave are carried over to the voice that says most of the same words.
-    @discardableResult
-    func separateAgain(_ id: String) async -> Bool {
-        guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return false }
+    func separateAgain(_ id: String) async {
+        guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return }
         recognizeExport(id)
         separating.insert(id)
         setWorking(id, "Telling voices apart")
         let done = await separateKept(id)
         separating.remove(id)
         setWorking(id, nil)
-        guard done else { return false }
+        guard done else { return }
         renameInNotes(id)
         exportMarkdown(id)
         backups.scheduleSoon()
-        return true
+    }
+
+    /// Gives lines that were added to a finished meeting to its voices. Who
+    /// said the lines in `known`, and every name, stays as it is.
+    func placeLines(_ id: String, besides known: Set<String>) async {
+        guard let outcome = await decideVoices(id) else { return }
+        let segments = store.segments(of: id)
+        // Whose voice each one is, by the words that voice already has.
+        var votes: [String: [String: Int]] = [:]
+        for segment in segments.spoken where known.contains(segment.id) {
+            for piece in outcome.splits[segment.id]?.map(\.segment) ?? [segment] {
+                guard let voice = outcome.labels[piece.id]?.speaker else { continue }
+                votes[voice, default: [:]][segment.speaker, default: 0] += piece.text.wordCount
+            }
+        }
+        let new = Set(segments.map(\.id)).subtracting(known)
+        guard store.splitSegments(id, outcome.splits.filter { new.contains($0.key) }) else { return }
+        var keys = votes.compactMapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
+        for segment in store.segments(of: id) where !known.contains(segment.id) {
+            guard let label = outcome.labels[segment.id] else { continue }
+            if keys[label.speaker] == nil {
+                // Somebody who was not heard before.
+                let key = label.speaker == MeetingSegment.me ? label.speaker : freshKey(id)
+                keys[label.speaker] = key
+                store.updateMeeting(id) {
+                    guard let heard = outcome.heard[label.speaker], $0.details.heard?[key] == nil else { return }
+                    $0.details.heard = ($0.details.heard ?? [:]).merging([key: heard]) { old, _ in old }
+                }
+            }
+            store.relabelSegments(id, [segment.id: (keys[label.speaker]!, label.echo)])
+        }
     }
 
     /// Stands for "marked as mine" when counting who said the same words before.
