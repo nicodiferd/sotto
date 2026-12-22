@@ -345,6 +345,7 @@ final class MeetingController: ObservableObject {
         endLiveNames(id)
         store.updateMeeting(id) {
             $0.details.liveNames = nil
+            $0.details.liveUntil = nil
             $0.status = segments.isEmpty ? .failed : .done
             $0.error = segments.isEmpty ? "No speech was heard" : nil
             $0.sttModel = Transcriber.modelName

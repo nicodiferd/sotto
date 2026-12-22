@@ -121,6 +121,8 @@ struct VoiceDecider {
     var expected: Set<String> = []
     /// Names typed for this meeting only.
     var typed: [String] = []
+    /// Where each voice talked that the user named during the call.
+    var named: [[Meeting.Spot]] = []
 
     // MARK: Deciding
 
@@ -133,6 +135,8 @@ struct VoiceDecider {
         var words: Int
         var firstWord: Double
         var cadence: Cadence?
+        /// The user named this voice during the call.
+        var isNamed: Bool
     }
 
     func decide(_ sources: [Source], meetingID: String, at date: Date = Date()) -> Outcome {
@@ -143,7 +147,8 @@ struct VoiceDecider {
         var voices: [Heard] = []
         for (number, source) in sources.enumerated() {
             var credit = credit(source)
-            let folded = foldSmallVoices(source, credit)
+            let named = namedVoices(source, credit)
+            let folded = foldSmallVoices(source, credit, keeping: named)
             for (id, list) in credit { credit[id] = list.map { folded[$0] ?? $0 } }
             credits.append(credit)
             var count: [Int: Int] = [:]
@@ -161,7 +166,7 @@ struct VoiceDecider {
                     Heard(
                         source: number, voice: voice, print: VoiceTrack.center(prints),
                         seconds: prints.reduce(0) { $0 + $1.seconds }, words: words, firstWord: first[voice] ?? 0,
-                        cadence: source.cadence[safe: voice] ?? nil))
+                        cadence: source.cadence[safe: voice] ?? nil, isNamed: named.contains(voice)))
             }
         }
 
@@ -282,7 +287,8 @@ struct VoiceDecider {
     /// Someone who says little is still someone. A scrap of sound is not: a
     /// voice with next to no clear speech joins the voice it sounds like most,
     /// or the one talking around it when there is nothing to compare.
-    private func foldSmallVoices(_ source: Source, _ credit: [String: [Int]]) -> [Int: Int] {
+    /// Someone the user named is not a scrap, however little they said.
+    private func foldSmallVoices(_ source: Source, _ credit: [String: [Int]], keeping kept: Set<Int>) -> [Int: Int] {
         var words: [Int: Int] = [:]
         for list in credit.values { for voice in list { words[voice, default: 0] += 1 } }
         let prints = source.voices.prints
@@ -293,7 +299,7 @@ struct VoiceDecider {
         let limit = max(tuning.leastSeconds, min(tuning.smallSeconds, total * 0.02))
         var folded: [Int: Int] = [:]
         let bySize = words.keys.sorted { (words[$0]!, $1) < (words[$1]!, $0) }
-        for voice in bySize where words.count - folded.count > 1 {
+        for voice in bySize where !kept.contains(voice) && words.count - folded.count > 1 {
             let others = words.keys.filter { $0 != voice && folded[$0] == nil }
             let mine = voice < prints.count ? VoiceTrack.center(prints[voice]) : nil
             let scored = others.map { other -> (Int, Float) in
@@ -312,6 +318,30 @@ struct VoiceDecider {
             folded[voice] = target
         }
         return folded
+    }
+
+    /// The voice behind each name the user gave during the call: the one that
+    /// says most of what was said under it, unless it mostly says other things.
+    private func namedVoices(_ source: Source, _ credit: [String: [Int]]) -> Set<Int> {
+        guard !named.isEmpty else { return [] }
+        var said = [[Int: Int]](repeating: [:], count: named.count)
+        var all: [Int: Int] = [:]
+        for segment in source.segments {
+            let list = credit[segment.id] ?? []
+            let known = source.words[segment.id] ?? []
+            let times = known.count == list.count ? known : WordTime.align(segment.text, to: [], length: segment.end - segment.start)
+            for (voice, time) in zip(list, times) {
+                all[voice, default: 0] += 1
+                let middle = segment.start + (time.start + time.end) / 2
+                for (index, spots) in named.enumerated()
+                where spots.contains(where: { $0.track == source.track.rawValue && $0.start <= middle && middle <= $0.end }) {
+                    said[index][voice, default: 0] += 1
+                }
+            }
+        }
+        return Set(said.compactMap { counts in
+            counts.max { ($0.value, $1.key) < ($1.value, $0.key) }.flatMap { $0.value * 2 > all[$0.key, default: 0] ? $0.key : nil }
+        })
     }
 
     /// Voices of the microphone and the call that are the same person, closest first.
@@ -333,7 +363,7 @@ struct VoiceDecider {
             return (a, b)
         }
         // Scraps: a few seconds of someone who is heard better elsewhere.
-        for scrap in voices.indices where !used.contains(scrap) && voices[scrap].seconds < tuning.briefSeconds {
+        for scrap in voices.indices where !used.contains(scrap) && !voices[scrap].isNamed && voices[scrap].seconds < tuning.briefSeconds {
             guard let print = voices[scrap].print else { continue }
             let near = voices.indices.compactMap { other -> (Int, Float)? in
                 guard voices[other].seconds >= tuning.briefSeconds,

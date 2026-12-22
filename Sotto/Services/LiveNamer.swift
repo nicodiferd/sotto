@@ -383,6 +383,13 @@ struct LiveNamer {
         voices.max { (words[$0] ?? 0, $1.track, $1.channel) < (words[$1] ?? 0, $0.track, $0.channel) }
     }
 
+    /// How far every line of a recording has its voices, by track.
+    var settledUntil: [Int: Double] {
+        order.filter(credited.contains).compactMap { pieces[$0]?.last?.segment }.reduce(into: [:]) { out, last in
+            out[last.track.rawValue] = max(out[last.track.rawValue] ?? 0, last.end)
+        }
+    }
+
     /// Where a voice talked so far, to find it again after the call.
     func spots(of voices: [Voice]) -> [Meeting.Spot] {
         let wanted = Set(voices.map(person))

@@ -133,8 +133,10 @@ extension MeetingController {
         guard let session = endedSessions[id] ?? liveSession, session.meetingID == id else { return }
         let names = session.liveNames
         let none = session.noneIsMe
+        let until = session.settledUntil
         store.updateMeeting(id) {
             $0.details.liveNames = names.isEmpty ? nil : names
+            $0.details.liveUntil = names.isEmpty || until.isEmpty ? nil : until
             $0.details.noneIsMe = none ? true : nil
         }
     }
@@ -163,18 +165,23 @@ extension MeetingController {
         // Which of the user's answers each word falls under.
         let words = store.words(of: id)
         let segments = store.segments(of: id)
-        let horizon = names.flatMap(\.spots).map(\.end).max() ?? 0
+        // Words count as far as the live session had listened: whoever talks
+        // on after a name was given is not that person just for being next.
+        let last = names.flatMap(\.spots).map(\.end).max() ?? 0
+        func counts(_ segment: MeetingSegment, _ middle: Double) -> Bool {
+            middle < last || segment.end <= (meeting.details.liveUntil?[segment.track.rawValue] ?? 0) + 0.01
+        }
         var votes: [Int: [String: Int]] = [:]
         var totals: [String: Int] = [:]
         var covered: [String: [Int: Int]] = [:]
-        for segment in segments where segment.start < horizon {
+        for segment in segments {
             let near = names.map { live in
                 live.spots.filter { $0.track == segment.track.rawValue && $0.start <= segment.end && segment.start <= $0.end }
             }
             let times = words[segment.id] ?? [WordTime(start: 0, end: segment.end - segment.start)]
             for time in times {
                 let middle = segment.start + (time.start + time.end) / 2
-                guard middle < horizon else { continue }
+                guard counts(segment, middle) else { continue }
                 totals[segment.speaker, default: 0] += 1
                 if let name = near.firstIndex(where: { $0.contains { $0.start <= middle && middle <= $0.end } }) {
                     votes[name, default: [:]][segment.speaker, default: 0] += 1
@@ -187,6 +194,7 @@ extension MeetingController {
             for (speaker, count) in speakers where count * 10 >= totals[speaker, default: 1] * 6 { owner[speaker] = name }
         }
         // An answer whose voice went to somebody else keeps its own lines.
+        var buried: [Int] = []
         for name in names.indices where !owner.values.contains(name) {
             guard let best = votes[name]?.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }) else { continue }
             if owner[best.key] == nil, best.value * 2 > totals[best.key, default: 1] {
@@ -199,10 +207,21 @@ extension MeetingController {
                 let mine = covered[segment.id]?[name] ?? 0
                 if mine > 0, mine * 2 > (words[segment.id]?.count ?? 1) { changes[segment.id] = (key, segment.echo) }
             }
-            guard !changes.isEmpty else { continue }
+            guard !changes.isEmpty else {
+                buried.append(name)
+                continue
+            }
             store.relabelSegments(id, changes)
             owner[key] = name
         }
+        // One that never has most of a line is cut out of the lines it is in.
+        for name in buried {
+            let key = freshKey(id)
+            if cutOut(id, names[name].spots, as: key) { owner[key] = name }
+        }
+        // Named before they were forgotten: the name stays, the voice is not learned.
+        let forgotten = store.forgotten(since: meeting.createdAt)
+        let ownerGone = store.ownerForgotten.map { $0 >= meeting.createdAt } == true
         for (speaker, index) in owner.sorted(by: { $0.key < $1.key }) {
             let answer = names[index]
             if answer.isMe {
@@ -219,6 +238,23 @@ extension MeetingController {
         corrections[id] = nil
     }
 
+    /// Cuts the words said at these times out of the lines they are in, for a
+    /// voice that never has most of a line. No word is lost: see `splitSegments`.
+    private func cutOut(_ id: String, _ spots: [Meeting.Spot], as key: String) -> Bool {
+        let words = store.words(of: id)
+        var cuts: [String: [Store.SegmentPiece]] = [:]
+        for segment in store.segments(of: id) {
+            guard let times = words[segment.id] else { continue }
+            let speakers = times.map { time in
+                let middle = segment.start + (time.start + time.end) / 2
+                return spots.contains { $0.track == segment.track.rawValue && $0.start <= middle && middle <= $0.end } ? key : segment.speaker
+            }
+            guard speakers.contains(key) else { continue }
+            let pieces = VoiceDecider.cut(segment, words: times, speakers: speakers)
+            if pieces.count > 1 { cuts[segment.id] = pieces }
+        }
+        return !cuts.isEmpty && store.splitSegments(id, cuts)
+    }
 }
 
 extension MeetingController {

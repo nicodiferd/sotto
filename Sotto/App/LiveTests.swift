@@ -149,6 +149,7 @@ enum LiveTests {
         check("a name goes to earlier and later lines", both.segments.filter { both.shown($0.speaker) == "Gil" }.count == 2, "")
         check("where a named voice talked is remembered",
             namer.spots(of: [LiveNamer.Voice(.mic, 1)]).map(\.start) == [14, 44], "")
+        check("how far the lines are settled is known for each recording", namer.settledUntil == [0: 58, 1: 40], "\(namer.settledUntil)")
         known.answers = [:]
         known.noneIsMe = true
         check("none of these is me is an answer too", namer.view(known).askMe.isEmpty, "")

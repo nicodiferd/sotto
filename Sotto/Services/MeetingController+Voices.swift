@@ -98,12 +98,19 @@ extension MeetingController {
         decider.noneIsMe = meeting.details.noneIsMe == true
         decider.people = store.terms.filter { $0.kind == .person && $0.enabled && $0.knowsVoice }
             .map { .init(id: $0.id, name: $0.text, profile: $0.voiceProfile) }
-        decider.typed = meeting.typedPeople
-        decider.expected = Set((meeting.details.people + usualPeople(for: meeting)).map(VocabularyText.key))
+        // Someone typed by a name they had before counts under the name they have now.
+        let book = self.book
+        decider.typed = meeting.typedPeople.map { book.person(named: $0)?.name ?? $0 }
+        decider.expected = Set((meeting.details.people + usualPeople(for: meeting)).flatMap { [$0, book.person(named: $0)?.name ?? $0] }.map(VocabularyText.key))
+        decider.named = (meeting.details.liveNames ?? []).map(\.spots)
         return decider
     }
 
-    func apply(_ outcome: VoiceDecider.Outcome, to id: String) {
+    /// Which names are one person, by the Directory.
+    var book: PeopleBook { PeopleBook(terms: store.terms, ownName: settings.meetingName) }
+
+    /// `forgotten` are names whose voice must not come back with this.
+    func apply(_ outcome: VoiceDecider.Outcome, to id: String, forgotten: Set<String> = [], owner: Bool = false) {
         guard store.splitSegments(id, outcome.splits) else { return }
         // The voices are new, so an older correction has nothing left to go back to.
         corrections[id] = nil

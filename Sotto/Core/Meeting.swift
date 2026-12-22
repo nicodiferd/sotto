@@ -66,6 +66,9 @@ struct Meeting: Identifiable, Hashable {
         var likelyMe: String?
         /// Voices named during the call, until the pass after it has used them.
         var liveNames: [LiveName]?
+        /// How far the live names had settled each recording, in seconds by
+        /// track: what was said later says nothing about whose name it is.
+        var liveUntil: [Int: Double]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
     }

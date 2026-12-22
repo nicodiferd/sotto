@@ -154,6 +154,9 @@ final class LiveSession {
         view = namer.view(current(), behind: view.behind)
     }
 
+    /// How far the lines are settled, for the pass after the call.
+    var settledUntil: [Int: Double] { namer.settledUntil }
+
     /// The answers in a form that outlives the session.
     var liveNames: [Meeting.LiveName] {
         Dictionary(grouping: answers.keys) { answers[$0]! }.map { answer, voices in

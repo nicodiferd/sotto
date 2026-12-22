@@ -55,6 +55,13 @@ struct PeopleBook {
         return PersonRef(id: "name:" + key, name: trimmed)
     }
 
+    /// Whether two names mean the same person.
+    func same(_ one: String, _ two: String) -> Bool {
+        if VocabularyText.key(one) == VocabularyText.key(two) { return true }
+        guard let one = person(named: one), let two = person(named: two) else { return false }
+        return one.id == two.id
+    }
+
     /// Every name that means this person, as keys.
     func keys(of person: PersonRef) -> Set<String> {
         if person.isMe { return own }
