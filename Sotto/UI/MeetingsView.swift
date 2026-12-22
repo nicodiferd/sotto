@@ -662,7 +662,7 @@ struct NewMeetingSheet: View {
                     }
                 }
             }
-            Text("Names help Sotto match each voice to a person. They are a hint, not a limit: anyone else who talks still gets a voice of their own.")
+            Text("Names help Sotto match each voice to a person. They are a hint, not a limit: anyone else who talks for more than a few seconds gets a voice of their own.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

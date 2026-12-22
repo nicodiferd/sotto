@@ -332,6 +332,8 @@ struct SpeakerLabel: View {
     let editable: Bool
     @State private var naming: Naming?
     @State private var name = ""
+    /// The lines the name is for.
+    @State private var asked: [String] = []
 
     private enum Naming: String, Identifiable {
         case line, voice
@@ -346,13 +348,15 @@ struct SpeakerLabel: View {
                         Button("Open \(pageName)") { navigation.openPerson(named: meeting.name(for: turn.speaker)) }
                     }
                     Section("This part was said by") {
-                        ForEach(others, id: \.self) { other in
-                            Button(meeting.name(for: other)) { meetings.moveLines(meeting.id, turn.segments, to: other) }
+                        people(turn.segments)
+                        if turn.lines.count > 1 {
+                            // Somebody's few words can sit in the middle of what another person says.
+                            Menu("Only One Line of It") {
+                                ForEach(turn.lines) { line in
+                                    Menu(excerpt(line)) { people([line.id]) }
+                                }
+                            }
                         }
-                        if !others.contains(MeetingSegment.me), turn.speaker != MeetingSegment.me {
-                            Button("Me") { meetings.moveLines(meeting.id, turn.segments, to: MeetingSegment.me) }
-                        }
-                        Button("Someone Else…") { ask(.line) }
                     }
                     Section("Everything by \(meeting.name(for: turn.speaker))") {
                         Button("Change Name…") { ask(.voice) }
@@ -385,6 +389,26 @@ struct SpeakerLabel: View {
         }
     }
 
+    /// Everyone these lines can go to.
+    @ViewBuilder private func people(_ lines: [String]) -> some View {
+        ForEach(others, id: \.self) { other in
+            Button(meeting.name(for: other)) { meetings.moveLines(meeting.id, lines, to: other) }
+        }
+        // By name, not by key: the first voice at the microphone may have been named as somebody else.
+        if !speakers.contains(where: isMe) {
+            Button("Me") { meetings.moveLines(meeting.id, lines, to: nil, name: "me") }
+        }
+        Button("Someone Else…") { ask(.line, lines) }
+    }
+
+    private func isMe(_ speaker: String) -> Bool {
+        speaker == MeetingSegment.me && (meeting.details.speakerNames[speaker] ?? "").isEmpty
+    }
+
+    private func excerpt(_ line: MeetingSegment) -> String {
+        "\u{201C}" + (line.text.count > 48 ? line.text.prefix(48).trimmingCharacters(in: .whitespaces) + "\u{2026}" : line.text) + "\u{201D}"
+    }
+
     /// A small mark for names nobody typed.
     @ViewBuilder private var sureness: some View {
         switch meeting.nameSource(for: turn.speaker) {
@@ -410,7 +434,8 @@ struct SpeakerLabel: View {
     }
     private var others: [String] { speakers.filter { $0 != turn.speaker } }
 
-    private func ask(_ what: Naming) {
+    private func ask(_ what: Naming, _ lines: [String] = []) {
+        asked = lines
         name = what == .voice ? meeting.details.speakerNames[turn.speaker] ?? "" : ""
         naming = what
     }
@@ -435,7 +460,7 @@ struct SpeakerLabel: View {
         case .line:
             // A name that is already in the meeting is that voice, not a new one.
             let known = others.first { VocabularyText.key(meeting.name(for: $0)) == VocabularyText.key(name) }
-            meetings.moveLines(meeting.id, turn.segments, to: known, name: name)
+            meetings.moveLines(meeting.id, asked, to: known, name: name)
         case .voice:
             meetings.setSpeakerName(meeting.id, speaker: turn.speaker, name: name)
         }
