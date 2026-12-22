@@ -37,6 +37,9 @@ struct AskEvidence {
     /// The time in the question was read as its topic, since no meeting was then.
     var isTimeDropped = false
 
+    /// Meetings where somebody talked to the model: their notes may say what it was told.
+    var told = Set<String>()
+
     var isEmpty: Bool { lines.isEmpty }
     func line(_ number: Int) -> Line? { lines.first { $0.number == number } }
 
@@ -229,6 +232,9 @@ struct AskEvidence {
         for (key, all) in meetings {
             var section: String?
             let spoken = all.filter { $0.hit.field == .spoken }
+            if all.contains(where: { $0.hit.field == .note && chosen[key]!.contains($0.hit.line) }), spoken.contains(where: { MeetingAsker.addressesModel($0.text) }) {
+                evidence.told.insert(key)
+            }
             let places = Dictionary(spoken.enumerated().map { ($1.hit.line, $0) }, uniquingKeysWith: { $1 })
             for line in all {
                 if line.hit.field == .note, sections.contains(line.text.lowercased()) {
