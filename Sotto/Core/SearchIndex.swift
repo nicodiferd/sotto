@@ -243,6 +243,21 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// The page of one person.
+    func page(_ person: PersonRef, _ book: PeopleBook) async -> PersonPage {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.takeIn()
+                continuation.resume(returning: PersonPage.build(person, book, meetings: self.known.meetings, core: self.core))
+            }
+        }
+    }
+
+    /// The same, waiting for it. For checks, not for screens.
+    func pageNow(_ person: PersonRef, _ book: PeopleBook) -> PersonPage {
+        inspect { PersonPage.build(person, book, meetings: known.meetings, core: $0) }
+    }
+
     /// The same lines as they are now, by id. Lines that are gone or say
     /// something else are left out. One that was cut where the speaker changes
     /// comes back as its pieces.

@@ -46,6 +46,12 @@ struct DictionaryView: View {
         .searchable(text: $query, placement: .toolbar, prompt: "Search your directory")
         .toolbar {
             ToolbarItem {
+                Button { navigation.openPerson(named: SearchItem.me) } label: {
+                    Label("Your Page", systemImage: "person.crop.circle")
+                }
+                .help("Your meetings, what you said and what you took on")
+            }
+            ToolbarItem {
                 Button {
                     showLearn = true
                 } label: {
@@ -187,9 +193,19 @@ struct DictionaryView: View {
         } else {
             Table(terms, selection: $selection) {
                 TableColumn("Word") { term in
-                    Text(term.text)
-                        .fontWeight(.medium)
-                        .foregroundStyle(term.enabled ? .primary : .secondary)
+                    HStack(spacing: 6) {
+                        Text(term.text)
+                            .fontWeight(.medium)
+                            .foregroundStyle(term.enabled ? .primary : .secondary)
+                        if term.kind == .person {
+                            Button { navigation.openPerson(named: term.text) } label: {
+                                Label("Open \(term.text)\u{2019}s Page", systemImage: "chevron.right.circle")
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .help("Meetings, quotes and action items of \(term.text) (\u{2318}I)")
+                        }
+                    }
                 }
                 TableColumn("Kind") { term in
                     Text(term.pack.isEmpty ? term.kind.title : "\(term.kind.title) · \(term.pack)")
@@ -223,6 +239,9 @@ struct DictionaryView: View {
                 .width(34)
             }
             .contextMenu(forSelectionType: String.self) { ids in
+                if let person = person(ids) {
+                    Button("Open Page") { navigation.openPerson(named: person.text) }
+                }
                 Button("Edit…") {
                     if let id = ids.first { editing = store.terms.first { $0.id == id } }
                 }
@@ -249,6 +268,13 @@ struct DictionaryView: View {
             } primaryAction: { ids in
                 if ids.count == 1, let id = ids.first { editing = store.terms.first { $0.id == id } }
             }
+            .background {
+                Button("Open Page") { if let person = person(selection) { navigation.openPerson(named: person.text) } }
+                    .keyboardShortcut("i", modifiers: .command)
+                    .disabled(person(selection) == nil)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
             .onDeleteCommand {
                 store.deleteTerms(selection)
                 selection.removeAll()
@@ -265,6 +291,11 @@ struct DictionaryView: View {
                 .background(.bar)
             }
         }
+    }
+
+    private func person(_ ids: Set<String>) -> VocabularyTerm? {
+        guard ids.count == 1 else { return nil }
+        return store.terms.first { ids.contains($0.id) && $0.kind == .person }
     }
 
     private func enabledBinding(_ term: VocabularyTerm) -> Binding<Bool> {
@@ -375,7 +406,7 @@ struct TermEditor: View {
     private func save() {
         // The voice may have been forgotten while this sheet was open.
         var updated = store.terms.first { $0.id == term.id } ?? term
-        updated.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.rename(to: text.trimmingCharacters(in: .whitespacesAndNewlines))
         updated.aliases = mergeAliases([], splitAliases(aliases), excluding: updated.text)
         updated.enabled = enabled
         updated.kind = kind

@@ -88,6 +88,7 @@ struct VoicesCard: View {
 
 private struct VoiceRow: View {
     @EnvironmentObject private var meetings: MeetingController
+    @EnvironmentObject private var navigation: DashboardNavigation
     let meeting: Meeting
     let speaker: String
     let others: [String]
@@ -130,6 +131,12 @@ private struct VoiceRow: View {
                     .help("Share of the words")
                     .accessibilityLabel("\(Int((share * 100).rounded())) percent of the words")
                 Menu {
+                    if !SearchIndex.Person(id: "", name: meeting.name(for: speaker)).isPlaceholder {
+                        Button(isMe ? "Open Your Page" : "Open \(meeting.name(for: speaker))\u{2019}s Page") {
+                            navigation.openPerson(named: meeting.name(for: speaker))
+                        }
+                        Divider()
+                    }
                     if !isMe {
                         Button("This Is Me") { meetings.mergeVoices(meeting.id, speaker, into: MeetingSegment.me) }
                     }
@@ -264,6 +271,7 @@ private struct EarlierRow: View {
 /// menu: change who said this, or everything by this voice.
 struct SpeakerLabel: View {
     @EnvironmentObject private var meetings: MeetingController
+    @EnvironmentObject private var navigation: DashboardNavigation
     let meeting: Meeting
     let turn: Meeting.Turn
     /// Everyone in the transcript.
@@ -281,6 +289,9 @@ struct SpeakerLabel: View {
         if editable {
             HStack(spacing: 6) {
                 Menu {
+                    if hasPage {
+                        Button("Open \(pageName)") { navigation.openPerson(named: meeting.name(for: turn.speaker)) }
+                    }
                     Section("This part was said by") {
                         ForEach(others, id: \.self) { other in
                             Button(meeting.name(for: other)) { meetings.moveLines(meeting.id, turn.segments, to: other) }
@@ -340,6 +351,10 @@ struct SpeakerLabel: View {
         }
     }
 
+    private var hasPage: Bool { !SearchIndex.Person(id: "", name: meeting.name(for: turn.speaker)).isPlaceholder }
+    private var pageName: String {
+        turn.speaker == MeetingSegment.me ? "Your Page" : "\(meeting.name(for: turn.speaker))\u{2019}s Page"
+    }
     private var others: [String] { speakers.filter { $0 != turn.speaker } }
 
     private func ask(_ what: Naming) {

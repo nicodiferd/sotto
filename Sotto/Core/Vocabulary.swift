@@ -79,6 +79,8 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
     /// For a person: what their voice sounds like, learned from meetings
     /// where one of the voices was given this name. Numbers only, no audio.
     var profile: VoiceProfile?
+    /// For a person: what they were called before. Meetings may still say so.
+    var formerNames: [String]?
 
     var key: String { VocabularyText.key(text) }
 }
@@ -101,6 +103,7 @@ extension VocabularyTerm {
         voiceCount = try values.decodeIfPresent(Int.self, forKey: .voiceCount)
         // An unreadable profile must never cost the user the entry itself.
         profile = (try? values.decodeIfPresent(VoiceProfile.self, forKey: .profile)) ?? nil
+        formerNames = try values.decodeIfPresent([String].self, forKey: .formerNames)
     }
 }
 

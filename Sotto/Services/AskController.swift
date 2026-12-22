@@ -115,7 +115,13 @@ final class AskController: ObservableObject {
     }
 
     private func run(_ id: UUID, _ text: String, filter: SearchFilter, now: Date) async {
-        let people = await store.index.people().filter { !$0.isPlaceholder }.map { MeetingQuestion.Person(key: $0.id, name: $0.name) }
+        var people = await store.index.people().filter { !$0.isPlaceholder }.map { MeetingQuestion.Person(key: $0.id, name: $0.name) }
+        // Someone renamed in the Directory is asked about by the new name.
+        let book = PeopleBook(terms: store.terms, ownName: settings.meetingName)
+        for person in people {
+            guard let known = book.person(named: person.name), !known.isMe, SearchText.nameKey(known.name) != person.key else { continue }
+            people.append(.init(key: person.key, name: known.name))
+        }
         let words = SearchText.tokens(text).map(\.text)
         let known = await store.index.known(words)
         let question = MeetingQuestion(

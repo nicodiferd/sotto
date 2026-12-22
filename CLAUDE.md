@@ -29,6 +29,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - The search index (`SearchIndex`, `SearchCore`) lives in memory only: never write it, a query or a result to disk or a log. It follows the Store's four lists by itself (`didSet` calls `refreshIndex`), so code that changes them needs no search wiring.
 
 - Answers from meetings (`MeetingAsker`): the model never decides what is shown. `AskEvidence` picks the lines, `AskCheck` refuses statements their lines do not back. Loosen neither to get more answers: no answer beats a made-up one. Questions and answers are never saved or logged.
+- `PeopleBook` decides which names are one person (Directory name, spellings, former names, the owner's name). Compare people through it, not by name. A guessed name (`Meeting.NameSource.suggested`) reaches the index only as `SearchHit.guess`.
 - `Cleaner.clean` interrupts `Cleaner.stream`. Anything else that writes at length should use `stream`, so a dictation never waits.
 
 ## Running app

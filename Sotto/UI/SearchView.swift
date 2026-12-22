@@ -137,6 +137,13 @@ struct SearchView: View {
             navigation.searchRequestsSeen = asked
             typing = true
         }
+        .background {
+            Button("Open Page") { if let name = openHit?.personName { navigation.openPerson(named: name) } }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(openHit?.personName == nil)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
         .onChange(of: text) { _, _ in stopIfLeft() }
         .onChange(of: filter) { _, _ in stopIfLeft() }
         .onChange(of: results.revision) { _, _ in settle() }
@@ -268,6 +275,11 @@ struct SearchView: View {
         if asker.answer?.isRunning == true, answer == nil { asker.stop() }
     }
 
+    /// The result or source that is open.
+    private var openHit: SearchHit? {
+        answer.map { shown in shown.rows.first { $0.tag == asker.chosen }?.hit } ?? choice.hit
+    }
+
     private func ask() {
         guard hasWords, answer?.isRunning != true else { return }
         asker.ask(text, filter: filter)
@@ -369,6 +381,32 @@ struct SearchView: View {
     }
 }
 
+/// A name in a result that opens the person's page. Other rows show it as text.
+struct PersonName: View {
+    @EnvironmentObject private var navigation: DashboardNavigation
+    let hit: SearchHit
+    let text: AttributedString
+
+    var body: some View {
+        if let name = hit.personName {
+            Button { navigation.openPerson(named: name) } label: { Text(text) }
+                .buttonStyle(.plain)
+                .help("Open \(name)\u{2019}s page (\u{2318}I)")
+                .accessibilityHint("Opens the page of \(name)")
+        } else {
+            Text(text)
+        }
+    }
+}
+
+extension SearchHit {
+    /// Whose page this result leads to: whoever said it in a meeting.
+    var personName: String? {
+        guard source == .meeting, field == .spoken, let speaker, !SearchIndex.Person(id: "", name: speaker).isPlaceholder else { return nil }
+        return speaker
+    }
+}
+
 struct ResultRow: View {
     let hit: SearchHit
 
@@ -378,7 +416,8 @@ struct ResultRow: View {
                 Image(systemName: symbol)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(who).fontWeight(.semibold)
+                PersonName(hit: hit, text: who).fontWeight(.semibold)
+                if let guess = hit.guess { Text("maybe \(guess)") }
                 Spacer(minLength: 8)
                 Text(hit.date, format: .dateTime.month(.abbreviated).day().year())
                     .foregroundStyle(.secondary)

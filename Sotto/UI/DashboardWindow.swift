@@ -30,7 +30,7 @@ enum DashboardTab: String, CaseIterable, Identifiable {
 
 @MainActor
 final class DashboardNavigation: ObservableObject {
-    @Published var tab: DashboardTab = .home
+    @Published var tab: DashboardTab = .home { didSet { if tab != oldValue { pages = [] } } }
     /// Kept here so a search is still there after a look at another tab. In
     /// memory only: what was searched for is never written down.
     @Published var searchText = ""
@@ -48,7 +48,22 @@ final class DashboardNavigation: ObservableObject {
         return SearchFilter(kind: searchKind, person: searchPerson, from: dates.from, to: dates.to)
     }
 
+    /// The pages opened on top of a tab: people, one from another.
+    @Published var pages: [PersonRef] = []
+
+    /// Opens the page of whoever has this name. Does nothing for "Speaker 2".
+    func openPerson(named name: String) {
+        let model = AppModel.shared
+        let book = PeopleBook(terms: model.store.terms, ownName: model.settings.meetingName)
+        if let person = book.person(named: name) { open(person) }
+    }
+
+    func open(_ person: PersonRef) {
+        if pages.last?.id != person.id { pages.append(person) }
+    }
+
     func openSearch() {
+        pages = []
         tab = .search
         searchRequests += 1
     }
@@ -148,13 +163,19 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         } detail: {
-            switch navigation.tab {
-            case .home: HomeView()
-            case .search: SearchView()
-            case .meetings: MeetingsView()
-            case .history: HistoryView()
-            case .dictionary: DictionaryView()
-            case .settings: SettingsView()
+            // Pages go on top, so the tab below is as it was on the way back.
+            NavigationStack(path: $navigation.pages) {
+                Group {
+                    switch navigation.tab {
+                    case .home: HomeView()
+                    case .search: SearchView()
+                    case .meetings: MeetingsView()
+                    case .history: HistoryView()
+                    case .dictionary: DictionaryView()
+                    case .settings: SettingsView()
+                    }
+                }
+                .navigationDestination(for: PersonRef.self) { PersonView(person: $0) }
             }
         }
         .tint(Theme.accent)

@@ -838,6 +838,53 @@ final class SearchCore {
         }
     }
 
+    /// One voice of a meeting: the name shown, how much it says and where it starts.
+    struct Voice {
+        var name: String
+        var key: String
+        var guess: String?
+        var lines = 0
+        var first: (line: String, start: Double)?
+    }
+
+    /// The voices of every meeting, by index key.
+    func voices() -> [String: [Voice]] {
+        var found: [String: [Voice]] = [:]
+        found.reserveCapacity(entryIndex.count)
+        for entry in entries {
+            guard let entry, entry.item.source == .meeting else { continue }
+            var voices = entry.speakers.map { Voice(name: $0.text, key: $0.key, guess: $0.guess) }
+            for doc in entry.order {
+                let speaker = Int(docSpeaker[Int(doc)])
+                guard speaker >= 0 else { continue }
+                if voices[speaker].lines == 0 { voices[speaker].first = (docs[Int(doc)]?.id ?? "", docStart[Int(doc)]) }
+                voices[speaker].lines += 1
+            }
+            found[entry.item.key] = voices
+        }
+        return found
+    }
+
+    /// One line as a result, without anything to highlight.
+    func hit(item: String, line: String) -> SearchHit? {
+        guard let index = entryIndex[item], let doc = entries[Int(index)]?.docs[line] else { return nil }
+        return hit(doc, score: 0, near: false, reach: .line, query: SearchQuery(), next: [])
+    }
+
+    /// The notes of a meeting, line by line.
+    func notes(of item: String) -> [(line: String, text: String)] {
+        guard let index = entryIndex[item], let entry = entries[Int(index)] else { return [] }
+        return entry.docs.values.filter { docField[Int($0)] == .note }.sorted { docPlace[Int($0)] < docPlace[Int($1)] }
+            .compactMap { doc in docs[Int(doc)].map { ($0.id, $0.text) } }
+    }
+
+    /// What one voice says in a meeting, in order.
+    func spoken(in item: String, by name: String) -> [(line: String, text: String)] {
+        guard let index = entryIndex[item], let entry = entries[Int(index)] else { return [] }
+        let speakers = Set(entry.speakers.indices.filter { entry.speakers[$0].text == name }.map(Int32.init))
+        return entry.order.filter { speakers.contains(docSpeaker[Int($0)]) }.compactMap { doc in docs[Int(doc)].map { ($0.id, $0.text) } }
+    }
+
     /// The keys of all meetings the filter lets through, newest first.
     func meetings(_ filter: SearchFilter) -> [String] {
         var found: [(key: String, date: Date)] = []

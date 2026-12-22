@@ -71,6 +71,7 @@ enum SelfTest {
         await searchChecks(model)
         await askChecks(model)
         await combinedChecks(model)
+        await personChecks(model)
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
 
         if let path = argument(after: "--audio") {
@@ -89,6 +90,7 @@ enum SelfTest {
                 sizes: (argument(after: "--search-bench") ?? "").split(separator: ",").compactMap { Int($0) })
         }
         if CommandLine.arguments.contains("--ask-live") { await askLiveChecks(model) }
+        if let folder = argument(after: "--person-snapshot") { await personSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--ask-snapshot") { await askSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--snapshot") ?? argument(after: "--search-snapshot") { await searchSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--snapshot") { await snapshots(model, to: URL(fileURLWithPath: folder)) }

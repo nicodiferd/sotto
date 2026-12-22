@@ -232,6 +232,10 @@ struct MatchScroll<Content: View>: View {
                         guard !Task.isCancelled else { return }
                     }
                     proxy.scrollTo(match.anchor, anchor: .center)
+                    // The first layout of a long meeting settles a little later.
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(match.anchor, anchor: .center)
                 }
         }
     }
@@ -293,7 +297,8 @@ struct FoundDetail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !stops.isEmpty {
+            // One cited line needs no counter and nowhere to step to.
+            if stops.count > 1 || (cited.isEmpty && !stops.isEmpty) {
                 bar
                 Divider()
             }
@@ -415,6 +420,7 @@ struct FoundDetail: View {
 
 /// A Directory entry as a search result: everything about it, and a way to change it.
 private struct EntryDetail: View {
+    @EnvironmentObject private var navigation: DashboardNavigation
     let term: VocabularyTerm
     let match: MatchFocus?
     @State private var editing = false
@@ -438,7 +444,10 @@ private struct EntryDetail: View {
                         row("From", term.source.title, line: "")
                     }
                 }
-                Button("Edit\u{2026}") { editing = true }
+                HStack {
+                    if term.kind == .person { Button("Open Page") { navigation.openPerson(named: term.text) } }
+                    Button("Edit\u{2026}") { editing = true }
+                }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)

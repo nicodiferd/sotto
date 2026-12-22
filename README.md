@@ -132,6 +132,15 @@ Type a question in Search and press Return: "What did Dana say about pricing?", 
 - A dictation always goes first: it interrupts an answer, which starts over afterwards. Escape stops one.
 - Questions and answers are kept in memory only.
 
+## People
+
+Everyone in your meetings has a page: the round arrow beside a person in the Directory, a name in a transcript (Open Dana's Page), a name in a search result or an answer, or Command-I. Your own is Your Page in the Directory's toolbar.
+
+- **Said** is what they said, newest first, with a search of its own. **Meetings** tells being heard from being listed, or only invited in the calendar. **About Them** is what others said about them by name. Everything opens at its line; Command-[ goes back.
+- **Action Items** are theirs only when the notes list them under their name, or when they say "I will" themselves. Tick one off with its box or Command-D. The tick is saved with the meeting, encrypted, and stays when the notes are written again; an item whose wording changed a lot, or that has another number, shows as open again.
+- A voice Sotto is only guessing is marked Maybe, and an answer that rests on one is marked uncertain.
+- Two people with the same first name each have a page. Lines that only say the first name are left out, and the page says so. Someone you rename in the Directory keeps the meetings that still say the old name.
+
 ## Where your data lives
 
 `~/Library/Application Support/Sotto/`
@@ -180,6 +189,7 @@ Add `--audio <file>` to transcribe a recording and simulate crash recovery, and 
 - `--mine` prints what Learn from My Data would suggest from this Mac's Wispr Flow, Claude Code and project folders (not Sotto's history: the self test never opens the real Keychain).
 - `--snapshot <folder>` renders the Meetings, Dictionary, Settings and Home tabs and the Learn review list to PNG files.
 - `--search-snapshot <folder>` renders only the search screens. `--search-bench [300,10000]` compares the search with the one it replaced and with SQLite's full text search on made-up data (add 100000 for the largest size, which takes about a minute).
+- `--person-snapshot <folder>` renders the pages of people in light and dark.
 - `--ask-bench tuning|final [--ask-noise <folder>]` asks made-up questions with known answers and marks the results (needs the cleanup model); `--ask-live` checks that a dictation interrupts an answer; `--ask-snapshot <folder>` renders the answer screens in light and dark.
 - `Sotto --meetings` (not a self test: it reads the real history) lists recorded meetings; `--notes` or `--transcript` prints the newest one, and `--draft-notes --with "Ana"` writes its notes again and prints them without saving. `--compare-voices` shows who said what by the method up to 0.2 and by voice, side by side, for a meeting whose recording is kept.
 - `--meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"]` runs audio files through the meeting pipeline as an interrupted meeting: journals, recovery, transcript, voices and, with `--polish`, notes. It does not exercise live capture of system audio; that needs a real call.

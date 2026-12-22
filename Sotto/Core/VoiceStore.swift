@@ -203,7 +203,12 @@ extension Store {
             person.updateVoice { $0.samples = [] }
             return person
         })
-        let keys = Set(people.filter { $0.kind == .person }.flatMap { [$0.key] + $0.aliases.map(VocabularyText.key) })
+        // A name they had before counts, unless somebody else has it now.
+        let others = Set(terms.filter { $0.kind == .person && !ids.contains($0.id) }.map(\.key))
+        let keys = Set(people.filter { $0.kind == .person }.flatMap { person in
+            [person.key] + person.aliases.map(VocabularyText.key)
+                + (person.formerNames ?? []).map(VocabularyText.key).filter { !others.contains($0) }
+        })
         guard !keys.isEmpty else { return }
         for meeting in meetings {
             dropPrints(meeting.id) { keys.contains(VocabularyText.key(meeting.name(for: $0))) }

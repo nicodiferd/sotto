@@ -151,7 +151,8 @@ private struct SourceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(hit.speaker ?? "Notes").fontWeight(.semibold)
+                PersonName(hit: hit, text: AttributedString(hit.speaker ?? "Notes")).fontWeight(.semibold)
+                if let guess = hit.guess { Text("maybe \(guess)") }
                 if hit.field == .spoken { Text(formatClock(hit.start)).monospacedDigit() }
                 Spacer(minLength: 8)
                 Text(hit.date, format: .dateTime.month(.abbreviated).day().year())

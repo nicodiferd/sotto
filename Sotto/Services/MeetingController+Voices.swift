@@ -218,7 +218,9 @@ extension MeetingController {
         let clear = samples.filter { $0.seconds >= 2 }
         guard !trimmed.isEmpty, !clear.isEmpty else { return }
         let key = VocabularyText.key(trimmed)
-        var person = store.terms.first { $0.key == key }
+        // Someone renamed in the Directory is still the same person.
+        let former = store.terms.filter { $0.formerNames?.contains { VocabularyText.key($0) == key } ?? false }
+        var person = store.terms.first { $0.key == key } ?? (former.count == 1 ? former[0] : nil)
             ?? VocabularyTerm(text: trimmed, source: .meetings, fixCase: !English.isEveryday(trimmed), kind: .person)
         guard person.kind == .person else { return }
         person.updateVoice {

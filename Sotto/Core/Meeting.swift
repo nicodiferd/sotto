@@ -42,6 +42,8 @@ struct Meeting: Identifiable, Hashable {
         var addedPeople: [String]?
         /// Segments the user said are their own.
         var markedMine: [String]?
+        /// Action items the user ticked off.
+        var done: [DoneTask]?
     }
 
     let id: String
@@ -353,6 +355,16 @@ extension Store {
                 .optional(meeting.systemFile), .optional(meeting.sttModel), .bool(meeting.recovered),
                 .optional(meeting.error),
             ])
+    }
+
+    /// Ticks an action item off, or takes the tick back.
+    func setDone(_ isDone: Bool, _ task: PersonPage.Task, at date: Date = Date()) {
+        updateMeeting(task.meetingID) {
+            var done = $0.details.done ?? []
+            done.removeAll { $0 == task.done || ($0.text == task.text && $0.who == task.who) }
+            if isDone { done.append(DoneTask(text: task.text, who: task.who, at: date)) }
+            $0.details.done = done.isEmpty ? nil : done
+        }
     }
 
     /// Commits one piece of the transcript. Returns false when it could not be saved.
