@@ -242,13 +242,19 @@ final class AskController: ObservableObject {
         // A statement that came in while this waited is looked at next time.
         let checked = Set(hits.map(\.id))
         var renamed = false
-        func refreshed(_ hit: SearchHit) -> SearchHit? {
+        /// `statement` picks the piece it rests on when the line was cut in two.
+        func refreshed(_ hit: SearchHit, for statement: String = "") -> SearchHit? {
             guard checked.contains(hit.id) else { return hit }
-            guard let line = now[hit.id], line.textHash == hit.textHash else { return nil }
+            guard let lines = now[hit.id], var line = lines.first else { return nil }
             var hit = hit
+            if lines.count > 1 {
+                line = AskCheck.closest(to: statement.isEmpty ? hit.snippet : statement, among: lines)
+                (hit, renamed) = (line, true)
+                return hit
+            }
             if hit.title != line.title { (hit.title, hit.titleHighlights) = (line.title, []) }
-            if hit.speaker != line.speaker {
-                (hit.speaker, hit.speakerHighlights) = (line.speaker, [])
+            if hit.speaker != line.speaker || hit.guess != line.guess {
+                (hit.speaker, hit.guess, hit.speakerHighlights) = (line.speaker, line.guess, [])
                 renamed = true
             }
             hit.with = nil
@@ -256,14 +262,21 @@ final class AskController: ObservableObject {
         }
         let before = current.statements.count
         current.statements = current.statements.compactMap { statement in
-            let sources = statement.sources.compactMap(refreshed)
+            let sources = statement.sources.compactMap { refreshed($0, for: statement.text) }
             guard sources.count == statement.sources.count else { return nil }
+            // "Dana said ..." when the line turns out to be somebody else's.
+            for (old, new) in zip(statement.sources, sources) where old.speaker != new.speaker {
+                if let name = old.speaker, AskEvidence.names(statement.text, .init(key: "", name: name)) { return nil }
+            }
             var statement = statement
             statement.sources = sources
+            statement.isUnnamed = sources.contains {
+                $0.guess != nil || $0.speaker.map { SearchIndex.Person(id: "", name: $0).isPlaceholder } ?? false
+            }
             return statement
         }
         if renamed || current.statements.count < before { current.isOutdated = true }
-        current.closest = current.closest.compactMap(refreshed)
+        current.closest = current.closest.compactMap { refreshed($0) }
         answer = current
         settle()
     }

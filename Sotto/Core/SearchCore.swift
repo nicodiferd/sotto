@@ -32,6 +32,8 @@ struct SearchItem {
     var lines: [Line]
     /// Names shown for the speaker keys in `lines`.
     var speakers: [String: String] = [:]
+    /// Names that are only suspected, by speaker key. Never searched as if they were sure.
+    var guesses: [String: String] = [:]
     /// Words that describe the whole item: the app dictated into, a meeting's
     /// title and people. They narrow a search. Only the app finds anything alone.
     var context: String = ""
@@ -62,6 +64,8 @@ struct SearchHit: Identifiable, Hashable {
     var date: Date
     var title: String
     var speaker: String?
+    /// Who Sotto thinks this voice may be, while nobody has said so.
+    var guess: String?
     var start: Double
     var score: Int
     var reach: Reach
@@ -74,8 +78,8 @@ struct SearchHit: Identifiable, Hashable {
     var highlights: [SearchHighlight] = []
     /// The text goes on, with words of the query past the part shown.
     var goesOn = false
-    /// Tells whether the whole line, not just the part shown, is still the same.
-    var textHash = 0
+    /// The whole line, to tell whether it is still the same.
+    var text = ""
     /// Words of the query found in the title and in who said it.
     var titleHighlights: [SearchHighlight] = []
     var speakerHighlights: [SearchHighlight] = []
@@ -119,6 +123,8 @@ final class SearchCore {
         var text: String
         var key: String
         var words: Doc
+        var guess: String?
+        var guessKey: String?
     }
 
     private final class Entry {
@@ -264,7 +270,8 @@ final class SearchCore {
         var speakers: [Name] = []
         for (key, name) in item.speakers.sorted(by: { $0.key < $1.key }) {
             slots[key] = Int32(speakers.count)
-            speakers.append(Name(text: name, key: SearchText.nameKey(name), words: hold(name)))
+            speakers.append(Name(text: name, key: SearchText.nameKey(name), words: hold(name), guess: item.guesses[key],
+                guessKey: item.guesses[key].map(SearchText.nameKey)))
         }
 
         var kept = old?.docs ?? [:]
@@ -1097,6 +1104,11 @@ final class SearchCore {
         if let person = filter.person {
             guard docSpeaker[doc] >= 0, entry.speakers[Int(docSpeaker[doc])].key == person else { return false }
         }
+        if let people = filter.people {
+            guard docSpeaker[doc] >= 0 else { return false }
+            let name = entry.speakers[Int(docSpeaker[doc])]
+            guard people.contains(name.key) || (filter.includesGuesses && name.guessKey.map(people.contains) ?? false) else { return false }
+        }
         return true
     }
 
@@ -1152,7 +1164,8 @@ final class SearchCore {
             start: docStart[Int(doc)],
             score: score, reach: reach, near: near)
         (hit.snippet, hit.highlights) = Self.snippet(text, query: query)
-        hit.textHash = line.text.hashValue
+        hit.text = line.text
+        if docSpeaker[Int(doc)] >= 0 { hit.guess = entry.speakers[Int(docSpeaker[Int(doc)])].guess }
         guard !query.isEmpty else { return hit }
         hit.goesOn = !query.answered(by: text).isSubset(of: query.answered(by: hit.snippet))
         hit.titleHighlights = query.highlights(in: hit.title)

@@ -182,6 +182,10 @@ struct SearchFilter: Hashable {
     var kind: Kind?
     /// Only what this person said, by the name shown for them.
     var person: String?
+    /// The same for someone with several names. With `includesGuesses`, also
+    /// voices that are only suspected to be theirs.
+    var people: Set<String>?
+    var includesGuesses = false
     var from: Date?
     /// Exclusive.
     var to: Date?

@@ -88,7 +88,8 @@ struct AskEvidence {
         ranked.removeAll { $0.hit.field == .title || $0.hit.field == .people }
         let mine: Set<String>? = base.person.map { [$0] } ?? (question.speakers.isEmpty ? nil : Set(question.speakers.map(\.key)))
         func isMine(_ line: SearchCore.RankedLine) -> Bool {
-            mine == nil || line.hit.speaker.map { mine!.contains(SearchText.nameKey($0)) } ?? false
+            // Also a voice that may be theirs. What it says is then marked uncertain.
+            mine == nil || [line.hit.speaker, line.hit.guess].contains { $0.map { mine!.contains(SearchText.nameKey($0)) } ?? false }
         }
         func namesMine(_ line: SearchCore.RankedLine) -> Bool { question.speakers.contains { names(line.text, $0) } }
 
@@ -226,7 +227,7 @@ struct AskEvidence {
                     Line(
                         number: evidence.lines.count + 1, hit: line.hit, text: cut(line.text),
                         section: line.hit.field == .note ? section : nil,
-                        isUnnamed: line.hit.speaker.map { SearchIndex.Person(id: "", name: $0).isPlaceholder } ?? false,
+                        isUnnamed: line.hit.guess != nil || line.hit.speaker.map { SearchIndex.Person(id: "", name: $0).isPlaceholder } ?? false,
                         isFound: found.contains(line.hit.id),
                         next: places[line.hit.line].map { at in
                             spoken[(at + 1)...].prefix(2).map { ($0.hit.speaker ?? "", cut($0.text)) }

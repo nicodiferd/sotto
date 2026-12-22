@@ -21,7 +21,7 @@ extension SelfTest {
             instructions: String, prompt: String, maxTokens: Int, timeout: Double, onText: @escaping @Sendable (String) async -> Void
         ) async throws {
             lock.withLock { asked.append(prompt) }
-            let text = instructions == MeetingAsker.secondLook ? (agrees ? "Yes" : "No") : rows(prompt)
+            let text = [MeetingAsker.secondLook, MeetingAsker.secondLookAtChange].contains(instructions) ? (agrees ? "Yes" : "No") : rows(prompt)
             // In pieces, the way a model writes.
             var rest = Substring(text)
             while !rest.isEmpty {

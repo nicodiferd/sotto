@@ -88,7 +88,7 @@ enum AskCheck {
         // A question about what someone said is answered by their own lines.
         if !question.speakers.isEmpty {
             let fits = cited.contains { line in
-                question.speakers.contains { key(line) == $0.key || (key(line) == nil && isOwner($0, of: line.text)) }
+                question.speakers.contains { isBy($0, line) || (key(line) == nil && isOwner($0, of: line.text)) }
             }
             guard fits else { return refuse(.wrongPerson) }
         }
@@ -97,7 +97,7 @@ enum AskCheck {
         if !question.about.isEmpty {
             let meetings = Set(cited.map(\.hit.item))
             let there = evidence.lines.filter { meetings.contains($0.hit.item) }.contains { line in
-                let text = [line.text, line.hit.title, line.hit.speaker ?? ""].joined(separator: " ")
+                let text = [line.text, line.hit.title, line.hit.speaker ?? "", line.hit.guess ?? ""].joined(separator: " ")
                 return SearchText.tokens(text).contains { word in question.about.contains { alike($0, word.text) } }
                     || key(line).map(question.about.contains) ?? false
             }
@@ -147,7 +147,7 @@ enum AskCheck {
                 let start = index == 0 ? 0 : credit.range.lowerBound
                 let end = index + 1 < credited.count ? credited[index + 1].range.lowerBound : words.count
                 let own = cited.filter { line in
-                    credit.people.contains { key(line) == $0.key || (key(line) == nil && isOwner($0, of: line.text)) }
+                    credit.people.contains { isBy($0, line) || (key(line) == nil && isOwner($0, of: line.text)) }
                 }
                 // What people agree on is often said by the other one.
                 let agrees = words[credit.range.upperBound..<end].prefix(4).contains { agreement.contains($0) }
@@ -273,6 +273,11 @@ enum AskCheck {
 
     // MARK: People
 
+    /// Said by this person, or by a voice that may be theirs.
+    private static func isBy(_ person: MeetingQuestion.Person, _ line: AskEvidence.Line) -> Bool {
+        key(line) == person.key || line.hit.guess.map(SearchText.nameKey) == person.key
+    }
+
     private static func key(_ line: AskEvidence.Line) -> String? { line.hit.speaker.map(SearchText.nameKey) }
 
     /// The text says that this person said or wants something, or is about them.
@@ -340,7 +345,7 @@ enum AskCheck {
         _ person: MeetingQuestion.Person, _ mention: Mention, _ cited: [AskEvidence.Line], _ words: [String],
         _ everyone: [MeetingQuestion.Person], isTold: Bool
     ) -> Bool {
-        let own = cited.filter { key($0) == person.key }
+        let own = cited.filter { isBy(person, $0) }
         let notes = cited.filter { key($0) == nil && isOwner(person, of: $0.text) }
         let talkedAbout = cited.contains { AskEvidence.names($0.text, person) }
         let verbs = words[mention.range.upperBound...].prefix(4)
@@ -373,7 +378,7 @@ enum AskCheck {
             }
             return nil
         }
-        let judged = own.map { doer($0, isOwn: true) } + cited.filter { key($0) != person.key }.map { doer($0, isOwn: false) }
+        let judged = own.map { doer($0, isOwn: true) } + cited.filter { !isBy(person, $0) }.map { doer($0, isOwn: false) }
         if judged.contains(true) { return true }
         if judged.contains(false) { return false }
         // The word is not in the lines: then at least they speak of themselves, or are spoken of.
@@ -537,7 +542,8 @@ enum AskCheck {
         guard start > 0, ["on", "in", "of", "during"].contains(words[start - 1]) else { return false }
         if start >= 2, ["meeting", "as"].contains(words[start - 2]) { return true }
         // "On December 9 Dana said", not "on December 9 the app launches".
-        if start == 1 { return words[(index + 1)...].contains { changes.contains($0) || credits.contains($0) } }
+        // The same after "Later," or "Then,".
+        if words[..<(start - 1)].allSatisfy({ MeetingQuestion.idle.contains($0) || reporting.contains($0) }) { return words[(index + 1)...].contains { changes.contains($0) || credits.contains($0) } }
         guard let verb = words[..<(start - 1)].lastIndex(where: changes.contains) else { return false }
         return !words[(verb + 1)..<(start - 1)].contains { ["is", "are", "will", "be", "being", "that", "launch", "due", "start", "starts"].contains($0) }
     }
@@ -558,6 +564,16 @@ enum AskCheck {
             if case .success = linked { return linked }
         }
         return first
+    }
+
+    /// The one of these lines that says most of the statement.
+    static func closest(to statement: String, among lines: [SearchHit]) -> SearchHit {
+        let words = Set(SearchText.tokens(statement).map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) })
+        func shared(_ line: SearchHit) -> Int {
+            let said = SearchText.tokens(line.text).map(\.text)
+            return words.filter { word in said.contains { alike(word, $0) } }.count
+        }
+        return lines.dropFirst().reduce(lines[0]) { shared($1) > shared($0) ? $1 : $0 }
     }
 
     /// The lines that share the most with a statement, by number.

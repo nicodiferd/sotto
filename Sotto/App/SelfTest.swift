@@ -70,6 +70,7 @@ enum SelfTest {
         meetingChecks(model)
         await searchChecks(model)
         await askChecks(model)
+        await combinedChecks(model)
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
 
         if let path = argument(after: "--audio") {

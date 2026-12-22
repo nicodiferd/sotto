@@ -112,6 +112,7 @@ struct AnswerList: View {
 extension AskStatement {
     /// Why to be careful with it.
     var caution: String? {
+        if let guess = sources.lazy.compactMap(\.guess).first { return "Uncertain: this may be \(guess), but nobody confirmed it" }
         if isUnnamed { return "Uncertain: the speaker is not named" }
         if isMaybeSettled { return "Uncertain: it may have been settled later" }
         if isFromNotes { return "From the notes, not from what was said" }

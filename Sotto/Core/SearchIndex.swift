@@ -16,6 +16,25 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         var terms: [VocabularyTerm] = []
         var meetings: [Meeting] = []
         var segments: [String: [MeetingSegment]] = [:]
+
+        /// What people sound like has no place in an index. Names stay.
+        var withoutVoices: Snapshot {
+            var copy = self
+            for index in copy.meetings.indices where copy.meetings[index].details.heard != nil || copy.meetings[index].details.voices != nil {
+                copy.meetings[index].details.heard = nil
+                copy.meetings[index].details.voices = nil
+            }
+            for index in copy.terms.indices where copy.terms[index].knowsVoice {
+                copy.terms[index].voice = nil
+                copy.terms[index].voiceCount = nil
+                copy.terms[index].profile = nil
+            }
+            return copy
+        }
+
+        var holdsVoices: Bool {
+            terms.contains(where: \.knowsVoice) || meetings.contains { !$0.voiceKeys.isEmpty }
+        }
     }
 
     /// Goes up when the index has taken in a change. Open searches run again.
@@ -49,7 +68,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         let next = pending
         pending = nil
         lock.unlock()
-        guard let next else { return }
+        guard let next = next?.withoutVoices else { return }
         let before = core.revision
         apply(next)
         let changed = core.revision != before
@@ -140,14 +159,18 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
             lines.append(.init(id: "note:\(index)", field: .note, text: line.text))
         }
         var names: [String: String] = [:]
+        var guesses: [String: String] = [:]
         for segment in spoken {
             lines.append(
                 .init(id: segment.id, field: .spoken, text: segment.text, start: segment.start, speaker: segment.speaker))
-            if names[segment.speaker] == nil { names[segment.speaker] = meeting.name(for: segment.speaker) }
+            if names[segment.speaker] == nil {
+                names[segment.speaker] = meeting.name(for: segment.speaker)
+                if case .suggested(let guess) = meeting.nameSource(for: segment.speaker) { guesses[segment.speaker] = guess.name }
+            }
         }
         return SearchItem(
             key: "m:" + meeting.id, source: .meeting, date: meeting.createdAt, title: meeting.title, lines: lines,
-            speakers: names, context: ([meeting.title] + people + voices).joined(separator: " "),
+            speakers: names, guesses: guesses, context: ([meeting.title] + people + voices).joined(separator: " "),
             with: (people + voices).joined(separator: ", "))
     }
 
@@ -220,16 +243,44 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// The same lines as they are now, by id. Lines that are gone are left out.
-    func current(_ hits: [SearchHit]) async -> [String: SearchHit] {
+    /// The same lines as they are now, by id. Lines that are gone or say
+    /// something else are left out. One that was cut where the speaker changes
+    /// comes back as its pieces.
+    func current(_ hits: [SearchHit]) async -> [String: [SearchHit]] {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.takeIn()
-                var found: [String: SearchHit] = [:]
-                for item in Set(hits.map(\.item)) { for line in self.core.lines(of: item) { found[line.hit.id] = line.hit } }
+                var found: [String: [SearchHit]] = [:]
+                for (item, wanted) in Dictionary(grouping: hits, by: \.item) {
+                    let lines = self.core.lines(of: item).map(\.hit)
+                    let places = Dictionary(lines.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    for hit in wanted {
+                        guard let at = places[hit.id] else { continue }
+                        if lines[at].text == hit.text {
+                            found[hit.id] = [lines[at]]
+                        } else if hit.field == .spoken {
+                            found[hit.id] = Self.pieces(of: hit.text, in: lines[at...])
+                        }
+                    }
+                }
                 continuation.resume(returning: found)
             }
         }
+    }
+
+    /// The lines from the first on that together say exactly this. Lines by
+    /// others in between, said at the same time, are passed over.
+    private static func pieces(of text: String, in lines: ArraySlice<SearchHit>) -> [SearchHit]? {
+        var rest = text.split(whereSeparator: \.isWhitespace)[...]
+        var pieces: [SearchHit] = []
+        for line in lines.prefix(40) where line.field == .spoken {
+            let words = line.text.split(whereSeparator: \.isWhitespace)
+            guard !words.isEmpty, rest.starts(with: words) else { continue }
+            pieces.append(line)
+            rest = rest.dropFirst(words.count)
+            if rest.isEmpty { return pieces }
+        }
+        return nil
     }
 
     struct Person: Identifiable, Hashable {
@@ -239,9 +290,12 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
 
         /// "Speaker 2" is a different voice in every meeting, so it is no one to filter by.
         var isPlaceholder: Bool {
-            ["Them", "Others"].contains(name) || name.range(of: #"^Speaker \d+$"#, options: .regularExpression) != nil
+            name == "Them" || name == "Others" || (name.hasPrefix("Speaker ") && name.dropFirst(8).allSatisfy(\.isNumber))
         }
     }
+
+    /// Whether anything in here says what somebody sounds like. For the self test.
+    var holdsVoices: Bool { inspect { _ in known.holdsVoices } }
 
     /// Runs on the index itself, with every change taken in. Used by the self test.
     func inspect<T>(_ work: (SearchCore) -> T) -> T {

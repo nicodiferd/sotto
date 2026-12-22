@@ -4,7 +4,7 @@ import Foundation
 /// time it covers and what kind of answer it wants. The model never decides
 /// any of this, so it cannot get it wrong.
 struct MeetingQuestion: Equatable {
-    enum Wish: String { case said, decided, open, tasks }
+    enum Wish: String { case said, decided, open, tasks, changed }
 
     struct Person: Hashable {
         /// Compared like the "said by" filter compares names.
@@ -129,6 +129,8 @@ struct MeetingQuestion: Equatable {
             wish = .open
         } else if words.contains(where: Self.taskWords.contains) || lower.contains("take on") || lower.contains("taken on") {
             wish = .tasks
+        } else if words.contains(where: Self.changeWords.contains) || lower.contains("over time") || lower.contains("used to be") {
+            wish = .changed
         } else if words.contains(where: Self.decisionWords.contains) {
             wish = .decided
         }
@@ -143,7 +145,7 @@ struct MeetingQuestion: Equatable {
         var seen = Set<String>()
         let kept = words.filter { !$0.isEmpty && ($0.count > 1 || $0.first!.isNumber || $0.utf8.count > 1) && !Self.idle.contains($0) }
         topic = kept.filter {
-            !Self.speech.contains($0) && !Self.openWords.contains($0) && !Self.taskWords.contains($0) && !Self.decisionWords.contains($0)
+            !Self.speech.contains($0) && !Self.changeWords.contains($0) && !Self.openWords.contains($0) && !Self.taskWords.contains($0) && !Self.decisionWords.contains($0)
                 && seen.insert($0).inserted
         }
         // "What was the offer?" is about an offer, not about offering.
@@ -172,6 +174,7 @@ struct MeetingQuestion: Equatable {
         "ask", "asked", "agree", "agreed", "commit", "committed", "offer", "offered", "decide", "decided", "answer", "answered", "explain",
         "explained", "take", "taken", "report", "reported",
     ]
+    static let changeWords: Set<String> = ["change", "changed", "changes", "develop", "developed", "evolve", "evolved", "history", "previously"]
     static let openWords: Set<String> = ["open", "undecided", "unresolved", "unanswered", "pending", "outstanding", "unclear"]
     static let taskWords: Set<String> = ["promise", "promised", "tasks", "task", "todo", "todos", "action", "actions", "commit", "committed"]
     static let decisionWords: Set<String> = [
