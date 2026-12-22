@@ -147,6 +147,13 @@ enum NameTests {
         meetings.undoCorrection(old)
         check("undoing it there leaves the files alone too", bench.name(old, 0) == "Jon" && untouched(), "\(files().count)")
 
+        // The name goes, and with it the offer.
+        let fresh = bench.meeting(["s1": VoiceTests.voice(2, mix: 0.1)])
+        meetings.setSpeakerName(fresh, speaker: "s1", name: "Ned")
+        let offered = meetings.earlierOffer != nil
+        meetings.setSpeakerName(fresh, speaker: "s1", name: "")
+        check("an offer ends with the name it was for", offered && meetings.earlierOffer == nil, "")
+
         // The earlier one may really have been Jon: his own profile has a say.
         meetings.setSpeakerName(id, speaker: "s1", name: "Jon")
         bench.teach("Kim", VoiceTests.voice(0, mix: 0.1))
@@ -216,6 +223,14 @@ enum NameTests {
         store.updateMeeting(other) { $0.details.people = ["Dana"] }
         meetings.mergeVoices(other, MeetingSegment.them, into: "s1")
         check("the typed name goes along into a voice without one", bench.name(other, 0) == "Dana", bench.name(other, 0))
+
+        // "Mira" is how Mara is misheard, and also somebody's name.
+        store.saveTerms([VocabularyTerm(text: "Mara", aliases: ["Mira"], kind: .person)])
+        let alike = bench.meeting(["s1": ana, "s2": ben])
+        meetings.setSpeakerName(alike, speaker: "s1", name: "Mara")
+        meetings.setSpeakerName(alike, speaker: "s2", name: "Mira")
+        check("a misheard spelling does not join two people",
+            bench.name(alike, 0) == "Mara" && bench.name(alike, 10) == "Mira" && bench.details(alike).people == ["Mara", "Mira"], "\(bench.details(alike).people)")
 
         // Names that were corrected.
         let typo = bench.meeting(["s1": cho])
@@ -325,6 +340,10 @@ enum NameTests {
         let typed = old(#"{"title":"","autoTitle":true,"people":["Chris"],"speakerNames":{"s1":"Chris","s2":"Dana"},"voices":{"s1":[1,0,0],"s2":[0,1,0]},"recognized":["s1"]}"#)
         try? store.reload()
         check("a name 0.2 worked out from who was left is not the user's word", bench.source(rest, "s2") == "recognized", bench.source(rest, "s2"))
+        let waiting = old(#"{"title":"","autoTitle":true,"people":["Dana","Chris","Eve"],"speakerNames":{"s1":"Chris","s2":"Dana"},"voices":{"s1":[1,0,0],"s2":[0,1,0]},"recognized":["s1"]}"#)
+        let dropped = old(#"{"title":"","autoTitle":true,"people":["Ben","Chris"],"speakerNames":{"s1":"Chris","s2":"Ben","s3":"Dana"},"voices":{"s1":[1,0,0],"s2":[0,1,0]},"recognized":["s1"]}"#)
+        try? store.reload()
+        check("nor is one it could not have worked out made a guess", bench.source(waiting, "s2") == "given" && bench.source(dropped, "s2") == "given", "")
         check("one the user typed is", bench.source(typed, "s2") == "given", "")
         meetings.setSpeakerName(rest, speaker: "s1", name: "Chris")
         try? store.reload()
@@ -389,11 +408,38 @@ enum NameTests {
         meetings.undoCorrection(twins)
         check("joining two voices because of one name can be undone", bench.speaker(twins, 0) != bench.speaker(twins, 25), "")
 
+        // One typed name, and the user gives it to somebody at the microphone.
+        meetings.savedSource = { _, blank in
+            var source = blank
+            source.voices = VoiceTests.track(60, blank.track == .mic ? [(0, cho, [0..<20])] : [(0, ben, [25..<45])])
+            return source
+        }
+        let swapped = bench.meeting([(MeetingSegment.me, .mic, 0, 18, "I am a guest at this microphone today"), (MeetingSegment.them, .system, 25, 43, "and I am the one who called in")], done: false)
+        store.updateMeeting(swapped) {
+            $0.details.people = ["Hana"]
+            $0.details.liveNames = [named("Gus", 25, 43), named("Hana", 0, 18, track: 0)]
+        }
+        await meetings.recoverUnfinished()
+        check("two names from the call stay two people when one was typed before it", bench.name(swapped, 0) == "Hana" && bench.name(swapped, 25) == "Gus", "\(bench.name(swapped, 0)), \(bench.name(swapped, 25))")
+
+        // "This is me", and then my voice is forgotten, before the call ends.
+        let unsaid = bench.meeting([(MeetingSegment.me, .mic, 0, 18, "this is me at the microphone today")], done: false)
+        store.updateMeeting(unsaid) { $0.details.liveNames = [named("", 0, 18, me: true, track: 0)] }
+        store.forgetOwnerVoice()
+        store.ownerForgotten = nil
+        await meetings.recoverUnfinished()
+        meetings.undoCorrection(unsaid)
+        check("my forgotten voice is not learned after the call, nor by undo",
+            store.ownerVoice.samples.isEmpty && store.meeting(unsaid)?.voiceKeys.isEmpty == true, "")
+        bench.hear(call: [(0, ana, [0..<20]), (1, ben, [25..<45])])
+
         // Forgotten before the call ended.
         bench.teach("Priya", VoiceTests.voice(6))
         let gone = bench.meeting(lines, done: false)
         store.updateMeeting(gone) { $0.details.liveNames = [named("Priya", 0, 18)] }
         store.deleteTerms([bench.person("Priya")?.id ?? ""])
+        // As after a crash: only what the meeting remembers tells.
+        store.forgotten = [:]
         await meetings.recoverUnfinished()
         check("someone forgotten during the call is not learned again after it",
             bench.name(gone, 0) == "Priya" && bench.person("Priya") == nil && store.meeting(gone)?.voiceSamples(bench.speaker(gone, 0)).isEmpty == true, "")
@@ -458,12 +504,38 @@ enum NameTests {
         let gone = bench.meeting([first, second], ["s1": ana, "s2": ben])
         meetings.setSpeakerName(gone, speaker: "s1", name: "Priya")
         store.forgetVoices(of: [bench.person("Priya")?.id ?? ""])
-        // As after a restart: only the empty place of the print tells.
+        // As after a restart: only what the meeting remembers tells.
         store.forgotten = [:]
         bench.hear(call: [(0, ana, [0..<20]), (1, ben, [25..<45])])
         await meetings.separateAgain(gone)
         check("telling apart again does not learn a forgotten voice",
             bench.name(gone, 0) == "Priya" && bench.person("Priya")?.knowsVoice == false && store.meeting(gone)?.voiceSamples(bench.speaker(gone, 0)).isEmpty == true, "")
+        bench.finish()
+
+        // Forgotten, and now heard as two voices.
+        let parts = bench.meeting([first, same], ["s1": ana])
+        meetings.setSpeakerName(parts, speaker: "s1", name: "Priya")
+        store.forgetVoices(of: [bench.person("Priya")?.id ?? ""])
+        bench.hear(call: [(0, ana, [0..<20]), (1, ben, [25..<45])])
+        await meetings.separateAgain(parts)
+        check("a forgotten voice that comes out in parts leaves no print", store.meeting(parts)?.voiceKeys.isEmpty == true, "\(store.meeting(parts)?.voiceKeys ?? [])")
+        bench.finish()
+
+        // Named without ever having had a print.
+        let quiet = bench.meeting([first, second], ["s2": ben])
+        meetings.setSpeakerName(quiet, speaker: "s1", name: "Carl")
+        bench.hear(call: [(0, ana, [0..<20]), (1, ben, [25..<45])])
+        await meetings.separateAgain(quiet)
+        check("a voice that never had a print is learned once it has one", bench.name(quiet, 0) == "Carl" && bench.person("Carl")?.knowsVoice == true, "")
+        bench.finish()
+
+        // Known to be me by voice, with a line of another voice I had marked.
+        store.saveOwnerVoice(OwnerVoice(samples: (0..<3).map { _ in VoiceSample(print: mine, seconds: 9, source: .dictation) }))
+        let known = bench.meeting([(MeetingSegment.me, .system, 0, 18, "the first of the two on this call"), second], [MeetingSegment.me: mine, "s2": ben])
+        meetings.moveLines(known, [store.segments(of: known)[1].id], to: MeetingSegment.me)
+        bench.hear(call: [(0, mine, [0..<20]), (1, ben, [25..<45])])
+        await meetings.separateAgain(known)
+        check("telling apart again does not take my voice from me", bench.speaker(known, 0) == MeetingSegment.me && bench.speaker(known, 25) == MeetingSegment.me, "")
         bench.finish()
 
         // Recognized before, and not any more.

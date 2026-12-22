@@ -69,6 +69,12 @@ struct Meeting: Identifiable, Hashable {
         /// How far the live names had settled each recording, in seconds by
         /// track: what was said later says nothing about whose name it is.
         var liveUntil: [Int: Double]?
+        /// Voices whose print was forgotten, by speaker key, so telling them
+        /// apart again does not learn them.
+        var lostVoices: [String]?
+        /// Name keys forgotten before this meeting was finished, "me" for the
+        /// owner. Kept here so that a crash does not bring a voice back.
+        var forgottenNames: [String]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
     }

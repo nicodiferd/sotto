@@ -65,9 +65,9 @@ extension Meeting {
         ]
     }
 
-    /// True when this voice was listened to and its print is gone: forgotten.
+    /// True when the print of this voice was forgotten. One that never had a print is not.
     func lostPrint(_ speaker: String) -> Bool {
-        (details.heard != nil || details.voices != nil) && voiceSamples(speaker).isEmpty
+        details.lostVoices?.contains(speaker) == true && voiceSamples(speaker).isEmpty
     }
 
     /// Every voice there are numbers for.
@@ -84,8 +84,12 @@ extension Meeting.Details {
     mutating func markLeftover() {
         guard heard == nil, let voices, let sure = recognized, !sure.isEmpty else { return }
         let rest = voices.keys.filter { !sure.contains($0) }
-        guard rest.count == 1, let name = speakerNames[rest[0]], !name.isEmpty,
-            people.contains(where: { VocabularyText.key($0) == VocabularyText.key(name) })
+        // It took one voice left and one name left, so nobody can still be waiting,
+        // and every voice with a name was one it had heard.
+        let names = Set(speakerNames.values.map(VocabularyText.key))
+        guard rest.count == 1, let name = speakerNames[rest[0]], !name.isEmpty, voices.count == speakerNames.count,
+            people.contains(where: { VocabularyText.key($0) == VocabularyText.key(name) }),
+            people.allSatisfy({ names.contains(VocabularyText.key($0)) })
         else { return }
         recognized = sure + rest
     }
@@ -216,6 +220,7 @@ extension Store {
         forgets += 1
         onForget?()
         ownerForgotten = Date()
+        noteForgotten([MeetingSegment.me])
         for meeting in meetings { dropOwnerPrints(meeting.id) }
     }
 
@@ -247,6 +252,7 @@ extension Store {
         })
         guard !keys.isEmpty else { return }
         for key in keys { forgotten[key] = Date() }
+        noteForgotten(keys)
         for meeting in meetings { dropPrints(meeting.id, of: keys) }
     }
 
@@ -265,6 +271,13 @@ extension Store {
         }
     }
 
+    /// A meeting that is not finished yet must not learn them at its end, also after a crash.
+    private func noteForgotten(_ names: Set<String>) {
+        for meeting in meetings where !meeting.status.isFinished {
+            updateMeeting(meeting.id) { $0.details.forgottenNames = Set($0.details.forgottenNames ?? []).union(names).sorted() }
+        }
+    }
+
     /// Whose voice was forgotten after this moment.
     func forgotten(since date: Date) -> Set<String> { Set(forgotten.filter { $0.value >= date }.keys) }
 
@@ -273,6 +286,7 @@ extension Store {
             for key in meeting.voiceKeys where matches(key) {
                 meeting.details.heard?[key] = nil
                 meeting.details.voices?[key] = nil
+                meeting.details.lostVoices = Set(meeting.details.lostVoices ?? []).union([key]).sorted()
             }
         }
     }

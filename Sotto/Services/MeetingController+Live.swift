@@ -110,7 +110,7 @@ extension MeetingController {
         guard let session = liveSession else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // Naming somebody again after forgetting them is a new start.
-        if isOwnName(trimmed) { store.ownerForgotten = nil } else { store.forgotten[VocabularyText.key(trimmed)] = nil }
+        remember(isOwnName(trimmed) ? MeetingSegment.me : VocabularyText.key(trimmed), in: session.meetingID)
         session.answer(voices, clicked: clicked, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
         keepLiveNames(session.meetingID)
         publish(session)
@@ -118,10 +118,18 @@ extension MeetingController {
 
     func liveIsMe(_ voices: [LiveNamer.Voice], clicked: LiveNamer.Voice? = nil) {
         guard let session = liveSession else { return }
-        store.ownerForgotten = nil
+        remember(MeetingSegment.me, in: session.meetingID)
         session.answer(voices, clicked: clicked, .me)
         keepLiveNames(session.meetingID)
         publish(session)
+    }
+
+    private func remember(_ key: String, in id: String) {
+        if key == MeetingSegment.me { store.ownerForgotten = nil } else { store.forgotten[key] = nil }
+        store.updateMeeting(id) {
+            let left = $0.details.forgottenNames?.filter { $0 != key } ?? []
+            $0.details.forgottenNames = left.isEmpty ? nil : left
+        }
     }
 
     func liveNoneIsMe() {
@@ -223,9 +231,11 @@ extension MeetingController {
             if cutOut(id, names[name].spots, as: key) { owner[key] = name }
         }
         // Named before they were forgotten: the name stays, the voice is not learned.
-        let forgotten = store.forgotten(since: meeting.createdAt)
-        let ownerGone = store.ownerForgotten.map { $0 >= meeting.createdAt } == true
-        for (speaker, index) in owner.sorted(by: { $0.key < $1.key }) {
+        let forgotten = store.forgotten(since: meeting.createdAt).union(meeting.details.forgottenNames ?? [])
+        let ownerGone = forgotten.contains(MeetingSegment.me) || store.ownerForgotten.map { $0 >= meeting.createdAt } == true
+        // "them" first: until it has a name it goes by the one typed for the
+        // meeting, and somebody else given that name would be joined to it.
+        for (speaker, index) in owner.sorted(by: { ($0.key == MeetingSegment.them ? 0 : 1, $0.key) < ($1.key == MeetingSegment.them ? 0 : 1, $1.key) }) {
             let answer = names[index]
             if !answer.isMe, forgotten.contains(VocabularyText.key(answer.name)) { forgetHere(id, speaker) }
             if answer.isMe {
@@ -234,7 +244,7 @@ extension MeetingController {
             } else if speaker == MeetingSegment.me {
                 // Taken for the user, but they said it is someone else.
                 let key = freshKey(id)
-                moveVoice(id, MeetingSegment.me, to: key)
+                notMe(id, now: key)
                 setSpeakerName(id, speaker: key, name: answer.name)
             } else {
                 setSpeakerName(id, speaker: speaker, name: answer.name)
