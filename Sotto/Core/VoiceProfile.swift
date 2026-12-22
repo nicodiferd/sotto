@@ -134,7 +134,7 @@ struct OwnerVoice: Codable, Hashable {
     /// ...with this much speech between them.
     static let neededSeconds = 20.0
     /// Two dictations this alike (cosine) are the same person.
-    static let alike: Float = 0.45
+    static let alike: Float = 0.6
 
     mutating func add(_ sample: VoiceSample) {
         guard !sample.print.isEmpty else { return }

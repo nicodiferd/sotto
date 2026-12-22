@@ -194,16 +194,23 @@ extension VoiceEvaluation {
         all.first { $0.group == entry.group && $0.owner == entry.owner }?.id == entry.id
     }
 
-    private static func ownerVoice(_ entry: Entry, all: [Entry], voices: SpeakerSeparator) async -> OwnerVoice {
+    private static func ownerVoice(_ entry: Entry, all: [Entry], model: AppModel) async -> OwnerVoice {
         // Dictations from another session than the one being scored.
         guard let other = all.first(where: { $0.id != entry.id && $0.group == entry.group && $0.owner == entry.owner })
         else { return OwnerVoice() }
-        let url = cache(other, "owner")
+        let url = cache(other, "owner-voice")
         if let saved = load(OwnerVoice.self, url) { return saved }
         var owner = OwnerVoice()
         for file in other.dictations {
             guard let samples = try? audio(folder(other).appendingPathComponent(file)) else { continue }
-            if let sample = try? await voices.soloPrint(samples) { owner.add(sample) }
+            guard var sample = (try? await model.voices.soloPrint(samples)) ?? nil else { continue }
+            // Sotto keeps no cadence from dictations; the comparison needs it to be fair to cadence.
+            if let heard = try? await model.transcriber.hear(samples) {
+                let turn = zip(WordTime.split(heard.text), heard.words).map { Cadence.Word(text: $0, start: $1.start, end: $1.end) }
+                sample.cadence = Cadence.measure(
+                    samples: samples, spans: [0..<Double(samples.count) / 16_000], turns: [turn])
+            }
+            owner.add(sample)
         }
         try? save(owner, url)
         return owner
@@ -220,7 +227,7 @@ extension VoiceEvaluation {
         model.settings.audioRetention = .forever
         model.settings.learnOwnVoice = false
         var owners: [String: OwnerVoice] = [:]
-        for entry in all { owners[entry.id] = await ownerVoice(entry, all: all, voices: model.voices) }
+        for entry in all { owners[entry.id] = await ownerVoice(entry, all: all, model: model) }
         say("owner known from dictations: \(owners.values.filter { $0.profile != nil }.count) of \(all.count) meetings")
 
         for situation in Situation.all where chosen == nil || situation.name.contains(chosen!) {

@@ -14,6 +14,7 @@ enum VoiceTests {
         owner(check)
         cadence(check)
         clues(check)
+        calls(check)
         storage(model, check)
         corrections(model, check)
     }
@@ -259,6 +260,21 @@ enum VoiceTests {
         check("loudness rhythm is measured", abs(measured.beat - 4) < 0.6, "\(measured.beat)")
         check("speaking rate and pauses are measured",
             measured.rate > 5.5 && measured.rate < 7 && abs(measured.pauseLength - 0.4) < 0.01, "\(measured.rate) \(measured.pauseLength)")
+    }
+
+    // MARK: Calls
+
+    private static func calls(_ check: Check) {
+        let start = Date(timeIntervalSince1970: 0)
+        var typing = CallWatch()
+        _ = typing.update(using: ["Chrome"], now: start)
+        check("a browser that only listens is not a call", typing.update(using: ["Chrome"], now: start + 60).isEmpty, "")
+        check("a browser that listens and plays is",
+            typing.update(using: ["Chrome"], playing: ["Chrome"], now: start + 62) == [.callStarted(app: "Chrome")], "")
+        check("a quiet moment does not end a browser call", typing.update(using: ["Chrome"], now: start + 64).isEmpty, "")
+        check("more call apps are known",
+            CallApps.name(for: "org.whispersystems.signal-desktop") == "Signal"
+                && CallApps.name(for: "company.thebrowser.dia.helper") == "Dia" && CallApps.name(for: "com.spotify.client") == nil, "")
     }
 
     // MARK: Names in what is said

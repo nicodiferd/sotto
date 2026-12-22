@@ -63,6 +63,14 @@ struct VoiceTrack: Codable {
         return mean(prints.filter { VoicePrints.similarity($0.vector, first) >= line })
     }
 
+    /// How much the turns of a voice sound like one person, from -1 to 1.
+    static func steadiness(_ prints: [Print]) -> Float {
+        guard let center = center(prints) else { return -1 }
+        let weights = prints.map { Float(min($0.seconds, 5)) }
+        let total = weights.reduce(0, +)
+        return total > 0 ? zip(prints, weights).reduce(0) { $0 + VoicePrints.similarity($1.0.vector, center) * $1.1 } / total : -1
+    }
+
     /// Listens again to who each turn sounds like. The model that follows the
     /// conversation can swap two similar voices over a long meeting; a turn
     /// that clearly sounds like another voice in the room is moved there.

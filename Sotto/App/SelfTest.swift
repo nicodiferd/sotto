@@ -615,11 +615,11 @@ enum SelfTest {
             segments.contains { $0.track == .system } && (micAudio.isEmpty || segments.contains { $0.track == .mic }))
         print("speakers: \(Set(segments.map(\.speaker)).sorted())")
         let details = meeting?.details ?? Meeting.Details()
-        let prints = details.voices ?? [:]
+        let prints = Dictionary(uniqueKeysWithValues: (meeting?.voiceKeys ?? []).compactMap { key in meeting?.voiceSamples(key).first.map { (key, $0.print) } })
         print("voices: \(prints.keys.sorted()), named: \(details.speakerNames), recognized: \(details.recognized ?? []), people: \(details.people)")
-        for person in model.store.terms where person.voice != nil {
+        for person in model.store.terms where person.knowsVoice {
             for (key, print) in prints.sorted(by: { $0.key < $1.key }) {
-                Swift.print("  distance \(key) to \(person.text): \(String(format: "%.2f", VoicePrints.distance(print, person.voice ?? [])))")
+                Swift.print("  distance \(key) to \(person.text): \(String(format: "%.2f", VoicePrints.distance(print, person.voiceProfile.samples[0].print)))")
             }
         }
         check("each voice on the call has a print", !prints.isEmpty)
@@ -634,6 +634,12 @@ enum SelfTest {
         if model.models.polish == .ready {
             print("notes:\n\(meeting?.details.notes ?? "(none)")")
             check("notes are written", (meeting?.details.notes ?? "").contains("Summary"))
+        }
+
+        if CommandLine.arguments.contains("--compare-voices") {
+            let before = model.store.segments(of: id)
+            print(await model.meetings.compareMethods(id) ?? "(nothing to compare)")
+            check("comparing methods changes nothing", model.store.segments(of: id) == before && model.store.meeting(id) == meeting)
         }
 
         // Recovering again must not transcribe anything twice.

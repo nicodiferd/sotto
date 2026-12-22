@@ -27,6 +27,10 @@ struct VoiceDecider {
         var hint: Float = 0.06
         /// A voice with less clear speech than this is checked against the others first.
         var smallSeconds = 3.0
+        /// Up to this much speech, a voice also has to sound like one person
+        /// throughout. People talking over each other make short voices that do not.
+        var briefSeconds = 10.0
+        var steady: Float = 0.58
     }
 
     struct Person {
@@ -252,6 +256,7 @@ struct VoiceDecider {
             }
             guard let best = scored.max(by: { ($0.1, words[$0.0]!) < ($1.1, words[$1.0]!) }) else { continue }
             let small = seconds(voice) < tuning.smallSeconds
+                || (seconds(voice) < tuning.briefSeconds && VoiceTrack.steadiness(prints[voice]) < tuning.steady)
             let limit = small ? -1 : tuning.sameWithin
             if best.1 >= limit { folded[voice] = best.0 }
         }
@@ -473,10 +478,10 @@ struct VoiceDecider {
 enum CadenceMatch {
     /// How much each measure varies for one person, and between people, on
     /// the AMI development meetings.
-    static var within: [Float] = Array(repeating: 1, count: 9)
-    static var between: [Float] = Array(repeating: 1, count: 9)
+    static let within: [Float] = [0.325, 0.180, 0.172, 0.631, 0.262, 0.169, 1.115, 0.245, 0.334]
+    static let between: [Float] = [0.471, 0.207, 0.207, 4.174, 0.205, 0.149, 0.343, 0.231, 0.286]
     static let neutral: Float = 0.5
-    static var weight: Float = 0.1
+    static let weight: Float = 0.1
 
     /// 0 to 1, above a half when the two are more alike than two strangers.
     static func score(_ voice: [VoiceSample], _ profile: VoiceProfile) -> Float? {

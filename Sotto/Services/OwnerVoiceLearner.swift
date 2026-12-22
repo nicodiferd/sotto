@@ -5,7 +5,7 @@ extension SpeakerSeparator {
     static let dictationSeconds = 3.0
     /// Every part of a dictation has to sound at least this much like the
     /// whole, or more than one person was talking and nothing is learned.
-    static let onePerson: Float = 0.45
+    static let onePerson: Float = 0.5
 
     /// What the speaker of a dictation sounds like, or nil when there is too
     /// little speech or more than one voice in it. Works on samples in
