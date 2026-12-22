@@ -68,7 +68,7 @@ struct VoicesCard: View {
         .confirmationDialog("Tell the voices apart again?", isPresented: $confirmAgain) {
             Button("Tell Apart Again") { Task { await meetings.separateAgain(meeting.id) } }
         } message: {
-            Text("Sotto listens to the saved recording again. Names you gave are kept. Single lines you moved are decided again.")
+            Text("Sotto listens to the saved recording again. Names you gave are kept where the same voice is found again. Single lines you moved are decided again. This cannot be undone.")
         }
     }
 

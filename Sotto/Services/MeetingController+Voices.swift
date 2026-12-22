@@ -933,17 +933,33 @@ extension MeetingController {
         // Voices still change keys below, so ticks wait until that is over.
         let ticks = now.details.done
         store.updateMeeting(id) { $0.details.done = nil }
-        for (key, olds) in votes.sorted(by: { $0.key < $1.key }) {
-            guard let best = olds.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }),
-                best.value * 10 >= olds.values.reduce(0, +) * 6
-            else { continue }
-            let old = best.key
+        func given(_ old: String) -> String? {
+            now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old].flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let book = self.book
+        // Who each new voice was before: the old one behind most of its words.
+        let origins = votes.compactMapValues { olds -> (old: String, words: Int)? in
+            guard let best = olds.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), best.value * 10 >= olds.values.reduce(0, +) * 6 else { return nil }
+            return (best.key, best.value)
+        }
+        // One old voice can turn out to be several people. Its name goes to the
+        // one that sounds like that person, or else to the one that says most.
+        var heirs: [String: (key: String, sounds: Bool, words: Int)] = [:]
+        for (key, origin) in origins.sorted(by: { $0.key < $1.key }) {
+            let sounds = given(origin.old).map { name in store.meeting(id)?.details.speakerNames[key].map { book.same($0, name) } ?? false } ?? false
+            let held = heirs[origin.old]
+            if held == nil || (sounds ? 1 : 0, origin.words) > (held!.sounds ? 1 : 0, held!.words) { heirs[origin.old] = (key, sounds, origin.words) }
+        }
+        for (key, origin) in origins.sorted(by: { $0.key < $1.key }) {
+            let old = origin.old
             if old == Self.markedVote {
                 if key != MeetingSegment.me { mergeVoices(id, key, into: MeetingSegment.me) }
                 if ownerGone { forgetHere(id, MeetingSegment.me) }
                 continue
             }
-            let given = now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old]
+            var given = given(old)
+            // Two people who were one voice before cannot both be who the user named.
+            if let heir = heirs[old]?.key, heir != key, let meeting = store.meeting(id), !sameSound(meeting, key, heir) { given = nil }
             store.updateMeeting(id) {
                 let guessed = $0.details.recognized?.contains(key) == true ? $0.details.speakerNames[key] : nil
                 defer { if let guessed { unexpect(guessed, in: &$0) } }
@@ -974,6 +990,10 @@ extension MeetingController {
                 }
             }
         }
+        askAboutLostNames(id, votes.mapValues { olds in
+            Dictionary(olds.compactMap { old, words in given(old).map { ($0, words) } }, uniquingKeysWith: +)
+        })
+        store.updateMeeting(id) { for name in Set(now.details.speakerNames.values) { unexpect(name, in: &$0) } }
         // Each old voice is now the one that says most of its words.
         var went: [String: [String: Int]] = [:]
         for segment in store.segments(of: id).spoken {
