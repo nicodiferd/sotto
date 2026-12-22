@@ -76,6 +76,21 @@ extension Meeting {
     }
 }
 
+extension Meeting.Details {
+    /// Up to 0.2 the last voice without a name got the last expected name, and
+    /// nothing said that it was a guess. It only did so when every other
+    /// voice had been recognized. `heard` is set once a newer version
+    /// corrected anything, so a name confirmed since stays confirmed.
+    mutating func markLeftover() {
+        guard heard == nil, let voices, let sure = recognized, !sure.isEmpty else { return }
+        let rest = voices.keys.filter { !sure.contains($0) }
+        guard rest.count == 1, let name = speakerNames[rest[0]], !name.isEmpty,
+            people.contains(where: { VocabularyText.key($0) == VocabularyText.key(name) })
+        else { return }
+        recognized = sure + rest
+    }
+}
+
 // MARK: Storage
 
 extension Store {

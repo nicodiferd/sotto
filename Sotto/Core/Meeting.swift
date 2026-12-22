@@ -295,6 +295,7 @@ extension Store {
                     let details = try? JSONDecoder().decode(Meeting.Details.self, from: data)
                 {
                     meeting.details = details
+                    meeting.details.markLeftover()
                 } else {
                     meeting.unreadable = true
                 }
