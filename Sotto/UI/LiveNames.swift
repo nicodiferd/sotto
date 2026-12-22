@@ -11,26 +11,40 @@ extension MeetingController {
         shown.details.suggestions = view.suggestions.mapValues { NameSuggestion(name: $0, reason: .voice) }
         shown.details.meByVoice = store.ownerVoice.profile != nil ? true : nil
         // A line may have been transcribed after the last look at the voices.
+        // A cut line keeps its id on its first piece, so nothing shows twice.
         let known = Set(view.segments.map(\.id))
-        let latest = store.segments(of: meeting.id).filter { $0.start >= (view.segments.last?.start ?? 0) && !known.contains($0.id) }
-        return (shown, view.segments + latest.map { line in
+        let latest = store.segments(of: meeting.id).filter { !known.contains($0.id) }.map { line in
             var line = line
             line.speaker = LiveNamer.pending
             return line
-        }, view)
+        }
+        return (shown, latest.isEmpty ? view.segments : (view.segments + latest).sorted { $0.start < $1.start }, view)
+    }
+}
+
+extension MeetingController {
+    /// The saved lines, uncut, each under the voice that starts it.
+    func wholeLines(_ meeting: Meeting, _ shown: [MeetingSegment]) -> [MeetingSegment] {
+        guard liveID == meeting.id else { return shown }
+        let speakers = Dictionary(shown.map { ($0.id, $0.speaker) }, uniquingKeysWith: { first, _ in first })
+        return store.segments(of: meeting.id).map { line in
+            var line = line
+            line.speaker = speakers[line.id] ?? LiveNamer.pending
+            return line
+        }
     }
 }
 
 /// The name above a line while the meeting runs. Click it to say who this
 /// is: the name goes to everything that voice said and will say.
 struct LiveSpeakerLabel: View {
-    @EnvironmentObject private var meetings: MeetingController
     let meeting: Meeting
     let speaker: String
-    @State private var naming = false
+    /// Nil once the call is over and its names are being gone over.
+    let name: ((String) -> Void)?
 
     private var isMe: Bool { speaker == MeetingSegment.me }
-    private var name: String { meeting.name(for: speaker) }
+    private var shown: String { meeting.name(for: speaker) }
 
     var body: some View {
         if speaker == LiveNamer.pending {
@@ -40,16 +54,16 @@ struct LiveSpeakerLabel: View {
                 .accessibilityLabel("Speaker not known yet")
         } else {
             HStack(spacing: 6) {
-                Button { naming = true } label: {
-                    Text(name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isMe ? Theme.accent : isNamed ? Color.primary : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(isNamed ? "Change who this is" : "Say who this is")
-                .accessibilityLabel("Said by \(name). \(isNamed ? "Change" : "Say") who this is")
-                .popover(isPresented: $naming, arrowEdge: .bottom) {
-                    LiveNameForm(meeting: meeting, speaker: speaker) { naming = false }
+                let label = Text(shown)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isMe ? Theme.accent : isNamed ? Color.primary : Color.secondary)
+                if let name {
+                    Button { name(speaker) } label: { label }
+                        .buttonStyle(.plain)
+                        .help(isNamed ? "Change who this is" : "Say who this is")
+                        .accessibilityLabel("Said by \(shown). \(isNamed ? "Change" : "Say") who this is")
+                } else {
+                    label
                 }
                 mark
             }
@@ -82,65 +96,92 @@ struct LiveSpeakerLabel: View {
     }
 }
 
-/// Who is this voice? One click for people who are expected, or type a name.
-struct LiveNameForm: View {
-    @EnvironmentObject private var meetings: MeetingController
-    let meeting: Meeting
-    let speaker: String
-    let done: () -> Void
-    @State private var text = ""
-
+/// The voice being named. It holds on to the voice itself: the line that was
+/// clicked can still turn out to be somebody else's while the user types.
+struct LiveNaming: Identifiable {
+    let id = UUID()
+    let voices: [LiveNamer.Voice]
+    let isMe: Bool
+    let title: String
+    let current: String
     /// The guess first, then people expected here that no voice has yet.
-    private var likely: [String] {
-        let taken = Set(meeting.details.speakerNames.values.map(VocabularyText.key))
-        var names = meeting.details.suggestions?[speaker].map { [$0.name] } ?? []
-        for person in meeting.details.people + meetings.usualPeople(for: meeting)
+    let likely: [String]
+    /// Something this voice said.
+    let sample: String?
+
+    @MainActor
+    init?(_ speaker: String, in shown: (meeting: Meeting, segments: [MeetingSegment], live: LiveNamer.View?), usual: [String]) {
+        guard let voices = shown.live?.voices[speaker], !voices.isEmpty else { return nil }
+        self.voices = voices
+        isMe = speaker == MeetingSegment.me
+        title = shown.meeting.name(for: speaker)
+        current = shown.meeting.details.speakerNames[speaker] ?? ""
+        let taken = Set(shown.meeting.details.speakerNames.values.map(VocabularyText.key))
+        var names = shown.meeting.details.suggestions?[speaker].map { [$0.name] } ?? []
+        for person in shown.meeting.details.people + usual
         where !taken.contains(VocabularyText.key(person)) && !names.contains(where: { VocabularyText.key($0) == VocabularyText.key(person) }) {
             names.append(person)
         }
-        return Array(names.prefix(6))
+        likely = Array(names.prefix(6))
+        let lines = shown.segments.filter { $0.speaker == speaker }.map(\.text)
+        sample = lines.last { $0.wordCount >= 6 } ?? lines.last
     }
+}
+
+/// Who is this voice? One click for people who are expected, or type a name.
+struct LiveNameForm: View {
+    @EnvironmentObject private var meetings: MeetingController
+    @Environment(\.dismiss) private var dismiss
+    let naming: LiveNaming
+    @State private var text = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Who is this?").font(.headline).accessibilityAddTraits(.isHeader)
-            HStack(spacing: 8) {
-                TextField("Name", text: $text)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 190)
-                    .onSubmit(save)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Who is \(naming.title)?").font(.headline).accessibilityAddTraits(.isHeader)
+                if let sample = naming.sample {
+                    Text("\u{201C}\(sample)\u{201D}").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            TextField("Name", text: $text)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
+            if !naming.likely.isEmpty || !naming.isMe {
+                HStack(spacing: 6) {
+                    ForEach(naming.likely, id: \.self) { person in
+                        Button(person) { choose { meetings.nameLive(naming.voices, person) } }
+                            .accessibilityLabel("This is \(person)")
+                    }
+                    if !naming.isMe {
+                        Button("This Is Me") { choose { meetings.liveIsMe(naming.voices) } }
+                    }
+                }
+                .controlSize(.small)
+            }
+            HStack {
+                Text("Goes to everything this voice says, before and after.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 12)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
                     .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(likely, id: \.self) { person in
-                    Button(person) { choose { meetings.nameLive(speaker, person) } }
-                        .accessibilityLabel("This is \(person)")
-                }
-                if speaker != MeetingSegment.me {
-                    Button("This Is Me") { choose { meetings.liveIsMe(speaker) } }
-                }
-            }
-            .controlSize(.small)
-            Text("The name goes to everything this voice says, before and after.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 270, alignment: .leading)
-        .padding(14)
-        .onAppear { text = meeting.details.speakerNames[speaker] ?? "" }
+        .padding(20)
+        .frame(width: 480)
+        .onAppear { text = naming.current }
     }
 
     private func save() {
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        choose { meetings.nameLive(speaker, text) }
+        choose { meetings.nameLive(naming.voices, text) }
     }
 
     private func choose(_ action: () -> Void) {
         action()
-        done()
+        dismiss()
     }
 }
 
@@ -159,7 +200,11 @@ struct LiveNamesNote: View {
         guard settings.liveNames, let live else {
             return "When the meeting ends, Sotto tells the voices apart and names the ones it has heard before."
         }
-        if live.behind > 45 { return "Names are catching up. The recording is not affected." }
+        if live.behind > 45 {
+            return MeetingController.isStrained
+                ? "Naming voices is paused while this Mac saves power or cools down. The recording is not affected."
+                : "Names are catching up. The recording is not affected."
+        }
         return "Names appear once Sotto is sure of a voice. Click a speaker to name one."
     }
 }

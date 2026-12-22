@@ -2,6 +2,13 @@ import AVFoundation
 import AppKit
 import Foundation
 
+/// How loud each side of a running meeting is, from 0 to 1.
+@MainActor
+final class MeetingLevels: ObservableObject {
+    @Published var mic: Float = 0
+    @Published var system: Float = 0
+}
+
 /// Owns a meeting recording from Start Meeting to finished notes.
 ///
 /// The same order of writes as dictation keeps "nothing is ever lost" true:
@@ -15,8 +22,8 @@ final class MeetingController: ObservableObject {
     /// The meeting being recorded right now.
     @Published private(set) var activeID: String?
     @Published private(set) var started: Date?
-    @Published private(set) var micLevel: Float = 0
-    @Published private(set) var systemLevel: Float = 0
+    /// Loudness of both sides, on its own because it changes many times a second.
+    let levels = MeetingLevels()
     /// True once anything was heard from the call. Until then the screen
     /// explains the system audio permission, which macOS will not report on.
     @Published private(set) var heardCall = false
@@ -174,10 +181,10 @@ final class MeetingController: ObservableObject {
             let kind = track.track
             track.onChunk = { chunk in continuation.yield(Job(meetingID: id, track: kind, chunk: chunk)) }
         }
-        capture.mic.onLevel = { [weak self] level in self?.micLevel = level }
+        capture.mic.onLevel = { [weak self] level in self?.levels.mic = level }
         capture.system.onLevel = { [weak self] level in
             guard let self else { return }
-            self.systemLevel = level
+            self.levels.system = level
             if level > 0.08, !self.heardCall { self.heardCall = true }
         }
         do {
@@ -198,8 +205,8 @@ final class MeetingController: ObservableObject {
         }
         captureProblem = capture.systemError
         heardCall = false
-        micLevel = 0
-        systemLevel = 0
+        levels.mic = 0
+        levels.system = 0
         started = now
         activeID = id
         startLiveNames(id)
@@ -214,8 +221,8 @@ final class MeetingController: ObservableObject {
         jobs = nil
         activeID = nil
         started = nil
-        micLevel = 0
-        systemLevel = 0
+        levels.mic = 0
+        levels.system = 0
         captureProblem = nil
         if settings.playSounds { NSSound(named: "Pop")?.play() }
 
@@ -241,17 +248,20 @@ final class MeetingController: ObservableObject {
             guard let fresh = try? await transcriber.hear(job.chunk.samples) else { return }
             heard = fresh
         }
-        guard !heard.text.isEmpty else { return }
+        guard !heard.text.isEmpty, store.meeting(job.meetingID) != nil else { return }
         let segment = MeetingSegment(
             id: UUID().uuidString, meetingID: job.meetingID, track: job.track,
             speaker: job.track == .mic ? MeetingSegment.me : MeetingSegment.them,
             start: job.chunk.start, end: job.chunk.end, text: heard.text)
         guard store.addSegment(segment) else { return }
         store.saveWords(heard.words, for: segment)
-        // Only the last stretch of the call can have just come out of the speakers.
-        let recent = store.segments(of: job.meetingID).filter { $0.end > segment.start - 30 }
-        markEchoes(job.meetingID, among: recent)
+        markRecentEchoes(segment)
         hintLive(segment, job.chunk.samples)
+    }
+
+    /// Only the last stretch of the call can have just come out of the speakers.
+    func markRecentEchoes(_ segment: MeetingSegment) {
+        markEchoes(segment.meetingID, among: store.segments(of: segment.meetingID).filter { $0.end > segment.start - 30 })
     }
 
     private func markEchoes(_ id: String, among segments: [MeetingSegment]) {
@@ -266,7 +276,12 @@ final class MeetingController: ObservableObject {
     // MARK: After the call
 
     func finish(_ id: String, recovered: Bool = false) async {
-        guard let meeting = store.meeting(id) else { return }
+        guard let meeting = store.meeting(id) else {
+            // Deleted while its last lines were being written.
+            working[id] = nil
+            endLiveNames(id)
+            return
+        }
         let segments = store.segments(of: id)
 
         // A click by mistake is not a meeting.

@@ -246,8 +246,54 @@ enum LiveTests {
         let labels = store.segments(of: merged).filter { $0.track == .system }.map { both?.name(for: $0.speaker) ?? "" }
         check("two names the user gave stay two people", labels == ["Dana", "Gil"], "\(labels)")
 
-        for meeting in [id, merged] { store.deleteMeeting(meeting) }
-        store.deleteTerms(Set(store.terms.filter { ["Ana", "Dana", "Gil"].contains($0.text) }.map(\.id)))
+        // One main voice at the microphone counted as me, but the user picked the quiet one.
+        store.forgetOwnerVoice()
+        meetings.savedSource = { _, blank in
+            var source = blank
+            source.voices = blank.track == .mic
+                ? VoiceTests.track(400, [(0, mine, [0..<11]), (1, VoiceTests.voice(2), [12..<23, 60..<390])])
+                : VoiceTests.track(60, [(0, ana, [24..<35]), (1, ben, [40..<51])])
+            return source
+        }
+        let quiet = meeting([.init(name: "", isMe: true, spots: [.init(track: 0, start: 0, end: 10)])])
+        let (long, longTimes) = VoiceTests.said(.mic, 60, 390, Array(repeating: "the guest goes on and on about this", count: 30).joined(separator: " "), meeting: quiet)
+        store.addSegment(long)
+        store.saveWords(longTimes, for: long)
+        await meetings.recoverUnfinished()
+        let lines = store.segments(of: quiet)
+        check("picking my own quiet voice does not make the guest me too",
+            lines.first { $0.start == 0 }?.speaker == MeetingSegment.me && lines.last?.speaker != MeetingSegment.me, "\(lines.map(\.speaker))")
+        check("and only my voice is taught",
+            store.ownerVoice.samples.count == 1 && VoicePrints.similarity(store.ownerVoice.samples[0].print, mine) > 0.99, "")
+
+        // "None of these is me", said during the call, holds after it.
+        store.forgetOwnerVoice()
+        let none = meeting([])
+        store.updateMeeting(none) { $0.details.noneIsMe = true }
+        await meetings.recoverUnfinished()
+        check("none of these is me holds after the call",
+            store.meeting(none).map { meetings.voicesToChoose($0).isEmpty } == true && !store.segments(of: none).contains { $0.speaker == MeetingSegment.me }, "")
+
+        // The user's Ana is one voice, Sotto's Ana another.
+        meetings.savedSource = { _, blank in
+            var source = blank
+            source.voices = blank.track == .mic ? VoiceTests.track(60, [(0, mine, [0..<23])]) : VoiceTests.track(60, [(0, ana, [24..<35]), (1, ben, [40..<51])])
+            return source
+        }
+        let twins = meeting([.init(name: "Ana", isMe: false, spots: [.init(track: 1, start: 40, end: 50)])])
+        await meetings.recoverUnfinished()
+        let two = store.meeting(twins)
+        func who(_ start: Double) -> String { store.segments(of: twins).first { $0.start == start }.map { two?.name(for: $0.speaker) ?? "" } ?? "" }
+        check("a name the user gave is taken off the voice Sotto had put it on", who(40) == "Ana" && who(24) != "Ana", "\(who(24)), \(who(40))")
+
+        // A wrong guess corrected: the people the user typed stay.
+        meetings.setPeople(twins, "Ana, Bob")
+        store.updateMeeting(twins) { $0.details.recognized = store.segments(of: twins).first { $0.start == 40 }.map { [$0.speaker] } }
+        meetings.setSpeakerName(twins, speaker: store.segments(of: twins).first { $0.start == 40 }?.speaker ?? "", name: "Carl")
+        check("correcting a guess keeps the people I typed", store.meeting(twins)?.details.people == ["Ana", "Bob", "Carl"], "\(store.meeting(twins)?.details.people ?? [])")
+
+        for meeting in [id, merged, quiet, none, twins] { store.deleteMeeting(meeting) }
+        store.deleteTerms(Set(store.terms.filter { ["Ana", "Dana", "Gil", "Carl"].contains($0.text) }.map(\.id)))
         store.forgetOwnerVoice()
         meetings.corrections = [:]
         meetings.earlierOffer = nil
@@ -296,9 +342,12 @@ enum LiveTests {
         view.askMe = ["s1", "s2"]
         model.meetings.showLive(id, view)
         shot("live-question", NSSize(width: 640, height: 720))
+        view.voices = ["s3": [LiveNamer.Voice(.system, 0)]]
+        model.meetings.showLive(id, view)
+        guard let naming = LiveNaming("s3", in: model.meetings.shown(meeting), usual: []) else { return }
         for dark in [false, true] {
-            let form = LiveNameForm(meeting: model.meetings.shown(meeting).meeting, speaker: "s3") {}.environmentObject(model.meetings)
-            SelfTest.render(AnyView(form), size: NSSize(width: 330, height: 240), to: folder.appendingPathComponent("live-naming-\(dark ? "dark" : "light").png"), dark: dark)
+            let form = LiveNameForm(naming: naming).environmentObject(model.meetings)
+            SelfTest.render(AnyView(form), size: NSSize(width: 480, height: 230), to: folder.appendingPathComponent("live-naming-\(dark ? "dark" : "light").png"), dark: dark)
             SelfTest.render(
                 AnyView(ReadAloudSheet().environmentObject(model)), size: NSSize(width: 520, height: 430),
                 to: folder.appendingPathComponent("read-aloud-\(dark ? "dark" : "light").png"), dark: dark)

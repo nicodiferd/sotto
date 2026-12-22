@@ -111,6 +111,8 @@ struct VoiceDecider {
     var tuning = Tuning()
     var evidence = Evidence.prints
     var owner: VoiceProfile?
+    /// The user said nobody at the microphone is them.
+    var noneIsMe = false
     /// What few dictations there are, while they are too few to know the owner.
     var ownerHint: VoiceProfile?
     var people: [Person] = []
@@ -368,6 +370,7 @@ struct VoiceDecider {
     ) -> (groups: Set<Int>, byVoice: Bool, asks: Bool) {
         func onMicrophone(_ g: Int) -> Bool { members[g]!.contains { sources[voices[$0].source].track == .mic } }
         let microphone = Set(members.keys.filter(onMicrophone))
+        if noneIsMe { return ([], false, false) }
         // Without the owner's voice, the microphone is all there is to go by.
         // A voice that is mostly on the call is the call coming out of the speakers.
         guard let owner, !owner.isEmpty else {

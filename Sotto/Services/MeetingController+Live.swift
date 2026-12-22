@@ -42,6 +42,7 @@ extension MeetingController {
     private func runLive(_ session: LiveSession) async {
         while !Task.isCancelled, activeID == session.meetingID {
             // A dictation goes first, and so does a Mac that is hot or saving power.
+            guard settings.liveNames else { return stopLive(session) }
             guard !isDictating(), !Self.isStrained else {
                 await session.refresh(recorded: recordedSeconds)
                 publish(session)
@@ -96,7 +97,7 @@ extension MeetingController {
     func hintLive(_ segment: MeetingSegment, _ samples: [Float]) {
         guard let session = liveSession, session.meetingID == segment.meetingID, !isDictating(), !Self.isStrained else { return }
         Task(priority: .utility) {
-            await session.hint(segment, samples)
+            await session.hint(segment, samples, recorded: recordedSeconds)
             publish(session)
         }
     }
@@ -104,17 +105,17 @@ extension MeetingController {
     // MARK: Answers during the call
 
     /// Names a voice while the meeting runs, for what it said and will say.
-    func nameLive(_ speaker: String, _ name: String) {
+    func nameLive(_ voices: [LiveNamer.Voice], _ name: String) {
         guard let session = liveSession else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        session.answer(speaker, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
+        session.answer(voices, trimmed.isEmpty ? nil : isOwnName(trimmed) ? .me : .name(trimmed))
         keepLiveNames(session.meetingID)
         publish(session)
     }
 
-    func liveIsMe(_ speaker: String) {
+    func liveIsMe(_ voices: [LiveNamer.Voice]) {
         guard let session = liveSession else { return }
-        session.answer(speaker, .me)
+        session.answer(voices, .me)
         keepLiveNames(session.meetingID)
         publish(session)
     }
@@ -122,6 +123,7 @@ extension MeetingController {
     func liveNoneIsMe() {
         guard let session = liveSession else { return }
         session.sayNoneIsMe()
+        keepLiveNames(session.meetingID)
         publish(session)
     }
 
@@ -129,7 +131,11 @@ extension MeetingController {
     func keepLiveNames(_ id: String) {
         guard let session = endedSessions[id] ?? liveSession, session.meetingID == id else { return }
         let names = session.liveNames
-        store.updateMeeting(id) { $0.details.liveNames = names.isEmpty ? nil : names }
+        let none = session.noneIsMe
+        store.updateMeeting(id) {
+            $0.details.liveNames = names.isEmpty ? nil : names
+            $0.details.noneIsMe = none ? true : nil
+        }
     }
 
     // MARK: After the call
@@ -199,7 +205,7 @@ extension MeetingController {
         for (speaker, index) in owner.sorted(by: { $0.key < $1.key }) {
             let answer = names[index]
             if answer.isMe {
-                if speaker != MeetingSegment.me { mergeVoices(id, speaker, into: MeetingSegment.me) }
+                if speaker == MeetingSegment.me { confirmMe(id) } else { mergeVoices(id, speaker, into: MeetingSegment.me) }
             } else if speaker == MeetingSegment.me {
                 // Taken for the user, but they said it is someone else.
                 let key = freshKey(id)
@@ -212,18 +218,6 @@ extension MeetingController {
         corrections[id] = nil
     }
 
-    /// Gives a voice another key, with what it sounds like.
-    private func moveVoice(_ id: String, _ speaker: String, to key: String) {
-        var changes: [String: (speaker: String, echo: Bool)] = [:]
-        for segment in store.segments(of: id) where segment.speaker == speaker { changes[segment.id] = (key, segment.echo) }
-        store.relabelSegments(id, changes)
-        store.updateMeeting(id) {
-            let sound = $0.details.heard?[speaker]
-            $0.details.heard?[speaker] = nil
-            $0.details.heard?[key] = sound
-            if speaker == MeetingSegment.me { $0.details.meByVoice = nil }
-        }
-    }
 }
 
 extension MeetingController {

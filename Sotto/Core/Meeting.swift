@@ -60,6 +60,8 @@ struct Meeting: Identifiable, Hashable {
         /// Voices at the microphone the user is asked to pick theirs from.
         /// Empty once they said none of them is.
         var askMe: [String]?
+        /// The user said nobody at the microphone is them.
+        var noneIsMe: Bool?
         /// The likely one of those. A hint in the question, never applied.
         var likelyMe: String?
         /// Voices named during the call, until the pass after it has used them.

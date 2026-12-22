@@ -143,10 +143,13 @@ final class VoiceReading: ObservableObject {
         let forgets = model.store.forgets
         do {
             let found = try await Task.detached(priority: .userInitiated) { try await voices.soloPrint(samples) }.value
+            guard !closed else { return }
             guard var sample = found, sample.seconds >= OwnerVoice.confirmedSeconds else {
                 phase = .problem("That was too short, or more than one voice was heard. Try again somewhere quiet.")
                 return
             }
+            // Closed while Sotto was listening: the user changed their mind.
+            guard !closed else { return }
             guard model.store.forgets == forgets else { return phase = .ready }
             sample.confirmed = true
             var owner = model.store.ownerVoice

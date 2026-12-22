@@ -23,6 +23,9 @@ extension VoiceEvaluation {
         var changedWords = 0
         var changes = 0
         var shown = 0
+        /// Every word that was on the screen, and unnamed ones whose number changed.
+        var all = 0
+        var renumbered = 0
         var hours = 0.0
     }
 
@@ -42,12 +45,12 @@ extension VoiceEvaluation {
                 model.store.deleteAll()
                 try? Paths.ensure()
                 model.meetings.corrections = [:]
-                let owner = known ? await ownerVoice(group[0], all: all, model: model) : OwnerVoice()
-                model.store.saveOwnerVoice(owner)
                 // People are met in the first session; every second one is never introduced.
                 let met = Set(group[0].people.filter { $0 != group[0].owner }.enumerated().filter { $0.offset % 2 == 0 }.map(\.element))
                 for (number, entry) in group.enumerated() {
                     do {
+                        // Dictations from another session than the one being scored.
+                        model.store.saveOwnerVoice(known ? await ownerVoice(entry, all: all, model: model) : OwnerVoice())
                         let introduced = met.intersection(entry.people)
                         let run = try await liveOne(model, entry, situation, introduced: introduced, teach: number == 0)
                         guard let run else { continue }
@@ -70,6 +73,8 @@ extension VoiceEvaluation {
                         total.changedWords += run.tally.changedWords
                         total.changes += run.tally.changes
                         total.shown += run.tally.shown
+                        total.all += run.tally.all
+                        total.renumbered += run.tally.renumbered
                         total.hours += run.tally.hours
                         say(line(entry.id, run.live, run.after, run.tally, busy: run.busy, finish: run.finish))
                     } catch {
@@ -81,6 +86,9 @@ extension VoiceEvaluation {
             say(line("ALL", mean(live), mean(after), total, busy: mean(busy), finish: mean(finish)))
             let text = total.appeared.sorted()
             if !text.isEmpty { say(String(format: "text itself after a word: median %.1f s, 9 of 10 %.1f s", text[text.count / 2], text[text.count * 9 / 10])) }
+            say(String(
+                format: "words that never showed a name (strangers included): %.1f%%, unnamed words whose speaker number changed: %.1f%%",
+                share(total.all - total.shown, total.all), share(total.renumbered, total.all)))
             say(String(
                 format: "names after the call: right %.1f%% wrong %.1f%% none %.1f%%", share(afterNames.right, afterNames.words),
                 share(afterNames.wrong, afterNames.words), share(afterNames.none, afterNames.words)))
@@ -151,6 +159,11 @@ extension VoiceEvaluation {
             var name: String?
             var named = false
             var changed = false
+            /// What it showed before it was hidden as an echo.
+            var before: String?
+            /// The number of an unnamed voice, and whether that changed.
+            var speaker: String?
+            var renumbered = false
         }
         var screen: [String: Shown] = [:]
         var tally = Tally()
@@ -166,15 +179,18 @@ extension VoiceEvaluation {
                 let count = segment.text.wordCount
                 defer { number[track] += count }
                 let name = segment.echo ? nil : view.shown(segment.speaker)
-                let label = "\(name ?? "")|\(count)|\(segment.echo)"
+                let label = "\(name ?? "")|\(segment.speaker)|\(count)|\(segment.echo)"
                 guard lineLabels.updateValue(label, forKey: segment.id) != label else { continue }
                 for index in 0..<count {
                     let slot = "\(track):\(number[track] + index)"
                     var word = screen[slot] ?? Shown()
                     // A line that turns out to be an echo disappears; that is no other name.
                     if segment.echo {
+                        word.before = word.name ?? word.before
                         word.name = nil
                     } else if let name {
+                        word.name = word.name ?? word.before
+                        word.before = nil
                         let when = segment.start + (segment.end - segment.start) * (Double(index) + 0.5) / Double(count)
                         if !word.named { tally.delays.append(max(0, clock - when)) }
                         word.named = true
@@ -187,6 +203,9 @@ extension VoiceEvaluation {
                         word.changed = true
                         moments.insert(old + ">")
                         word.name = nil
+                    } else if segment.speaker != LiveNamer.pending {
+                        if let old = word.speaker, old != segment.speaker { word.renumbered = true }
+                        word.speaker = segment.speaker
                     }
                     screen[slot] = word
                 }
@@ -196,6 +215,7 @@ extension VoiceEvaluation {
 
         var clock = 0.0
         var free = 0.0
+        var waited = 0.0
         var next = [0, 0]
         var busy = 0.0
         let began = Date()
@@ -215,17 +235,21 @@ extension VoiceEvaluation {
                     store.saveWords(chunk.words, for: segment)
                     tally.appeared += (0..<chunk.words.count).map { clock - chunk.start - chunk.words[$0].end }
                     times[segment.id] = chunk.words
+                    meetings.markRecentEchoes(segment)
                     if !CommandLine.arguments.contains("--no-hints") {
                         let part = try sides[index].samples(chunk.start, chunk.end)
+                        // It waits for the listening under way, as in the app.
                         let started = Date()
-                        await session.hint(segment, part)
+                        await session.hint(segment, part, recorded: clock)
                         let took = Date().timeIntervalSince(started)
                         busy += took
-                        look(session.view, at: clock + took)
+                        waited = max(waited, clock) + took
+                        look(session.view, at: waited)
                     }
                 }
             }
             if clock >= free {
+                free = max(free, waited)
                 var more = true
                 while more, free <= clock {
                     let started = Date()
@@ -235,6 +259,7 @@ extension VoiceEvaluation {
                     free = max(free, clock) + took
                     look(session.view, at: free)
                 }
+                waited = free
                 free += MeetingController.liveInterval
             }
             if realTime {
@@ -269,9 +294,17 @@ extension VoiceEvaluation {
         tally.hours = length / 3600
         tally.changedWords = screen.values.filter(\.changed).count
         tally.shown = screen.values.filter(\.named).count
+        tally.all = screen.count
+        tally.renumbered = screen.values.filter(\.renumbered).count
 
         // Live, as the call ends: who said each word, and under which name.
-        let spoken = last.segments.filter { !$0.echo && $0.speaker != LiveNamer.pending }
+        // Lines without a voice yet count too: they are on the screen, unnamed.
+        let inView = Set(last.segments.map(\.id))
+        let spoken = last.segments.filter { !$0.echo } + store.segments(of: id).filter { !inView.contains($0.id) && !$0.echo }.map { line in
+            var line = line
+            line.speaker = LiveNamer.pending
+            return line
+        }
         var allTimes = store.words(of: id)
         for segment in last.segments where allTimes[segment.id]?.count != segment.text.wordCount {
             let count = max(1, segment.text.wordCount)
@@ -380,8 +413,9 @@ extension VoiceEvaluation {
             }
             for (speaker, person) in zip(speakers, whoSaid(said, reference)) {
                 guard let person else { continue }
-                counts[speaker, default: [:]][person, default: 0] += 1
                 out.words += 1
+                // No voice yet: credited to nobody.
+                if speaker != LiveNamer.pending { counts[speaker, default: [:]][person, default: 0] += 1 }
                 let shown = name(speaker)
                 let expected = person == entry.owner ? "Me" : introduced.contains(person) ? person : nil
                 // Of the words of people Sotto could know. A stranger can only be named wrong.

@@ -332,19 +332,31 @@ struct LiveNamer {
             }
         }
         // Someone from the call, on the microphone, is the loudspeaker.
-        let callLines = lines.filter { $0.track == .system }
+        let callLines = Dictionary(grouping: lines.filter { $0.track == .system }.sorted { $0.start < $1.start }, by: \.speaker)
         for index in lines.indices where lines[index].track == .mic {
             let line = lines[index]
             guard let voice = Voice(key: line.speaker) ?? view.voices[line.speaker]?.first, !microphoneSet.contains(person(voice)),
                 line.speaker != MeetingSegment.me, line.speaker != Self.pending
             else { continue }
-            if callLines.contains(where: { $0.speaker == line.speaker && $0.start < line.end + 0.6 && $0.end > line.start - 0.6 }) {
+            // The last line that starts before this one ends; lines of one speaker do not overlap.
+            let theirs = callLines[line.speaker] ?? []
+            var (low, high) = (0, theirs.count)
+            while low < high {
+                let middle = (low + high) / 2
+                if theirs[middle].start < line.end + 0.6 { low = middle + 1 } else { high = middle }
+            }
+            if low > 0, theirs[low - 1].end > line.start - 0.6 {
                 lines[index].echo = true
             }
         }
         view.segments = lines.sorted { ($0.start, $0.track.rawValue) < ($1.start, $1.track.rawValue) }
         view.behind = behind
         return view
+    }
+
+    /// The voice that said most.
+    func main(of voices: [Voice]) -> Voice? {
+        voices.max { (words[$0] ?? 0, $1.track, $1.channel) < (words[$1] ?? 0, $0.track, $0.channel) }
     }
 
     /// Where a voice talked so far, to find it again after the call.

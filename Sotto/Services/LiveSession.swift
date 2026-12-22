@@ -23,6 +23,8 @@ final class LiveSession {
     /// First ideas from single lines, until the line is settled.
     private var hints: [String: [[Float]]] = [:]
     private var seen = Seen()
+    private var isLooking = false
+    private var isStale = false
 
     /// What the view was last worked out from.
     private struct Seen: Equatable {
@@ -31,6 +33,7 @@ final class LiveSession {
         var echoes = 0
         var typed: String?
         var people = 0
+        var hints = 0
     }
 
     /// Audio listened to in one go. Short, so a dictation gets its turn.
@@ -62,46 +65,56 @@ final class LiveSession {
         return zip(read, before).contains { $0 - $1 >= Self.step * 0.9 }
     }
 
-    /// Looks at the lines again, for example after one was added.
+    /// Looks at the lines again, for example after one was added. One look at
+    /// a time; whatever comes in meanwhile is taken up right after.
     func refresh(recorded: Double) async {
+        // Both sides are read in step, and one of them may not exist at all.
+        view.behind = max(0, recorded - (heard.map(\.read).max() ?? 0))
+        isStale = true
+        guard !isLooking else { return }
+        isLooking = true
+        defer { isLooking = false }
+        while isStale {
+            isStale = false
+            await look()
+        }
+    }
+
+    private func look() async {
         let lines = transcript()
         for line in lines where times[line.id] == nil { times[line.id] = wordTimes(line.id) }
-        let (all, known, words) = (heard, current(), times)
-        let behind = heard.isEmpty ? recorded : max(0, recorded - (heard.map(\.read).min() ?? 0))
-        let now = Seen(known: heard.map(\.known), lines: lines.count, echoes: lines.filter(\.echo).count, typed: known.onlyTyped,
-            people: known.decider.people.count)
-        guard now != seen else {
-            view.behind = behind
-            return
-        }
+        let (all, known, words, ideas) = (heard, current(), times, hints)
+        let now = Seen(
+            known: heard.map(\.known), lines: lines.count, echoes: lines.filter(\.echo).count, typed: known.onlyTyped,
+            people: known.decider.people.count, hints: ideas.count)
+        guard now != seen else { return }
         seen = now
-        var next = namer
-        (next, view) = await Task.detached(priority: .utility) {
+        let behind = view.behind
+        let copy = namer
+        let (next, shown) = await Task.detached(priority: .utility) {
+            var next = copy
             next.add(lines)
             next.hear(all, words: words)
+            for (id, parts) in ideas { next.hint(id, sounds: parts, tuning: known.decider.tuning) }
             let view = next.view(known, behind: behind)
             return (next, view)
         }.value
         namer = next
-        // Lines that came in while this was being worked out keep their first idea.
-        for (id, parts) in hints { namer.hint(id, sounds: parts, tuning: known.decider.tuning) }
-        if hints.count > 50 { hints = hints.filter { !namer.isSettled($0.key) } }
         // The user may have answered while this was being worked out.
-        if known.answers != answers || known.noneIsMe != noneIsMe { view = namer.view(current(), behind: behind) }
+        view = known.answers == answers && known.noneIsMe == noneIsMe ? shown : namer.view(current(), behind: behind)
+        if hints.count > 50 { hints = hints.filter { !namer.isSettled($0.key) } }
     }
 
     /// A first idea of who said a line that was just transcribed.
-    func hint(_ segment: MeetingSegment, _ samples: [Float]) async {
+    func hint(_ segment: MeetingSegment, _ samples: [Float], recorded: Double) async {
         let length = segment.end - segment.start
-        guard length >= 1.2, length <= 20 else { return }
-        // Two seconds are enough to notice a second voice in the line.
-        let count = max(1, Int(length / 2))
-        let spans = (0..<count).map { length / Double(count) * Double($0)..<length / Double(count) * Double($0 + 1) }
-        guard let parts = try? await voices.prints(samples, spans: spans).map(\.vector), !parts.isEmpty else { return }
-        hints[segment.id] = parts
-        namer.add([segment])
-        namer.hint(segment.id, sounds: parts, tuning: current().decider.tuning)
-        view = namer.view(current(), behind: view.behind)
+        if length >= 1.2, length <= 20 {
+            // Two seconds are enough to notice a second voice in the line.
+            let count = max(1, Int(length / 2))
+            let spans = (0..<count).map { length / Double(count) * Double($0)..<length / Double(count) * Double($0 + 1) }
+            if let parts = try? await voices.prints(samples, spans: spans).map(\.vector), !parts.isEmpty { hints[segment.id] = parts }
+        }
+        await refresh(recorded: recorded)
     }
 
     func finish() async -> [MeetingSegment.Track: VoiceTrack]? { await voices.finishFollowing(meetingID) }
@@ -116,12 +129,15 @@ final class LiveSession {
 
     // MARK: Answers
 
-    /// Names a voice for its earlier and later lines. Nil takes the answer back.
-    func answer(_ speaker: String, _ answer: LiveNamer.Answer?) {
-        guard let voices = view.voices[speaker] else { return }
+    /// Names a voice for its earlier and later lines. Nil takes the answer
+    /// back. The answer belongs to the voice that said most: should Sotto have
+    /// taken two people for one, the other does not keep the name.
+    func answer(_ voices: [LiveNamer.Voice], _ answer: LiveNamer.Answer?) {
+        guard let main = namer.main(of: voices) else { return }
+        for voice in voices { answers[voice] = nil }
         // Only one voice at a time is the user's.
         if answer == .me { answers = answers.filter { $0.value != .me } }
-        for voice in voices { answers[voice] = answer }
+        answers[main] = answer
         if answer == .me { noneIsMe = false }
         view = namer.view(current(), behind: view.behind)
     }

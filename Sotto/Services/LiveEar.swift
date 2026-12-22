@@ -35,6 +35,9 @@ final class LiveEar {
 
     /// Audio that may still be needed for a print, and where it starts.
     private var audio: [Float] = []
+    /// Read from disk, not listened to yet: a gap is one long chunk of silence.
+    private var waiting: [Float] = []
+    private var taken = 0
     private var audioStart = 0
     /// The voice talking alone right now, and since which frame.
     private var solo: Int?
@@ -53,10 +56,14 @@ final class LiveEar {
 
     /// Reads up to `seconds` more and listens to what is complete.
     func advance(seconds: Double) throws -> Solo {
-        let samples = try reader.next(seconds)
+        let wanted = Int(seconds * Double(AudioJournal.sampleRate))
+        if waiting.count < wanted { waiting += try reader.next(Double(wanted - waiting.count) / Double(AudioJournal.sampleRate)) }
+        let samples = Array(waiting.prefix(wanted))
+        waiting.removeFirst(samples.count)
         guard !samples.isEmpty else { return Solo() }
         audio += samples
-        heard.read = Double(reader.samplesRead) / Double(AudioJournal.sampleRate)
+        taken += samples.count
+        heard.read = Double(taken) / Double(AudioJournal.sampleRate)
         diarizer.appendAudio(samples)
         for chunk in try diarizer.processBufferedAudio() { add(chunk) }
         return scan(final: false)
