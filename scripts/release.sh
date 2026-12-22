@@ -114,5 +114,9 @@ fi
 echo "Done: $DMG ($(du -h "$DMG" | cut -f1))"
 
 if [ "$PUBLISH" = 1 ]; then
-  gh release create "v$VERSION" "$DMG" --title "Sotto $VERSION" --generate-notes
+  NOTES="docs/releases/$VERSION.md"
+  [ -f "$NOTES" ] || { echo "No release notes at $NOTES" >&2; exit 1; }
+  # On the release page, links to files need the whole address.
+  sed "s#(\.\./\.\./#(https://github.com/nicodiferd/sotto/blob/v$VERSION/#g; s#(\.\./#(https://github.com/nicodiferd/sotto/blob/v$VERSION/docs/#g" "$NOTES" \
+    | gh release create "v$VERSION" "$DMG" --title "Sotto $VERSION" --notes-file -
 fi

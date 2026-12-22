@@ -22,7 +22,7 @@ final class BackupService: ObservableObject {
 
     nonisolated static let prefix = "sotto-"
     nonisolated static let restorePrefix = "pre-restore-"
-    /// The one snapshot from before 3.0 changed anything. It never rotates out.
+    /// The one snapshot from before 0.3.0 changed anything. It never rotates out.
     nonisolated static let olderPrefix = "before-3-"
     /// True while a restore would cut off a recording or a transcript.
     var isBusy: () -> Bool = { false }
@@ -55,8 +55,8 @@ final class BackupService: ObservableObject {
         backupNow()
     }
 
-    /// The first launch of 3.0 keeps the history as the version before left it.
-    /// Anything that version saves again loses what only 3.0 knows, and the
+    /// The first launch of 0.3.0 keeps the history as the version before left it.
+    /// Anything that version saves again loses what only 0.3.0 knows, and the
     /// rolling snapshots of its time are gone after a while. Call this before
     /// anything is changed. A copy that could not be written is tried again
     /// at the next launch.
@@ -80,7 +80,7 @@ final class BackupService: ObservableObject {
         }
     }
 
-    /// The snapshot from before 3.0, while it is there.
+    /// The snapshot from before 0.3.0, while it is there.
     var olderSnapshot: URL? {
         guard let path = settings.olderSnapshotPath, !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
         return URL(fileURLWithPath: path)
@@ -89,11 +89,11 @@ final class BackupService: ObservableObject {
     static let voiceStays = "Forgets the voice here and in past meetings. Existing backups keep it until they rotate out."
 
     /// What a dialog says about the copies of something being deleted.
-    /// `date` is when it was made: the copy from before 3.0 may have it too.
+    /// `date` is when it was made: the copy from before 0.3.0 may have it too.
     func staysInBackups(_ it: String, since date: Date) -> String {
         var text = "Existing backups still contain \(it) until they rotate out."
         let made = olderSnapshot.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        if let made, date < made { text += " The copy from before 3.0 keeps \(it) until you delete that under Settings, Backups." }
+        if let made, date < made { text += " The copy from before 0.3.0 keeps \(it) until you delete that under Settings, Backups." }
         return text
     }
 

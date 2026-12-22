@@ -104,7 +104,7 @@ final class AppSettings: ObservableObject {
     @Published var backupsEnabled: Bool { didSet { defaults.set(backupsEnabled, forKey: "backupsEnabled") } }
     @Published var backupFolderPath: String { didSet { defaults.set(backupFolderPath, forKey: "backupFolderPath") } }
     @Published var backupKeepCount: Int { didSet { defaults.set(backupKeepCount, forKey: "backupKeepCount") } }
-    /// Where the copy of the history from before 3.0 is. Empty when there was
+    /// Where the copy of the history from before 0.3.0 is. Empty when there was
     /// nothing to keep or it was deleted, nil until that was looked at.
     @Published var olderSnapshotPath: String? { didSet { defaults.set(olderSnapshotPath, forKey: "olderSnapshotPath") } }
     @Published var hasLaunchedBefore: Bool { didSet { defaults.set(hasLaunchedBefore, forKey: "hasLaunchedBefore") } }

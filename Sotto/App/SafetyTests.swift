@@ -280,7 +280,7 @@ enum SafetyTests {
         let older = files("before-3-")
         let copy = Paths.root.appendingPathComponent("older.sqlite")
         if let url = backups.olderSnapshot { try? fm.copyItem(at: url, to: copy) }
-        check("the first launch of 3.0 keeps one copy of the history",
+        check("the first launch of 0.3.0 keeps one copy of the history",
             older.count == 1 && (try? Store(vault: model.vault, url: copy))?.segments(of: id).count == 1, "\(older)")
         older.forEach { age($0, 400) }
 
@@ -296,7 +296,7 @@ enum SafetyTests {
         backups.backupNow()
         check("what a restore replaced rotates out like any snapshot",
             replaced.count == 2 && stayed == 2 && files("pre-restore-").isEmpty && files("sotto-").count == 3, "\(replaced.count), \(stayed), \(files("pre-restore-").count)")
-        check("the copy from before 3.0 does not", files("before-3-") == older, "\(files("before-3-"))")
+        check("the copy from before 0.3.0 does not", files("before-3-") == older, "\(files("before-3-"))")
 
         model.meetings.setWorking(id, "Writing notes")
         var refused = false

@@ -431,14 +431,14 @@ struct SettingsView: View {
                     HStack {
                         Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([older]) }
                         Button("Delete…") { confirmDeleteOlder = true }
-                            .confirmationDialog("Delete the copy from before 3.0?", isPresented: $confirmDeleteOlder) {
+                            .confirmationDialog("Delete the copy from before 0.3.0?", isPresented: $confirmDeleteOlder) {
                                 Button("Delete", role: .destructive) { backups.deleteOlderSnapshot() }
                             } message: {
                                 Text("It is the only one, and what going back to 0.2.0 needs.")
                             }
                     }
                 } label: {
-                    Text("Copy from before 3.0")
+                    Text("Copy from before 0.3.0")
                     Text("Your history as the version before left it. It stays until you delete it.")
                 }
             }
