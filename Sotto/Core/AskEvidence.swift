@@ -101,7 +101,10 @@ struct AskEvidence {
         }
 
         var seeds: [(line: SearchCore.RankedLine, score: Double)] = []
-        if wanted.isEmpty {
+        // "Which problems came up yesterday?": nobody said "problem", but
+        // everything that was said yesterday may be one.
+        let isAboutTime = ranked.isEmpty && question.from != nil && question.speakers.isEmpty && question.others.isEmpty
+        if wanted.isEmpty || isAboutTime {
             // Only a person, a time or "what is open": the newest meetings that fit.
             var meetings = 0
             for key in core.meetings(filter) where meetings < 12 {

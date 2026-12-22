@@ -103,6 +103,10 @@ enum AskCheck {
             }
         }
         let mentions = mentions(tokens, text, everyone, ordinary: question.ordinaryNames, meKey: meKey)
+        // "Speaker 13" when no such voice said any of the lines.
+        for index in words.indices.dropLast() where words[index] == "speaker" && Int(words[index + 1]) != nil {
+            guard cited.contains(where: { key($0) == "speaker" + words[index + 1] }) else { return refuse(.wrongPerson) }
+        }
         var named = Set<Int>()
         for mention in mentions {
             named.formUnion(mention.range)
@@ -219,14 +223,20 @@ enum AskCheck {
         }
         let clauses = lines.flatMap { Self.clauses($0.text) }
         let isOpen = words.contains(where: doubtful.contains)
+        // "Does not want the flat fee" and "wants the flat fee" share every
+        // telling word. What counts is which of them the "not" is about.
+        let (own, their) = (negated(piece), lines.map { negated($0.text) })
+        for word in telling where !isOpen {
+            let places = their.flatMap { said in said.words.filter { alike(word, $0) }.map { said.about.contains($0) } }
+            guard !places.isEmpty else { continue }
+            if own.about.contains(word) ? !places.contains(true) : !places.contains(false) { return .notSaid }
+        }
         for clause in Self.clauses(piece) {
             let own = clause.words.filter { telling.contains($0) }
             guard !own.isEmpty else { continue }
             let scored = clauses.map { said in (said, own.filter { word in said.words.contains { alike(word, $0) } }.count) }
             guard let best = scored.map(\.1).max(), best > 0, best * 2 >= own.count else { continue }
             let same = scored.filter { $0.1 == best }.map(\.0)
-            // "Does not want" and "wants" share every telling word.
-            if !isOpen, !same.contains(where: { $0.isNegative == clause.isNegative }) { return .notSaid }
             // "Should we cancel it?" does not say that it was cancelled.
             if !isOpen, !clause.isCondition, same.allSatisfy(\.isAsked) { return .notSaid }
             // "Pro is fourteen" next to "starter is twelve" does not make pro twelve.
@@ -390,9 +400,32 @@ enum AskCheck {
     ]
     private static let joints: Set<String> = ["but", "because", "while", "although", "so", "and", "if", "since", "though", "when"]
 
+    /// The words of a text, and the ones a "not", "no" or "nobody" is about:
+    /// the first telling word after it.
+    private static func negated(_ text: String) -> (words: [String], about: Set<String>) {
+        var all: [String] = []
+        var about = Set<String>()
+        for sentence in text.split(whereSeparator: { ".,;:?!".contains($0) }) {
+            let tokens = SearchText.tokens(String(sentence))
+            all += tokens.map(\.text)
+            for (index, token) in tokens.enumerated() where negations.contains(token.text) {
+                let after = tokens[(index + 1)...].map(\.text)
+                // "No, I think ..." answers something else.
+                if index == 0, token.text == "no", let next = after.first,
+                    ["i", "we", "it", "that", "the", "you", "they", "he", "she"].contains(next) { continue }
+                for word in after.prefix(6) {
+                    if joints.contains(word) { break }
+                    if MeetingQuestion.idle.contains(word) || MeetingQuestion.speech.contains(word) || word.count < 2 { continue }
+                    about.insert(word)
+                    break
+                }
+            }
+        }
+        return (all, about)
+    }
+
     private struct Clause {
         var words: [String] = []
-        var isNegative = false
         /// A question or a condition, not a fact.
         var isAsked = false
         /// Starts with "if" or "when", and may rest on a line that does.
@@ -412,8 +445,6 @@ enum AskCheck {
             let plain = tokens.filter { !$0.joined }.map(\.text)
             // Speech models often leave out the question mark.
             let starts = plain.count > 2 && asking.contains(plain[0])
-            // "No, I think ..." answers something else.
-            let skipsNo = plain.count > 2 && plain[0] == "no" && ["i", "we", "it", "that", "the", "you", "they", "he", "she"].contains(plain[1])
             var current = Clause(isAsked: asked || starts)
             var from = tokens.first?.start ?? 0
             func finish(_ end: Int) {
@@ -422,7 +453,6 @@ enum AskCheck {
                 result.append(current)
             }
             for (index, token) in tokens.enumerated() {
-                if negations.contains(token.text), !(index == 0 && skipsNo) { current.isNegative.toggle() }
                 // "Two hundred and twelve" is not two clauses.
                 let isNumber = token.text == "and" && index > 0 && index + 1 < tokens.count
                     && AskNumbers.isNumberWord(tokens[index - 1].text) && AskNumbers.isNumberWord(tokens[index + 1].text)
@@ -507,24 +537,31 @@ enum AskCheck {
         _ text: String, _ numbers: [Int], _ evidence: AskEvidence, _ question: MeetingQuestion,
         people: [MeetingQuestion.Person], me: String = "", id: Int = 0
     ) -> Result<AskStatement, Rejected> {
+        var numbers = numbers
+        if numbers.count > 5 { numbers = Array(best(text, evidence.lines.filter { numbers.contains($0.number) }).prefix(5)).sorted() }
         let first = check(text, numbers, evidence, question, people: people, me: me, id: id)
         guard case .failure = first else { return first }
-        let words = Set(SearchText.tokens(text).map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) })
-        let values = AskNumbers.values(in: text)
-        guard words.count >= 2 else { return first }
-        let ranked = evidence.lines.map { line -> (line: AskEvidence.Line, score: Int) in
-            let said = SearchText.tokens(line.text + " " + (line.hit.speaker ?? "")).map(\.text)
-            let shared = words.filter { word in said.contains { alike(word, $0) } }.count
-            return (line, shared + 2 * values.intersection(AskNumbers.values(in: line.text, all: true)).count)
-        }
-        .filter { $0.score >= 2 }
-        .sorted { ($0.score, $1.line.number) > ($1.score, $0.line.number) }
-        .prefix(4).map(\.line.number)
+        let ranked = best(text, evidence.lines).prefix(4)
         for tries in [ranked.prefix(1), ranked.prefix(2), ranked.prefix(3)] where !tries.isEmpty {
             let linked = check(text, tries.sorted(), evidence, question, people: people, me: me, id: id)
             if case .success = linked { return linked }
         }
         return first
+    }
+
+    /// The lines that share the most with a statement, by number.
+    private static func best(_ text: String, _ lines: [AskEvidence.Line]) -> [Int] {
+        let words = Set(SearchText.tokens(text).map(\.text).filter { $0.count >= 3 && !MeetingQuestion.idle.contains($0) })
+        let values = AskNumbers.values(in: text)
+        guard words.count >= 2 else { return [] }
+        return lines.map { line -> (number: Int, score: Int) in
+            let said = SearchText.tokens(line.text + " " + (line.hit.speaker ?? "")).map(\.text)
+            let shared = words.filter { word in said.contains { alike(word, $0) } }.count
+            return (line.number, shared + 2 * values.intersection(AskNumbers.values(in: line.text, all: true)).count)
+        }
+        .filter { $0.score >= 2 }
+        .sorted { ($0.score, $1.number) > ($1.score, $0.number) }
+        .map(\.number)
     }
 
     /// The same thing said again in other words, from the same lines.

@@ -241,6 +241,10 @@ extension SelfTest {
             !pass("On December 9 the mobile app launches.", [("Dana", "The mobile app launches soon")]), pass("Dana thinks twelve dollars per seat is right.", [("Dana", "no I think twelve dollars per seat is right")]),
         ]
         check("plain short answers are accepted", !short.contains(false), "\(short)")
+        check("a voice that is not in the lines is refused", !pass("Speaker 13 said the price is twelve dollars.", [("Dana", "The price is twelve dollars")]))
+        check("a not belongs to its own word",
+            pass("Dana wants a free trial of two weeks with no credit card.", [("Dana", "I want a free trial, two weeks and no credit card")], "What did Dana think about the trial?")
+                && !pass("Dana wants a free trial with a credit card.", [("Dana", "I want a free trial, two weeks and no credit card")], "What did Dana think about the trial?"))
         let february = line("fourteen dollars per seat from February, and")
         var dated: String?
         if case .success(let found) = AskCheck.check("New customers pay fourteen dollars from February 2026, decided on December 9, 2026.", [february], evidence, question, people: people) { dated = found.text }
