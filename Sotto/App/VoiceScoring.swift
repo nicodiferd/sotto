@@ -195,6 +195,10 @@ extension VoiceEvaluation {
         var strangers = (wrong: 0, none: 0, asked: 0)
         /// Share of words shown under a name (or "Me") that is not the speaker's.
         var wrongName = 0.0
+        /// Lines marked as uncertain, all lines, and the marked ones that are really somebody else's.
+        var marks = (lines: 0, all: 0, wrong: 0, words: 0, wrongWords: 0)
+        /// Words on the wrong person that carry no mark, of the unmarked ones.
+        var unmarked = (words: 0, wrong: 0)
         /// The user was asked which voice is theirs.
         var asked = false
     }
@@ -407,6 +411,27 @@ extension VoiceEvaluation {
             if let shown, shown != person { wrongName += 1 }
         }
         guard total > 0 else { return (result, [:], [:]) }
+        // Whose voice a line is shown under: whoever says most of it.
+        let holder = counts.compactMapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
+        let unsure = Set(meeting.details.unsure ?? [])
+        var place = 0
+        for segment in store.segments(of: id) {
+            let count = min(WordTime.split(segment.text).count, times[segment.id]?.count ?? 0)
+            defer { place += count }
+            guard !segment.echo else { continue }
+            let real = truth[place..<place + count].compactMap { $0 }
+            let wrong = real.filter { $0 != holder[segment.speaker] }.count
+            result.marks.all += 1
+            guard unsure.contains(segment.id) else {
+                result.unmarked.words += real.count
+                result.unmarked.wrong += wrong
+                continue
+            }
+            result.marks.lines += 1
+            result.marks.words += real.count
+            result.marks.wrongWords += wrong
+            if wrong * 2 > real.count { result.marks.wrong += 1 }
+        }
         let people = Array(Set(truth.compactMap { $0 })).sorted()
         result.wrong = 1 - Double(bestAssignment(counts, people: people)) / Double(total)
         result.realPeople = entry.people.count
@@ -472,6 +497,13 @@ extension VoiceEvaluation {
                 + pad("\(sum(\.strangers.wrong)) \(sum(\.strangers.none)) (\(sum(\.strangers.asked)))", 31)
                 + pad(String(format: "%.1f%%", results.map(\.wrongName).reduce(0, +) / Double(results.count) * 100), 18)
                 + pad(String(format: "%.1f%%", mean(\.hidden)), 8) + "asked \(once.filter(\.asked).count)")
+        let marks = once.map(\.marks), rest = once.map(\.unmarked)
+        func all(_ values: [Int]) -> Int { values.reduce(0, +) }
+        func part(_ a: Int, _ b: Int) -> Double { Double(a) / Double(max(1, b)) * 100 }
+        say(String(
+            format: "    marked as uncertain: %d of %d lines (%.1f%%), %d in %d meetings; really somebody else: %.0f%% of them, %.0f%% of their words, against %.1f%% of the words without a mark",
+            all(marks.map(\.lines)), all(marks.map(\.all)), part(all(marks.map(\.lines)), all(marks.map(\.all))), all(marks.map(\.lines)), once.filter { $0.marks.lines > 0 }.count,
+            part(all(marks.map(\.wrong)), all(marks.map(\.lines))), part(all(marks.map(\.wrongWords)), all(marks.map(\.words))), part(all(rest.map(\.wrong)), all(rest.map(\.words)))))
         if detail {
             for result in once {
                 say(String(

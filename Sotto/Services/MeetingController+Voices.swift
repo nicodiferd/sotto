@@ -127,6 +127,7 @@ extension MeetingController {
         store.updateMeeting(id) { meeting in
             meeting.details.heard = outcome.heard
             meeting.details.voices = nil
+            meeting.details.unsure = outcome.unsure.isEmpty ? nil : outcome.unsure.sorted()
             meeting.details.meByVoice = outcome.meByVoice ? true : nil
             meeting.details.askMe = outcome.askMe.isEmpty ? nil : outcome.askMe
             meeting.details.likelyMe = outcome.likelyMe
@@ -209,7 +210,7 @@ extension MeetingController {
         let own = [settings.meetingName, "me"].map(VocabularyText.key)
 
         let ends = Dictionary(segments.map { ($0.id, $0.end) }, uniquingKeysWith: max)
-        let lines = Meeting.turns(segments).map { turn -> NameClues.Line in
+        let lines = Meeting.turns(meeting.marked(segments)).map { turn -> NameClues.Line in
             let end = turn.segments.compactMap { ends[$0] }.max() ?? turn.start
             return .init(speaker: turn.speaker, start: turn.start, end: end, text: turn.text)
         }
@@ -373,6 +374,7 @@ extension MeetingController {
             $0.details.lostVoices = last.details.lostVoices
             $0.details.meByVoice = last.details.meByVoice
             $0.details.markedMine = last.details.markedMine
+            $0.details.unsure = last.details.unsure
             $0.details.askMe = last.details.askMe
             $0.details.noneIsMe = last.details.noneIsMe
             // Ticks made since stay. The ones from before go back to their voice.
@@ -550,7 +552,9 @@ extension MeetingController {
         let taken = !(store.meeting(id)?.details.speakerNames[MeetingSegment.me] ?? "").isEmpty
         let makesRoom = taken && speaker == nil && key == MeetingSegment.me
         let isMine = key == MeetingSegment.me && (makesRoom || !taken)
-        guard makesRoom || segments.contains(where: { $0.speaker != key }) else { return }
+        // Saying that a doubtful line is where it belongs settles it.
+        let doubted = Set(store.meeting(id)?.details.unsure ?? []).intersection(lines)
+        guard makesRoom || !doubted.isEmpty || segments.contains(where: { $0.speaker != key }) else { return }
         correcting(id, "Line moved") {
             if makesRoom { moveVoice(id, MeetingSegment.me, to: freshKey(id)) }
             let segments = store.segments(of: id).filter { lines.contains($0.id) }
@@ -563,6 +567,8 @@ extension MeetingController {
                 var mine = Set($0.details.markedMine ?? [])
                 if isMine { mine.formUnion(lines) } else { mine.subtract(lines) }
                 $0.details.markedMine = mine.isEmpty ? nil : mine.sorted()
+                let unsure = $0.details.unsure?.filter { !doubted.contains($0) } ?? []
+                $0.details.unsure = unsure.isEmpty ? nil : unsure
             }
             if speaker == nil, key != MeetingSegment.me, !trimmed.isEmpty {
                 store.updateMeeting(id) {
@@ -669,7 +675,9 @@ extension MeetingController {
             }
             if target == MeetingSegment.me {
                 store.updateMeeting(id) {
-                    $0.details.markedMine = Set(($0.details.markedMine ?? []) + changes.keys).sorted()
+                    // The answer was about the voice, not about what only may be in it.
+                    let sure = Set(changes.keys).subtracting($0.details.unsure ?? [])
+                    $0.details.markedMine = sure.union($0.details.markedMine ?? []).sorted()
                     $0.details.askMe = nil
                     $0.details.noneIsMe = nil
                 }
@@ -782,7 +790,8 @@ extension MeetingController {
             let old = $0.details.speakerNames.removeValue(forKey: MeetingSegment.me)
             $0.details.recognized?.removeAll { $0 == MeetingSegment.me }
             if let old { unexpect(old, in: &$0) }
-            $0.details.markedMine = lines.isEmpty ? nil : lines.sorted()
+            let sure = Set(lines).subtracting($0.details.unsure ?? [])
+            $0.details.markedMine = sure.isEmpty ? nil : sure.sorted()
             $0.details.askMe = nil
             $0.details.noneIsMe = nil
         }
@@ -933,6 +942,8 @@ extension MeetingController {
         }
         let new = Set(segments.map(\.id)).subtracting(known)
         guard store.splitSegments(id, outcome.splits.filter { new.contains($0.key) }) else { return }
+        let doubtful = outcome.unsure.filter { id in !known.contains(id) }
+        if !doubtful.isEmpty { store.updateMeeting(id) { $0.details.unsure = doubtful.union($0.details.unsure ?? []).sorted() } }
         var keys = votes.compactMapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
         for segment in store.segments(of: id) where !known.contains(segment.id) {
             guard let label = outcome.labels[segment.id] else { continue }

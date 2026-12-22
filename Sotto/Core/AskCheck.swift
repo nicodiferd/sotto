@@ -86,7 +86,7 @@ enum AskCheck {
         // "Speaker 2, maybe Dana" is what the prompt calls a guess. The guess is
         // shown next to the statement, not as a part of it.
         let text = withoutBorrowedYear(
-            text.replacingOccurrences(of: #"(\bSpeaker \d+),? \(?maybe \p{Lu}\w*(?: \p{Lu}\w*)*\)?,?"#, with: "$1", options: .regularExpression), cited)
+            text.replacingOccurrences(of: #"(\b(?:Speaker \d+|Someone)),? \(?maybe \p{Lu}\w*(?: \p{Lu}\w*)*\)?,?"#, with: "$1", options: .regularExpression), cited)
         let tokens = SearchText.tokens(text).filter { !$0.joined }
         let words = tokens.map(\.text)
 

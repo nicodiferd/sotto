@@ -233,6 +233,14 @@ extension MeetingController {
             let key = freshKey(id)
             if cutOut(id, names[name].spots, as: key) { owner[key] = name }
         }
+        // What the user named during the call is no longer in doubt.
+        let settled = Set(segments.filter { line in
+            owner[line.speaker].map { (covered[line.id]?[$0] ?? 0) * 2 > (words[line.id]?.count ?? 1) } ?? false
+        }.map(\.id))
+        store.updateMeeting(id) {
+            let left = $0.details.unsure?.filter { !settled.contains($0) } ?? []
+            $0.details.unsure = left.isEmpty ? nil : left
+        }
         // Named before they were forgotten: the name stays, the voice is not learned.
         let forgotten = store.forgotten(since: meeting.createdAt).union(meeting.details.forgottenNames ?? [])
         let ownerGone = forgotten.contains(MeetingSegment.me) || store.ownerForgotten.map { $0 >= meeting.createdAt } == true

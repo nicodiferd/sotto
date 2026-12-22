@@ -639,6 +639,7 @@ enum VoiceTests {
             $0.details.recognized = ["s1"]
             $0.details.suggestions = ["s2": NameSuggestion(name: "Dana", reason: .voice)]
         }
+        store.updateMeeting(id) { $0.details.unsure = store.segments(of: id).last.map { [$0.id] } }
         model.meetings.setSpeakerName(id, speaker: "s4", name: "Priya")
         model.meetings.earlierOffer = EarlierOffer(
             meetingID: id, name: "Priya", places: [.init(meetingID: "a", speaker: "s1"), .init(meetingID: "b", speaker: "s2")])

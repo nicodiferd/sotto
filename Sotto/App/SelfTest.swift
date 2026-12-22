@@ -46,6 +46,11 @@ enum SelfTest {
     }
 
     static func run(model: AppModel) async -> Int32 {
+        if argument(after: "--only") == "names" {
+            await NameTests.run(model) { check($0, $1, $2) }
+            try? FileManager.default.removeItem(at: Paths.root)
+            return failures == 0 ? 0 : 1
+        }
         if CommandLine.arguments.contains("--voice-eval") {
             defer { try? FileManager.default.removeItem(at: Paths.root) }
             return await VoiceEvaluation.run(model: model)

@@ -285,7 +285,8 @@ struct PersonPage {
             if isHere || !done.isEmpty {
                 // Two voices can have the same name. Their lines come together.
                 var heard = Set<String>()
-                for voice in speakers where heard.insert(voice.name).inserted && (done.isEmpty ? keys.contains(voice.key) || voice.guess.map({ keys.contains(SearchText.nameKey($0)) }) ?? false : true) {
+                // A line that is only maybe theirs is no promise of theirs.
+                for voice in speakers where !voice.speaker.hasSuffix(MeetingSegment.maybe) && heard.insert(voice.name).inserted && (done.isEmpty ? keys.contains(voice.key) || voice.guess.map({ keys.contains(SearchText.nameKey($0)) }) ?? false : true) {
                     let id = names.person(named: voice.name)?.id
                     for (line, text) in core.spoken(in: key, by: voice.name) where isPromise(text) {
                         // What the notes already list for them is not said twice.

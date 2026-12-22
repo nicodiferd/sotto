@@ -83,6 +83,9 @@ struct Meeting: Identifiable, Hashable {
         /// Name keys forgotten before this meeting was finished, "me" for the
         /// owner. Kept here so that a crash does not bring a voice back.
         var forgottenNames: [String]?
+        /// Lines of a voice that was too short to judge and went to the one it
+        /// sounds most like. Shown as "Someone, maybe Dana" until the user says.
+        var unsure: [String]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
         /// Speech that could not be transcribed. The recording is kept for it.
@@ -141,6 +144,7 @@ struct Meeting: Identifiable, Hashable {
 
     /// The name shown for a speaker key.
     func name(for speaker: String) -> String {
+        if speaker.hasSuffix(MeetingSegment.maybe) { return SearchIndex.Person.someone }
         if let custom = details.speakerNames[speaker], !custom.isEmpty { return custom }
         switch speaker {
         case MeetingSegment.me: return "Me"
@@ -165,6 +169,8 @@ struct MeetingSegment: Identifiable, Hashable {
 
     static let me = "me"
     static let them = "them"
+    /// Ends the speaker of a line that is only maybe theirs: "s1?". Never saved, see `Meeting.marked`.
+    static let maybe = "?"
 
     let id: String
     let meetingID: String
@@ -198,6 +204,19 @@ extension Meeting {
         var segments: [String] { lines.map(\.id) }
     }
 
+    /// The lines with the uncertain ones under a speaker of their own, so that
+    /// they never count as something that person said. Everything that shows,
+    /// searches or shares a transcript goes through here.
+    func marked(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        guard let unsure = details.unsure.map(Set.init), !unsure.isEmpty else { return segments }
+        return segments.map { line in
+            guard unsure.contains(line.id), !line.speaker.hasSuffix(MeetingSegment.maybe) else { return line }
+            var line = line
+            line.speaker += MeetingSegment.maybe
+            return line
+        }
+    }
+
     static func turns(_ segments: [MeetingSegment]) -> [Turn] {
         var turns: [Turn] = []
         for segment in segments.spoken {
@@ -213,7 +232,7 @@ extension Meeting {
 
     /// Plain text for the clipboard and for the notes model: "Name: what they said".
     func transcript(_ segments: [MeetingSegment], timestamps: Bool = false) -> String {
-        Meeting.turns(segments).map { turn in
+        Meeting.turns(marked(segments)).map { turn in
             let stamp = timestamps ? "[\(formatClock(turn.start))] " : ""
             return "\(stamp)\(name(for: turn.speaker)): \(turn.text)"
         }
@@ -231,9 +250,9 @@ extension Meeting {
             speaker == MeetingSegment.me && !own.isEmpty && details.speakerNames[speaker] == nil
                 ? own : name(for: speaker)
         }
-        let turns = Meeting.turns(segments)
+        let turns = Meeting.turns(marked(segments))
         var people: [String] = []
-        for turn in turns where !people.contains(label(turn.speaker)) { people.append(label(turn.speaker)) }
+        for turn in turns where !turn.speaker.hasSuffix(MeetingSegment.maybe) && !people.contains(label(turn.speaker)) { people.append(label(turn.speaker)) }
         for person in details.people where !people.contains(person) { people.append(person) }
 
         var lines = ["# \(title)", ""]

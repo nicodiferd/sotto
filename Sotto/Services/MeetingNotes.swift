@@ -124,7 +124,7 @@ enum MeetingNotes {
     static func material(
         _ meeting: Meeting, _ segments: [MeetingSegment], terms: [VocabularyTerm], me: String = ""
     ) -> (transcript: String, people: [String]) {
-        let turns = Meeting.turns(segments)
+        let turns = Meeting.turns(meeting.marked(segments))
         let enabled = terms.filter(\.enabled)
         let own = me.trimmingCharacters(in: .whitespaces)
         func name(_ speaker: String) -> String {
@@ -133,7 +133,7 @@ enum MeetingNotes {
         }
         let lines = turns.map { "\(name($0.speaker)): \(VocabularyText.apply(enabled, to: $0.text))" }
         var people: [String] = []
-        for turn in turns {
+        for turn in turns where !turn.speaker.hasSuffix(MeetingSegment.maybe) {
             let name = name(turn.speaker)
             if !people.contains(name) { people.append(name) }
         }

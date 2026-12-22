@@ -80,6 +80,20 @@ Words on the wrong person:
 
 Meetings with the wrong number of people in the mixed situation: 5 of 18 to 1 of 18 (development), 8 of 16 to 3 of 16 (test). The price: in a long meeting, someone with less than 5 seconds of clear speech is folded into the voice they sound most like, up from 3. AMI has nobody who says that little, so this harm would not show here.
 
+### The mark for a few words
+
+A voice with too little clear speech to judge (under 5 seconds in a long meeting, or up to 15 when it does not sound like one person) goes to the voice it sounds most like. Those lines are shown as "Someone, maybe Dana". Counted on the 18 development meetings, the owner's voice known where possible, FluidAudio 0.18.5. A line counts as wrong when more than half of its words belong to somebody else than whoever says most under that name:
+
+| Situation | Lines marked | of them wrong | Words wrong without a mark |
+|---|---|---|---|
+| Call, headset | 197 of 8,990 (2.2%) | 45% | 2.3% |
+| Call on speakers | 84 of 8,783 (1.0%) | 55% | 2.6% |
+| Mixed | 443 of 9,335 (4.7%) | 62% | 2.2% |
+| Room, table or near mics | 0 | | 4.7%, 3.8% |
+| Met on a call, then in a room | 54 of 7,777 (0.7%) | 37% | 4.2% |
+
+So a mark is right about half the time, and most wrong words still carry none: they are mistakes about longer voices. The lines are counted after cutting, so a mark is often a word or two. The test meetings were not used.
+
 ## Live names
 
 `--voice-eval live` plays the development meetings against a clock: the recording is written a second at a time, lines arrive when they would be transcribed, and the time the live work takes counts. Release build, Apple M5 Pro, 18 meetings, the owner known from dictations and every second person met before.

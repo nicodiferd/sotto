@@ -91,7 +91,7 @@ struct VoicesCard: View {
 
     /// Something this voice said, long enough to tell who it is.
     private func sample(of key: String) -> String? {
-        let lines = segments.spoken.filter { $0.speaker == key }.map(\.text)
+        let lines = meeting.marked(segments).spoken.filter { $0.speaker == key }.map(\.text)
         return lines.first { $0.wordCount >= 8 } ?? lines.max { $0.count < $1.count }
     }
 }
@@ -347,6 +347,11 @@ struct SpeakerLabel: View {
                     if hasPage {
                         Button("Open \(pageName)") { navigation.openPerson(named: meeting.name(for: turn.speaker)) }
                     }
+                    if isUnsure {
+                        Section("Too few words to be sure") {
+                            Button("Yes, This Is \(meeting.name(for: voice))") { meetings.moveLines(meeting.id, turn.segments, to: voice) }
+                        }
+                    }
                     Section("This part was said by") {
                         people(turn.segments)
                         if turn.lines.count > 1 {
@@ -358,7 +363,7 @@ struct SpeakerLabel: View {
                             }
                         }
                     }
-                    Section("Everything by \(meeting.name(for: turn.speaker))") {
+                    if !isUnsure { Section("Everything by \(meeting.name(for: turn.speaker))") {
                         Button("Change Name…") { ask(.voice) }
                         if turn.speaker != MeetingSegment.me {
                             Button("Was Said by Me") { meetings.mergeVoices(meeting.id, turn.speaker, into: MeetingSegment.me) }
@@ -368,7 +373,7 @@ struct SpeakerLabel: View {
                                 meetings.mergeVoices(meeting.id, turn.speaker, into: other)
                             }
                         }
-                    }
+                    } }
                 } label: {
                     Text(meeting.name(for: turn.speaker))
                         .font(.subheadline.weight(.semibold))
@@ -395,7 +400,7 @@ struct SpeakerLabel: View {
             Button(meeting.name(for: other)) { meetings.moveLines(meeting.id, lines, to: other) }
         }
         // By name, not by key: the first voice at the microphone may have been named as somebody else.
-        if !speakers.contains(where: isMe) {
+        if !others.contains(where: isMe), !isMe(voice) {
             Button("Me") { meetings.moveLines(meeting.id, lines, to: nil, name: "me") }
         }
         Button("Someone Else…") { ask(.line, lines) }
@@ -432,7 +437,15 @@ struct SpeakerLabel: View {
     private var pageName: String {
         turn.speaker == MeetingSegment.me ? "Your Page" : "\(meeting.name(for: turn.speaker))\u{2019}s Page"
     }
-    private var others: [String] { speakers.filter { $0 != turn.speaker } }
+    /// The voice this went to, without the mark for a doubtful line.
+    private var voice: String { Self.voice(turn.speaker) }
+    private var isUnsure: Bool { voice != turn.speaker }
+    private static func voice(_ speaker: String) -> String {
+        speaker.hasSuffix(MeetingSegment.maybe) ? String(speaker.dropLast(MeetingSegment.maybe.count)) : speaker
+    }
+    private var others: [String] {
+        speakers.map(Self.voice).reduce(into: []) { if $1 != voice, !$0.contains($1) { $0.append($1) } }
+    }
 
     private func ask(_ what: Naming, _ lines: [String] = []) {
         asked = lines
@@ -475,6 +488,7 @@ extension NameSuggestion {
         case .introduced: return "Someone with this voice said: \u{201C}\(quote ?? name)\u{201D}"
         case .addressed: return "This voice answered after: \u{201C}\(quote ?? name)\u{201D}"
         case .lastOne: return "\(name) is the only person you expected who has no voice yet."
+        case .brief: return "Too few words to tell. This voice sounds most like \(name)."
         case .before: return "You called part of what this voice says \(name) before."
         }
     }

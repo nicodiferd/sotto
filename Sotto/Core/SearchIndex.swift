@@ -144,7 +144,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
     }
 
     static func source(_ meeting: Meeting, _ segments: [MeetingSegment]) -> SearchItem {
-        let spoken = segments.spoken
+        let spoken = meeting.marked(segments).spoken
         let people = meeting.details.people
         // Voices named without being listed as on the call: found, but shown where they are.
         var voices: [String] = []
@@ -165,7 +165,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
                 .init(id: segment.id, field: .spoken, text: segment.text, start: segment.start, speaker: segment.speaker))
             if names[segment.speaker] == nil {
                 names[segment.speaker] = meeting.name(for: segment.speaker)
-                if case .suggested(let guess) = meeting.nameSource(for: segment.speaker) { guesses[segment.speaker] = guess.name }
+                if case .suggested(let guess) = meeting.nameSource(for: segment.speaker), !Person(id: "", name: guess.name).isPlaceholder { guesses[segment.speaker] = guess.name }
             }
         }
         return SearchItem(
@@ -304,8 +304,11 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         var name: String
 
         /// "Speaker 2" is a different voice in every meeting, so it is no one to filter by.
+        /// Whoever said a line that is only maybe somebody's.
+        static let someone = "Someone"
+
         var isPlaceholder: Bool {
-            name == "Them" || name == "Others" || (name.hasPrefix("Speaker ") && name.dropFirst(8).allSatisfy(\.isNumber))
+            name == Self.someone || name == "Them" || name == "Others" || (name.hasPrefix("Speaker ") && name.dropFirst(8).allSatisfy(\.isNumber))
         }
     }
 

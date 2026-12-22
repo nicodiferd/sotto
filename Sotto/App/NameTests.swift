@@ -18,6 +18,8 @@ enum NameTests {
         saved(bench, check)
         await live(bench, check)
         await again(bench, check)
+        await doubtful(bench, model, check)
+        await together(bench, model, check)
         bench.finish()
     }
 
@@ -476,6 +478,149 @@ enum NameTests {
         await meetings.recoverUnfinished()
         check("the other voice is not asked to be somebody with the same first name",
             bench.name(invited, 0) == "Ana" && bench.source(invited, bench.speaker(invited, 25)) == "unknown", bench.source(invited, bench.speaker(invited, 25)))
+        bench.finish()
+    }
+
+    // MARK: Too few words to judge
+
+    private static func doubtful(_ bench: Bench, _ model: AppModel, _ check: Check) async {
+        let (store, meetings) = (bench.store, bench.meetings)
+        let long = Array(repeating: "and then we went through the whole plan again", count: 8).joined(separator: " ")
+        // Somebody answers inside a line of Dana's and says one line of their own.
+        bench.hear(call: [(0, ana, [0..<100, 102..<300, 312..<400]), (1, ben, [100..<102, 305..<307])], seconds: 400)
+        let id = bench.meeting([
+            (MeetingSegment.them, .system, 0, 99, long),
+            (MeetingSegment.them, .system, 99, 105, "are you there yes fine now let us go"),
+            (MeetingSegment.them, .system, 110, 299, long),
+            (MeetingSegment.them, .system, 305, 307, "I will send the lanterns"),
+            (MeetingSegment.them, .system, 312, 399, long + " I will order the ropes."),
+        ], done: false)
+        let said = store.segments(of: id).map(\.text).joined(separator: " ")
+        await meetings.recoverUnfinished()
+        meetings.setSpeakerName(id, speaker: bench.speaker(id, 0), name: "Dana")
+        func unsure() -> [MeetingSegment] { store.segments(of: id).filter { bench.details(id).unsure?.contains($0.id) == true } }
+        func turns() -> [Meeting.Turn] { Meeting.turns(meetings.shown(store.meeting(id)!).segments) }
+        check("words of a voice too short to judge are marked, also inside a line",
+            unsure().count == 2 && unsure().allSatisfy { $0.text.wordCount <= 5 } && store.segments(of: id).map(\.text).joined(separator: " ") == said, "\(unsure().map(\.text))")
+        let doubt = turns().first { $0.text == "I will send the lanterns" }
+        check("they are shown as a guess, next to the name they went to", doubt.map { store.meeting(id)!.name(for: $0.speaker) } == "Someone" && bench.source(id, doubt?.speaker ?? "") == "maybe Dana", bench.source(id, doubt?.speaker ?? ""))
+        check("what is shared does not put them under a name",
+            meetings.markdown(id)?.contains("**Someone** [5:05]: I will send the lanterns") == true && meetings.markdown(id)?.contains("- People: Dana\n") == true, "")
+        func find(_ text: String, _ person: String? = nil) -> [SearchHit] { store.index.searchNow(text, filter: SearchFilter(person: person, source: .meeting), limit: .max).hits }
+        check("search shows them as a guess and not as theirs", find("lanterns", "dana").isEmpty && find("lanterns").first?.guess == "Dana" && find("lanterns").first?.speaker == "Someone", "")
+        func page() -> PersonPage {
+            let book = PeopleBook(terms: store.terms, ownName: "")
+            return store.index.pageNow(book.person(named: "Dana")!, book)
+        }
+        check("a promise among them is nobody's promise", page().tasks.count == 1 && page().tasks[0].text.contains("ropes"), "\(page().tasks.count)")
+        let material = MeetingNotes.material(store.meeting(id)!, store.segments(of: id), terms: [])
+        check("nor is it in the notes", material.transcript.contains("Someone: I will send the lanterns") && material.people == ["Dana"], "\(material.people)")
+        let evidence = await store.index.evidence(for: MeetingQuestion("What about the lanterns?", people: []), base: SearchFilter())
+        check("an answer from them is uncertain", evidence.lines.first { $0.text.contains("lanterns") }?.isUnnamed == true, "")
+
+        let line = unsure().last!.id
+        meetings.moveLines(id, [line], to: bench.speaker(id, 0))
+        check("saying that it was them settles it", unsure().count == 1 && find("lanterns", "dana").count == 1 && page().tasks.count == 2, "")
+        meetings.undoCorrection(id)
+        check("which can be undone", unsure().count == 2 && find("lanterns", "dana").isEmpty, "")
+        meetings.moveLines(id, [line], to: nil, name: "Gil")
+        check("and so does giving it to somebody else", unsure().count == 1 && find("lanterns", "gil").count == 1, "")
+        meetings.mergeVoices(id, bench.speaker(id, 0), into: MeetingSegment.me)
+        check("naming the voice says nothing about them", unsure().count == 1 && bench.details(id).markedMine?.contains(unsure()[0].id) == false, "")
+        try? store.reload()
+        check("the mark is kept", unsure().count == 1, "")
+        bench.finish()
+
+        // The same voice, named during the call: no doubt left.
+        bench.hear(call: [(0, ana, [0..<100, 102..<300, 312..<400]), (1, ben, [100..<102, 305..<307])], seconds: 400)
+        let named = bench.meeting([(MeetingSegment.them, .system, 0, 99, long), (MeetingSegment.them, .system, 110, 299, long), (MeetingSegment.them, .system, 305, 307, "I will send the lanterns")], done: false)
+        store.updateMeeting(named) { $0.details.liveNames = [.init(name: "Gil", isMe: false, spots: [.init(track: 1, start: 305, end: 307)])] }
+        await meetings.recoverUnfinished()
+        check("a voice named during the call carries no mark", bench.name(named, 305) == "Gil" && bench.details(named).unsure == nil, "")
+        bench.finish()
+    }
+
+    // MARK: Recordings, files and names together
+
+    private static func together(_ bench: Bench, _ model: AppModel, _ check: Check) async {
+        let (store, meetings) = (bench.store, bench.meetings)
+        let folder = Paths.root.appendingPathComponent("vault", isDirectory: true)
+        let before = bench.settings.meetingExportFolderPath
+        bench.settings.meetingExportFolderPath = folder.path
+        defer {
+            bench.settings.meetingExportFolderPath = before
+            try? FileManager.default.removeItem(at: folder)
+        }
+        func files(_ id: String) -> [String] {
+            let day = String(store.meeting(id)?.markdownFileName.prefix(10) ?? "")
+            return ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(day) }
+        }
+        let old = bench.meeting(["s1": VoiceTests.voice(0, mix: 0.1)])
+        store.updateMeeting(old) { $0.createdAt = Date().addingTimeInterval(-5 * 86_400) }
+        let first = meetings.exportMarkdown(old)
+        let text = first.flatMap { try? Data(contentsOf: $0) }
+        let id = bench.meeting(["s1": ana])
+        meetings.setSpeakerName(id, speaker: "s1", name: "Jon")
+        meetings.acceptEarlier()
+        check("a name spread to an earlier meeting does not touch its file", bench.name(old, 0) == "Jon" && first.flatMap { try? Data(contentsOf: $0) } == text && files(old).count == 1, "\(files(old))")
+        meetings.setSpeakerName(id, speaker: "s1", name: "John")
+        check("a corrected name leaves one file", files(id).count == 1 && files(id)[0].contains("John"), "\(files(id))")
+        meetings.undoCorrection(id)
+        check("undoing it too", files(id).count == 1 && files(id)[0].contains("Jon."), "\(files(id))")
+        bench.hear(call: [(0, ana, [0..<20])])
+        await meetings.separateAgain(id)
+        check("and telling apart again", files(id).count == 1, "\(files(id))")
+        meetings.setSpeakerName(old, speaker: "s1", name: "Kim")
+        check("a name given there itself replaces that file", files(old).count == 1 && files(old)[0].contains("Kim"), "\(files(old))")
+        bench.finish()
+
+        // Forgotten while a recording with no text at all waits for its next try.
+        bench.teach("Priya", ana)
+        let waiting = bench.meeting([], done: false)
+        store.updateMeeting(waiting) {
+            $0.status = .failed
+            $0.details.people = ["Priya"]
+            $0.details.missed = [.init(track: 1, start: 0, end: 18)]
+        }
+        store.deleteTerms([bench.person("Priya")?.id ?? ""])
+        // As after a restart.
+        store.forgotten = [:]
+        let (segment, times) = VoiceTests.said(.system, 0, 18, "the line that failed at first and works now", meeting: waiting)
+        store.addSegment(segment)
+        store.saveWords(times, for: segment)
+        bench.hear(call: [(0, ana, [0..<20])])
+        await meetings.finish(waiting)
+        check("a voice forgotten while its recording waits is not learned when it is tried again",
+            store.meeting(waiting)?.status == .done && bench.name(waiting, 0) == "Priya" && bench.person("Priya") == nil && store.meeting(waiting)?.voiceKeys.isEmpty == true, "\(store.meeting(waiting)?.voiceKeys ?? [])")
+        bench.finish()
+
+        // Speech that only became text after the call says nothing against a name given during it.
+        let long = Array(repeating: "and then we went through the whole plan again", count: 4).joined(separator: " ")
+        bench.hear(call: [(0, ana, [0..<100])], seconds: 110)
+        let late = bench.meeting([(MeetingSegment.them, .system, 0, 10, "hello this is Gil from the workshop"), (MeetingSegment.them, .system, 12, 98, long)], done: false)
+        store.updateMeeting(late) {
+            $0.details.liveNames = [.init(name: "Gil", isMe: false, spots: [.init(track: 1, start: 0, end: 10)])]
+            $0.details.liveUntil = [1: 98]
+        }
+        meetings.lateSpots[late] = [.init(track: 1, start: 12, end: 98)]
+        await meetings.recoverUnfinished()
+        check("a line that was tried again goes to the voice it belongs to, with its name", bench.name(late, 12) == "Gil" && meetings.lateSpots[late] == nil, bench.name(late, 12))
+        bench.finish()
+
+        // A line added later to a voice whose print was forgotten.
+        let mine = bench.meeting([(MeetingSegment.me, .mic, 0, 18, "I talk at my own microphone today")], [MeetingSegment.me: Self.mine])
+        store.forgetOwnerVoice()
+        let known = Set(store.segments(of: mine).map(\.id))
+        let (more, words) = VoiceTests.said(.mic, 25, 43, "and this is what could not be transcribed", meeting: mine)
+        store.addSegment(more)
+        store.saveWords(words, for: more)
+        meetings.savedSource = { _, blank in
+            var source = blank
+            source.voices = VoiceTests.track(60, [(0, Self.mine, [0..<45])])
+            return source
+        }
+        await meetings.placeLines(mine, besides: known)
+        check("lines added later do not bring a forgotten print back", bench.name(mine, 25) == "Me" && store.meeting(mine)?.voiceKeys.isEmpty == true, "")
         bench.finish()
     }
 

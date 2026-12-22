@@ -14,6 +14,8 @@ struct NameSuggestion: Codable, Hashable {
         case lastOne
         /// The user gave this name to some of the same words before.
         case before
+        /// Too few words to judge the voice by: this is who it sounds most like.
+        case brief
 
         init(from decoder: Decoder) throws {
             self = Reason(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .voice
@@ -46,6 +48,9 @@ extension Meeting {
     }
 
     func nameSource(for speaker: String) -> NameSource {
+        if speaker.hasSuffix(MeetingSegment.maybe) {
+            return .suggested(NameSuggestion(name: name(for: String(speaker.dropLast(MeetingSegment.maybe.count))), reason: .brief))
+        }
         if !(details.speakerNames[speaker] ?? "").isEmpty {
             return details.recognized?.contains(speaker) == true ? .recognized : .given
         }

@@ -104,6 +104,8 @@ struct VoiceDecider {
         /// Several people share the microphone and the owner's voice is not
         /// known: the voices they can choose theirs from.
         var askMe: [String] = []
+        /// Lines whose voice was too short to judge.
+        var unsure: Set<String> = []
         /// The one of them that sounds most like the few dictations so far.
         var likelyMe: String?
     }
@@ -144,11 +146,14 @@ struct VoiceDecider {
 
         // 1. Who says each word, per source.
         var credits: [[String: [Int]]] = []
+        /// Which of those words come from a voice too short to judge.
+        var doubts: [[String: [Bool]]] = []
         var voices: [Heard] = []
         for (number, source) in sources.enumerated() {
             var credit = credit(source)
             let named = namedVoices(source, credit)
-            let folded = foldSmallVoices(source, credit, keeping: named)
+            let (folded, unsure) = foldSmallVoices(source, credit, keeping: named)
+            doubts.append(credit.mapValues { $0.map(unsure.contains) })
             for (id, list) in credit { credit[id] = list.map { folded[$0] ?? $0 } }
             credits.append(credit)
             var count: [Int: Int] = [:]
@@ -200,10 +205,19 @@ struct VoiceDecider {
         for (number, source) in sources.enumerated() {
             for segment in source.segments {
                 let list = credits[number][segment.id] ?? []
-                let speakers = list.map { voice in
-                    keys[group[voices.firstIndex { $0.source == number && $0.voice == voice }!]]!
+                let doubt = doubts[number][segment.id] ?? []
+                // A doubtful stretch is cut out too, so that the rest of the line is not in doubt.
+                let speakers = list.enumerated().map { index, voice in
+                    let place = voices.firstIndex { $0.source == number && $0.voice == voice }!
+                    return keys[group[place]]! + (doubt[index] ? MeetingSegment.maybe : "")
                 }
-                let pieces = Self.cut(segment, words: source.words[segment.id] ?? [], speakers: speakers)
+                let pieces = Self.cut(segment, words: source.words[segment.id] ?? [], speakers: speakers).map { piece in
+                    guard piece.segment.speaker.hasSuffix(MeetingSegment.maybe) else { return piece }
+                    var piece = piece
+                    piece.segment.speaker.removeLast(MeetingSegment.maybe.count)
+                    outcome.unsure.insert(piece.segment.id)
+                    return piece
+                }
                 if pieces.count > 1 { outcome.splits[segment.id] = pieces }
                 for piece in pieces {
                     outcome.labels[piece.segment.id] = (piece.segment.speaker, segment.echo)
@@ -288,7 +302,7 @@ struct VoiceDecider {
     /// voice with next to no clear speech joins the voice it sounds like most,
     /// or the one talking around it when there is nothing to compare.
     /// Someone the user named is not a scrap, however little they said.
-    private func foldSmallVoices(_ source: Source, _ credit: [String: [Int]], keeping kept: Set<Int>) -> [Int: Int] {
+    private func foldSmallVoices(_ source: Source, _ credit: [String: [Int]], keeping kept: Set<Int>) -> (folded: [Int: Int], unsure: Set<Int>) {
         var words: [Int: Int] = [:]
         for list in credit.values { for voice in list { words[voice, default: 0] += 1 } }
         let prints = source.voices.prints
@@ -298,6 +312,8 @@ struct VoiceDecider {
         let total = words.keys.reduce(0) { $0 + seconds($1) }
         let limit = max(tuning.leastSeconds, min(tuning.smallSeconds, total * 0.02))
         var folded: [Int: Int] = [:]
+        // Only joined because there was too little to tell.
+        var unsure = Set<Int>()
         let bySize = words.keys.sorted { (words[$0]!, $1) < (words[$1]!, $0) }
         for voice in bySize where !kept.contains(voice) && words.count - folded.count > 1 {
             let others = words.keys.filter { $0 != voice && folded[$0] == nil }
@@ -310,14 +326,21 @@ struct VoiceDecider {
             let small = seconds(voice) < limit
                 || (seconds(voice) < tuning.briefSeconds && VoiceTrack.steadiness(prints[voice]) < tuning.steady)
             if best.1 >= (small ? -1 : tuning.sameWithin) { folded[voice] = best.0 }
+            if small, best.1 < tuning.sameWithin { unsure.insert(voice) }
         }
         // Follow chains to the voice that stayed.
+        var final = folded
         for voice in folded.keys {
             var target = folded[voice]!
-            while let next = folded[target] { target = next }
-            folded[voice] = target
+            var isUnsure = unsure.contains(voice)
+            while let next = folded[target] {
+                isUnsure = isUnsure || unsure.contains(target)
+                target = next
+            }
+            final[voice] = target
+            if isUnsure { unsure.insert(voice) }
         }
-        return folded
+        return (final, unsure)
     }
 
     /// The voice behind each name the user gave during the call: the one that

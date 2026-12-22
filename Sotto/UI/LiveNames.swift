@@ -4,7 +4,7 @@ extension MeetingController {
     /// A meeting as the screen should show it: with live names while it runs
     /// and until the pass after it is done, as saved otherwise.
     func shown(_ meeting: Meeting) -> (meeting: Meeting, segments: [MeetingSegment], live: LiveNamer.View?) {
-        guard liveID == meeting.id, let view = liveView else { return (meeting, store.segments(of: meeting.id), nil) }
+        guard liveID == meeting.id, let view = liveView else { return (meeting, meeting.marked(store.segments(of: meeting.id)), nil) }
         var shown = meeting
         shown.details.speakerNames = view.names
         shown.details.recognized = view.names.keys.filter { !view.given.contains($0) && view.names[$0] != meeting.onlyTypedPerson }
