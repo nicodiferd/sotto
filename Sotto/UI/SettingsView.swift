@@ -337,7 +337,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Button("Choose…") { chooseMeetingFolder() }.disabled(Practice.isOn)
+                    Button("Choose…") { chooseMeetingFolder() }
                     if !settings.meetingExportFolderPath.isEmpty {
                         Button("Turn Off") { settings.meetingExportFolderPath = "" }
                     }
@@ -533,6 +533,8 @@ struct SettingsView: View {
     }
 
     private func chooseMeetingFolder() {
+        // The practice copy has one folder to choose, its own.
+        if Practice.isOn { return settings.meetingExportFolderPath = Paths.root.appendingPathComponent("markdown").path }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

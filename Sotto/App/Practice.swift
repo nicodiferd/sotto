@@ -55,7 +55,11 @@ enum Practice {
         settings.playSounds = false
         for choice in AppSettings.polishModels where modelFolder(choice.id) != nil { settings.markPolishModelDownloaded(choice.id) }
         model.models.speech = .ready
+        // Its recordings stay, so that voices can be told apart again.
+        settings.meetingAudioRetention = .forever
         if !has("--empty") { PracticeData.fill(model) }
+        // As at the first launch of 0.3.0, into the folder of this run.
+        model.backups.keepOlderHistory()
         model.models.boost = .ready
         model.models.boostedTerms = model.store.terms.count
         if !has("--no-model"), modelFolder(settings.polishModelID) != nil { Task { await model.loadPolishModel() } }
@@ -92,6 +96,7 @@ enum PracticeData {
         SelfTest.addPeopleMeetings(store)
         SelfTest.longMeeting(store)
         voices(store)
+        PracticeMeeting.addShed(to: model)
         longNames(store)
         dictations(store)
         store.saveTerms([

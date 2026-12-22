@@ -250,7 +250,9 @@ final class MeetingController: ObservableObject {
             while let self, self.activeID == id {
                 let time = Date().timeIntervalSince(now)
                 let talking = PracticeMeeting.lines.joined().first { $0.start <= time && time < $0.end }?.track
-                self.levels.mic = talking == .mic ? .random(in: 0.3...0.8) : 0.02
+                let isGone = PracticeMeeting.microphoneGone.contains(time)
+                if self.isMicrophoneDown != isGone { self.microphoneChanged(!isGone) }
+                self.levels.mic = isGone ? 0 : talking == .mic ? .random(in: 0.3...0.8) : 0.02
                 self.levels.system = talking == .system ? .random(in: 0.3...0.8) : 0
                 if talking == .system, !self.heardCall { self.heardCall = true }
                 // A line shows up a moment after it was said.

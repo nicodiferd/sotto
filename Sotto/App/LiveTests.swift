@@ -237,6 +237,32 @@ enum LiveTests {
             !meetings.isRecording && done?.status == .done && names.filter { $0 == "Me" }.count == 3 && names.filter { $0 == "Priya" }.count == 3, "\(names)")
         store.deleteMeeting(running)
         store.deleteTerms(Set(store.terms.filter { $0.text == "Priya" }.map(\.id)))
+
+        // The finished one with a stretch that failed.
+        let retention = model.settings.meetingAudioRetention
+        model.settings.meetingAudioRetention = .forever
+        let speech = model.models.speech
+        model.models.speech = .ready
+        PracticeMeeting.addShed(to: model)
+        let shed = PracticeMeeting.shedID
+        func who(_ start: Double) -> String { store.segments(of: shed).first { abs($0.start - start) < 0.1 }.map { store.meeting(shed)?.name(for: $0.speaker) ?? "" } ?? "none" }
+        await meetings.transcribeMissed(shed)
+        check("practice meeting: the first Try Again fails and keeps the recording",
+            who(35) == "none" && store.meeting(shed)?.details.missed?.count == 1 && store.meeting(shed)?.error != nil, who(35))
+        await meetings.transcribeMissed(shed)
+        check("practice meeting: the second one brings the line, under its voice",
+            who(35) == "Bram" && store.meeting(shed)?.details.missed == nil && store.meeting(shed)?.error == nil, who(35))
+        await wait { meetings.working[shed] == nil }
+        check("practice meeting: and can be told apart again", store.meeting(shed).map(meetings.canSeparateAgain) == true, "")
+        await meetings.separateAgain(shed)
+        check("practice meeting: telling apart again keeps the names and both guesses",
+            [who(0), who(10), who(23), who(57)] == ["Me", "Ilse", "Bram", "Ilse"] && store.meeting(shed)?.details.unsure?.count == 2,
+            "\([who(0), who(10), who(21), who(23), who(57)]), \(store.meeting(shed)?.details.unsure?.count ?? 0)")
+        store.deleteMeeting(shed)
+        meetings.savedSource = nil
+        meetings.savedTranscript = nil
+        model.settings.meetingAudioRetention = retention
+        model.models.speech = speech
         store.forgetOwnerVoice()
         meetings.corrections = [:]
         meetings.earlierOffer = nil
