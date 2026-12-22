@@ -84,13 +84,13 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
             }
             core.upsert(Self.source(item))
         }
-        for id in old.keys { core.remove("d:" + id) }
+        core.remove(old.keys.map { "d:" + $0 })
     }
 
     private func syncTerms(_ terms: [VocabularyTerm]) {
         var old = Dictionary(known.terms.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         for term in terms where old.removeValue(forKey: term.id) != term { core.upsert(Self.source(term)) }
-        for id in old.keys { core.remove("t:" + id) }
+        core.remove(old.keys.map { "t:" + $0 })
         core.setSpellings(terms.map { [$0.text] + $0.aliases })
     }
 
@@ -106,7 +106,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
             }
             core.upsert(Self.source(meeting, segments))
         }
-        for id in old.keys { core.remove("m:" + id) }
+        if !old.isEmpty { core.remove(old.keys.map { "m:" + $0 }) }
     }
 
     // MARK: What is searchable

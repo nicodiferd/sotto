@@ -103,8 +103,7 @@ enum SearchText {
             case .symbol:
                 endRun()
                 let start = i
-                i += length
-                while i < count, isSymbolTail(bytes, i) { i += classify(bytes, i).1 }
+                i = symbolEnd(bytes, i)
                 out.append(
                     Token(
                         text: String(decoding: bytes[start..<i], as: UTF8.self), start: start, end: i, chunk: chunk,
@@ -187,14 +186,32 @@ enum SearchText {
         }
     }
 
-    /// Variation selectors, joiners and skin tones belong to the emoji before them.
-    private static func isSymbolTail(_ bytes: UnsafeBufferPointer<UInt8>, _ i: Int) -> Bool {
-        guard bytes[i] >= 0x80 else { return false }
-        let (scalar, _) = decode(bytes, i)
-        switch scalar.properties.generalCategory {
-        case .otherSymbol, .modifierSymbol, .format, .nonspacingMark, .enclosingMark: return true
-        default: return false
+    /// The end of one symbol. An emoji can be several characters: with a skin
+    /// tone, joined to another one, or two letters that make a flag. Emoji
+    /// typed next to each other are separate words.
+    private static func symbolEnd(_ bytes: UnsafeBufferPointer<UInt8>, _ start: Int) -> Int {
+        func isFlagLetter(_ value: UInt32) -> Bool { (0x1F1E6...0x1F1FF).contains(value) }
+        let (first, length) = decode(bytes, start)
+        var i = start + length
+        var flag = isFlagLetter(first.value)
+        var afterJoiner = false
+        while i < bytes.count, bytes[i] >= 0x80 {
+            let (scalar, size) = decode(bytes, i)
+            switch scalar.value {
+            case 0x200D: afterJoiner = true
+            case 0xFE00...0xFE0F, 0x1F3FB...0x1F3FF, 0x20E3, 0xE0020...0xE007F: afterJoiner = false
+            default:
+                if afterJoiner, classify(bytes, i).0 == .symbol {
+                    afterJoiner = false
+                } else if flag, isFlagLetter(scalar.value) {
+                    flag = false
+                } else {
+                    return i
+                }
+            }
+            i += size
         }
+        return i
     }
 
     private static func decode(_ bytes: UnsafeBufferPointer<UInt8>, _ i: Int) -> (Unicode.Scalar, Int) {
@@ -239,13 +256,65 @@ enum SearchText {
             }
         }
         // A word made of nothing but invisible characters keeps them.
-        return changed && !out.isEmpty ? String(out) : plain
+        // One form for letters that can be written in one piece or in several, such as Korean.
+        return (changed && !out.isEmpty ? String(out) : plain).precomposedStringWithCanonicalMapping
     }
 
     /// A name without case, accents, spaces or punctuation, for comparing people.
     static func nameKey(_ name: String) -> String {
         let key = tokens(name).filter { !$0.joined }.map(\.text).joined()
         return key.isEmpty ? name : key
+    }
+
+    // MARK: Phrases
+
+    /// A second reading of the words from `at` on: "dont" for "don", "t".
+    struct Joint: Hashable {
+        var at: Int
+        var count: Int
+    }
+
+    /// The words in order, and the second readings with the words they cover.
+    static func layout(_ tokens: [Token]) -> (words: [Token], joined: [Token], joints: [Joint]) {
+        var words: [Token] = []
+        var joined: [Token] = []
+        var joints: [Joint] = []
+        for token in tokens {
+            guard token.joined else {
+                words.append(token)
+                continue
+            }
+            // A second reading comes right after the words it covers.
+            var at = words.count
+            while at > 0, words[at - 1].start >= token.start { at -= 1 }
+            joined.append(token)
+            joints.append(Joint(at: at, count: words.count - at))
+        }
+        return (words, joined, joints)
+    }
+
+    /// Every place where the parts of a phrase follow each other. A second
+    /// reading stands in for the words it covers, so "dont worry" is found in
+    /// "don't worry". `word` and `joint` say how well a part fits, 0 for not.
+    static func runs(
+        parts: Int, words: Int, joints: [Joint], word: (_ part: Int, _ position: Int) -> Int,
+        joint: (_ part: Int, _ joint: Int) -> Int
+    ) -> [(range: Range<Int>, quality: Int)] {
+        func follow(_ part: Int, _ position: Int) -> (end: Int, quality: Int)? {
+            if part == parts { return (position, 0) }
+            guard position < words else { return nil }
+            let quality = word(part, position)
+            if quality > 0, let rest = follow(part + 1, position + 1) { return (rest.end, rest.quality + quality) }
+            for index in joints.indices where joints[index].at == position && joints[index].count > 0 {
+                let quality = joint(part, index)
+                if quality > 0, let rest = follow(part + 1, position + joints[index].count) {
+                    return (rest.end, rest.quality + quality)
+                }
+            }
+            return nil
+        }
+        guard parts > 0 else { return [] }
+        return (0..<words).compactMap { start in follow(0, start).map { (start..<$0.end, $0.quality / parts) } }
     }
 
     // MARK: Near spellings

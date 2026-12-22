@@ -133,6 +133,47 @@ extension SelfTest {
         let (snippet, marks) = SearchCore.snippet(long, query: SearchQuery("needle"))
         check("a long text is shown around its match", snippet.count < 200 && marks.count == 1 && String(snippet[marks[0].range]) == "needle")
 
+        // One dictation per line, newest last, for the reading of words.
+        func finds(_ query: String, _ texts: [String]) -> [Int] {
+            let core = SearchCore()
+            for (index, text) in texts.enumerated() {
+                core.upsert(
+                    SearchItem(
+                        key: "d:\(index)", source: .dictation, date: day + Double(index), title: "",
+                        lines: [.init(id: "text", field: .text, text: text, speaker: "s")],
+                        speakers: ["s": index == 0 ? "Christopher" : "Ingrid"], context: index == 0 ? "Slack" : ""))
+            }
+            return core.search(SearchQuery(query)).hits.map { Int($0.itemID)! * ($0.near ? -1 : 1) }
+        }
+        check("an exact reading beats a close one", finds("e-mail", ["please e mail them", "please emal them"]) == [0, -1])
+        check("half a speaker's name is enough", finds("budget chris", ["the budget", "the budget"]) == [0])
+        check("phrases read joined words both ways",
+            finds("\"dont worry\"", ["don't worry", "worry dont"]) == [0] && finds("\"don't worry\"", ["dont worry"]) == [0]
+                && finds("\"1000 dollars\"", ["1,000 dollars"]) == [0] && finds("\"C++ code\"", ["C++ code", "C code"]) == [0])
+        check("one letter written in pieces is the same letter",
+            finds("\u{D55C}\u{AD6D}", ["\u{D55C}\u{AD6D}\u{C5B4}".decomposedStringWithCanonicalMapping]) == [0])
+        check("emoji next to each other are separate words",
+            finds("\u{1F44D}", ["great \u{1F600}\u{1F44D} yes"]) == [0] && finds("\u{1F600}", ["great \u{1F600}\u{1F44D} yes"]) == [0])
+        check("the app finds its dictations", finds("slack", ["lunch at noon", "lunch"]) == [0])
+        check("the order typed wins a tie", finds("budget review", ["budget review", "review budget review budget", "review the budget"]).first != 2)
+        let pauses = SearchCore()
+        pauses.upsert(
+            SearchItem(
+                key: "m:p", source: .meeting, date: day, title: "",
+                lines: [line("1", "we should go", 0, "s1"), line("2", "right", 4, "s1"), line("3", "now please", 6, "s1"), line("4", "no", 8, "s2")],
+                speakers: ["s1": "Dana", "s2": "Marek"]))
+        let cut = pauses.search(SearchQuery("\"go right now\"")).hits
+        check("a phrase over three lines is found", cut.map(\.line) == ["1"] && cut.first?.nearby == ["2", "3"] && cut.first?.highlights.count == 1)
+        let many = SearchCore()
+        for index in 0..<8_000 {
+            many.upsert(
+                SearchItem(
+                    key: "d:\(index)", source: .dictation, date: day, title: "",
+                    lines: [.init(id: "text", field: .text, text: "the same common words in every line number \(index)")]))
+        }
+        let time = SearchBench.milliseconds { many.remove((0..<8_000).map { "d:\($0)" }) }
+        check("deleting thousands is quick", many.isEmpty && time < 1_000, String(format: "%.0f ms", time))
+
         var recent: [SearchItem] = []
         for age in 0..<5 {
             recent.append(

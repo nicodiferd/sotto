@@ -60,7 +60,7 @@ struct SearchQuery: Hashable {
             // The last word may still be half typed.
             let open = isLast && !(piece.last?.isWhitespace ?? true)
             if index % 2 == 1 {
-                addPhrase(SearchText.tokens(piece).filter { !$0.joined }.map(\.text), open: open)
+                addPhrase(SearchText.layout(SearchText.tokens(piece)), open: open)
             } else {
                 addWords(piece, open: open)
             }
@@ -68,11 +68,27 @@ struct SearchQuery: Hashable {
         units = Array(units.prefix(Self.maxUnits))
     }
 
-    private mutating func addPhrase(_ words: [String], open: Bool) {
-        guard !words.isEmpty else { return }
-        var parts = words.map { Part(text: $0) }
-        if open { (parts[parts.count - 1].prefix, parts[parts.count - 1].open) = (true, true) }
-        units.append(Unit(alternatives: [Alternative(parts: parts)], quoted: true, key: words.joined()))
+    private mutating func addPhrase(
+        _ phrase: (words: [SearchText.Token], joined: [SearchText.Token], joints: [SearchText.Joint]), open: Bool
+    ) {
+        guard !phrase.words.isEmpty else { return }
+        func alternative(_ words: [String]) -> Alternative {
+            var parts = words.map { Part(text: $0) }
+            if open { (parts[parts.count - 1].prefix, parts[parts.count - 1].open) = (true, true) }
+            return Alternative(parts: parts)
+        }
+        let plain = phrase.words.map(\.text)
+        // "don't worry" is also "dont worry". "C++" is only ever "C++".
+        var joined = plain.map { [$0] }
+        var isMarked = false
+        for (token, joint) in zip(phrase.joined, phrase.joints) where joint.count > 0 {
+            for index in joint.at..<joint.at + joint.count { joined[index] = [] }
+            joined[joint.at] = [token.text]
+            if token.text.hasSuffix("+") || token.text.hasSuffix("#") { isMarked = true }
+        }
+        var alternatives = [alternative(joined.flatMap { $0 })]
+        if !phrase.joints.isEmpty, !isMarked { alternatives.append(alternative(plain)) }
+        units.append(Unit(alternatives: alternatives, quoted: true, key: plain.joined()))
     }
 
     private mutating func addWords(_ text: String, open: Bool) {
@@ -93,7 +109,8 @@ struct SearchQuery: Hashable {
     private mutating func add(words: [String], joined: [String], open: Bool) {
         guard let first = words.first else { return }
         func part(_ word: String, last: Bool) -> Part {
-            Part(text: word, prefix: (last && open) || word.count >= 3, open: last && open, inside: word.count >= 3)
+            Part(
+                text: word, prefix: (last && open) || word.count >= 3 || (word.count == 2 && word.utf8.count > 2), open: last && open, inside: word.count >= 3)
         }
         var alternatives: [Alternative] = []
         let marked = joined.first { $0.hasSuffix("+") || $0.hasSuffix("#") }
@@ -183,24 +200,23 @@ extension SearchQuery {
     func highlights(in text: String) -> [SearchHighlight] {
         guard !isEmpty, !text.isEmpty else { return [] }
         let tokens = SearchText.tokens(text)
-        let plain = tokens.filter { !$0.joined }
+        let (words, joined, joints) = SearchText.layout(tokens)
         var spans: [(start: Int, end: Int, near: Bool)] = []
         for unit in units {
             for alternative in unit.alternatives {
-                if alternative.parts.count == 1 {
-                    let part = alternative.parts[0]
+                let parts = alternative.parts
+                if parts.count == 1 {
                     for token in tokens {
-                        let match = part.matches(token.text)
+                        let match = parts[0].matches(token.text)
                         if match.quality > 0 { spans.append((token.start, token.end, match.near || alternative.near)) }
                     }
-                } else if plain.count >= alternative.parts.count {
-                    for start in 0...(plain.count - alternative.parts.count) {
-                        let fits = alternative.parts.indices.allSatisfy {
-                            alternative.parts[$0].matches(plain[start + $0].text).quality > 0
-                        }
-                        if fits {
-                            spans.append((plain[start].start, plain[start + alternative.parts.count - 1].end, alternative.near))
-                        }
+                } else {
+                    let runs = SearchText.runs(
+                        parts: parts.count, words: words.count, joints: joints,
+                        word: { parts[$0].matches(words[$1].text).quality },
+                        joint: { parts[$0].matches(joined[$1].text).quality })
+                    for run in runs {
+                        spans.append((words[run.range.lowerBound].start, words[run.range.upperBound - 1].end, alternative.near))
                     }
                 }
             }
