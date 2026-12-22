@@ -323,6 +323,7 @@ private struct TranscriptLines: View {
     var editable = false
 
     var body: some View {
+        let speakers = turns.reduce(into: [String]()) { if !$0.contains($1.speaker) { $0.append($1.speaker) } }
         LazyVStack(alignment: .leading, spacing: 14) {
             ForEach(turns) { turn in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -331,7 +332,7 @@ private struct TranscriptLines: View {
                         .foregroundStyle(.tertiary)
                         .frame(width: 44, alignment: .trailing)
                     VStack(alignment: .leading, spacing: 2) {
-                        SpeakerLabel(meeting: meeting, turn: turn, editable: editable)
+                        SpeakerLabel(meeting: meeting, turn: turn, speakers: speakers, editable: editable)
                         Text(turn.text)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -464,7 +465,7 @@ private struct MeetingDetail: View {
                 BlockTitle(title: "Transcript", caption: "Exactly what the speech model heard. Click a name to change who said it.") {
                     CopyButton(what: "transcript") { meeting.transcript(segments, timestamps: true) }
                 }
-                TranscriptLines(meeting: meeting, turns: turns, editable: meetings.working[meeting.id] == nil)
+                TranscriptLines(meeting: meeting, turns: turns, editable: meetings.canCorrect(meeting))
             }
         }
     }

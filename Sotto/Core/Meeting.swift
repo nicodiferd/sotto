@@ -37,6 +37,11 @@ struct Meeting: Identifiable, Hashable {
         /// The people came from the calendar and nobody checked them: a hint
         /// for who may be there, not enough to name a voice.
         var peopleFromCalendar: Bool?
+        /// People Sotto added to the list after naming a voice. Not typed, so
+        /// they say nothing about who the other voices are.
+        var addedPeople: [String]?
+        /// The user said a voice in here is theirs.
+        var saidMe: Bool?
     }
 
     let id: String
@@ -75,14 +80,24 @@ struct Meeting: Identifiable, Hashable {
             .filter { !$0.isEmpty }
     }
 
+    /// The people the user typed for this meeting.
+    var typedPeople: [String] {
+        guard details.peopleFromCalendar != true else { return [] }
+        let added = Set((details.addedPeople ?? []).map(VocabularyText.key))
+        return details.people.filter { !added.contains(VocabularyText.key($0)) }
+    }
+
+    /// With one name typed, a single other voice is that person.
+    var onlyTypedPerson: String? { typedPeople.count == 1 ? typedPeople[0] : nil }
+
     /// The name shown for a speaker key.
     func name(for speaker: String) -> String {
         if let custom = details.speakerNames[speaker], !custom.isEmpty { return custom }
         switch speaker {
         case MeetingSegment.me: return "Me"
         case MeetingSegment.them:
-            if details.people.count == 1 { return details.people[0] }
-            return details.people.isEmpty ? "Them" : "Others"
+            if let only = onlyTypedPerson { return only }
+            return typedPeople.count < 2 ? "Them" : "Others"
         default:
             if speaker.hasPrefix("s"), let number = Int(speaker.dropFirst()) { return "Speaker \(number)" }
             return speaker

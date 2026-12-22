@@ -7,15 +7,25 @@ extension VoiceEvaluation {
         var name: String
         var mic: String
         var call: String?
-        /// People the recordings of this situation contain, in addition to the owner.
+        /// Someone else shares the owner's microphone (`Entry.beside`).
+        var shared = false
+        /// Where people are first met, when that is another situation.
+        var learnMic: String?
+        var learnCall: String?
         static let all = [
             Situation(name: "call, headset", mic: "headset", call: "call"),
             Situation(name: "room, table mic", mic: "far-table", call: nil),
             Situation(name: "room, near mics", mic: "near-table", call: nil),
-            Situation(name: "mixed", mic: "pair", call: "call-two"),
+            Situation(name: "mixed", mic: "pair", call: "call-two", shared: true),
             Situation(name: "call on speakers", mic: "headset-leak", call: "call"),
+            Situation(name: "met on a call, then in a room", mic: "far-table", call: nil, learnMic: "headset", learnCall: "call"),
         ]
         var files: [String] { [mic, call].compactMap { $0 } }
+
+        func file(_ track: MeetingSegment.Track, first: Bool) -> String? {
+            if first, let learnMic { return track == .mic ? learnMic : learnCall }
+            return track == .mic ? mic : call
+        }
     }
 
     enum Variant: String, CaseIterable {
@@ -177,7 +187,7 @@ extension VoiceEvaluation {
         /// Share of the words shown as "Me" that someone else said, and of the owner's words not shown as "Me".
         var notMine = 0.0
         var missedMine = 0.0
-        /// Words hidden as an echo that are nowhere else in the transcript.
+        /// Words said at the microphone but hidden as an echo, of all words said there.
         var hidden = 0.0
         /// People met before and named right, named wrong, left unnamed.
         var known = (right: 0, wrong: 0, none: 0, asked: 0)
@@ -230,6 +240,14 @@ extension VoiceEvaluation {
         for entry in all { owners[entry.id] = await ownerVoice(entry, all: all, model: model) }
         say("owner known from dictations: \(owners.values.filter { $0.profile != nil }.count) of \(all.count) meetings")
 
+        let missing = all.flatMap { entry in
+            Set(Situation.all.flatMap(\.files)).flatMap { ["\($0).words", "\($0).heard"] }.map { cache(entry, $0) }
+                + Set(Situation.all.flatMap { [$0.call, $0.learnCall].compactMap { $0 } }).map { cache(entry, $0 + ".source") }
+        }.filter { !FileManager.default.fileExists(atPath: $0.path) }
+        guard missing.isEmpty else {
+            say("\(missing.count) recordings were not heard yet. Run --voice-eval listen first.")
+            return 1
+        }
         for situation in Situation.all where chosen == nil || situation.name.contains(chosen!) {
             say("\n\(situation.name)")
             say("method             words wrong (spread)    people wrong  not me / missed me   known: right wrong none (asked)   strangers: wrong none (asked)  wrong name words  hidden")
@@ -256,7 +274,7 @@ extension VoiceEvaluation {
         meetings.evidence = variant == .today ? .prints : VoiceDecider.Evidence(rawValue: variant.rawValue)!
         var running: Entry!
         meetings.savedSource = { _, blank in
-            guard let file = blank.track == .mic ? situation.mic : situation.call,
+            guard let file = situation.file(blank.track, first: isFirst(running, in: all)),
                 let heard = load(HeardFile.self, cache(running, file + ".heard"))
             else { return nil }
             var source = blank
@@ -265,7 +283,7 @@ extension VoiceEvaluation {
             return source
         }
         meetings.savedSourceVoices = { _, _ in
-            guard let file = situation.call, let heard = load(HeardBySource.self, cache(running, file + ".source")) else { return nil }
+            guard let file = situation.file(.system, first: isFirst(running, in: all)), let heard = load(HeardBySource.self, cache(running, file + ".source")) else { return nil }
             var voices = SourceSeparator.Voices()
             voices.spans = zip(heard.spans, heard.speakers).map { ($0[0], $0[1], $1) }
             voices.prints = heard.prints
@@ -283,8 +301,8 @@ extension VoiceEvaluation {
             guard (try? store.beginMeeting(id: id, micFile: id + ".mic.sjournal", systemFile: id + ".call.sjournal")) != nil,
                 let reference = try? words(entry)
             else { continue }
-            for (file, track) in [(Optional(situation.mic), MeetingSegment.Track.mic), (situation.call, .system)] {
-                guard let file, let chunks = load([HeardChunk].self, root.appendingPathComponent("cache/\(entry.id)/\(file).words.json"))
+            for track in [MeetingSegment.Track.mic, .system] {
+                guard let file = situation.file(track, first: isFirst(entry, in: all)), let chunks = load([HeardChunk].self, root.appendingPathComponent("cache/\(entry.id)/\(file).words.json"))
                 else { continue }
                 for (segment, times) in segments(chunks, meeting: id, track: track) {
                     store.addSegment(segment)
@@ -301,11 +319,12 @@ extension VoiceEvaluation {
                 say("WORDS LOST in \(entry.id)")
             }
 
-            let (result, speakers) = measure(store, id, entry, situation, reference, met: met, later: !isFirst(entry, in: all))
+            let (result, speakers, _) = measure(store, id, entry, situation, reference, met: met, later: !isFirst(entry, in: all))
             // Strangers and known people swap between the two folds.
-            let others = entry.people.filter { $0 != entry.owner }
+            let everyone = Set(all.filter { $0.group == entry.group }.flatMap(\.people)).sorted()
+            let others = everyone.filter { $0 != entry.owner && entry.people.contains($0) }
             if isFirst(entry, in: all) {
-                for (index, person) in others.enumerated() where index % 2 == fold {
+                for person in others where everyone.firstIndex(of: person)! % 2 == fold {
                     // Met here, whether or not the method managed to learn the voice.
                     met.insert(person)
                     guard let key = speakers[person], key != MeetingSegment.me else { continue }
@@ -326,59 +345,68 @@ extension VoiceEvaluation {
     private static func measure(
         _ store: Store, _ id: String, _ entry: Entry, _ situation: Situation, _ reference: [SpokenWord],
         met: Set<String>, later: Bool
-    ) -> (Result, [String: String]) {
+    ) -> (Result, [String: String], [String: String]) {
         let meeting = store.meeting(id)!
         let times = store.words(of: id)
         var result = Result(meeting: entry.id, group: entry.group)
-        var said: [(text: String, middle: Double, speaker: String)] = []
-        var echoes: [(text: String, middle: Double)] = []
+        var said: [(text: String, middle: Double, speaker: String, track: MeetingSegment.Track, echo: Bool)] = []
         for segment in store.segments(of: id) {
             for (text, time) in zip(WordTime.split(segment.text), times[segment.id] ?? []) {
                 let middle = segment.start + (time.start + time.end) / 2
-                if segment.echo { echoes.append((text, middle)) } else { said.append((text, middle, segment.speaker)) }
+                said.append((text, middle, segment.speaker, segment.track, segment.echo))
             }
         }
-        let truth = whoSaid(said.map { ($0.text, $0.middle) }, reference)
+        // Each source on its own: a call word that is also on the microphone
+        // was said once and heard twice, and showing it twice must count.
+        var truth = [String?](repeating: nil, count: said.count)
+        for track in [MeetingSegment.Track.mic, .system] {
+            let places = said.indices.filter { said[$0].track == track }
+            for (place, person) in zip(places, whoSaid(places.map { (said[$0].text, said[$0].middle) }, reference)) {
+                truth[place] = person
+            }
+        }
         var counts: [String: [String: Int]] = [:]
         var total = 0
         var wrongName = 0
         for (word, person) in zip(said, truth) {
-            guard let person else { continue }
+            guard let person, !word.echo else { continue }
             total += 1
             counts[word.speaker, default: [:]][person, default: 0] += 1
             let shown = word.speaker == MeetingSegment.me ? entry.owner : meeting.details.speakerNames[word.speaker]
             if let shown, shown != person { wrongName += 1 }
         }
-        guard total > 0 else { return (result, [:]) }
+        guard total > 0 else { return (result, [:], [:]) }
         let people = Array(Set(truth.compactMap { $0 })).sorted()
         result.wrong = 1 - Double(bestAssignment(counts, people: people)) / Double(total)
         result.realPeople = entry.people.count
-        result.heardPeople = Set(said.map(\.speaker)).count
+        result.heardPeople = Set(said.filter { !$0.echo }.map(\.speaker)).count
         result.wrongName = Double(wrongName) / Double(total)
         let me = counts[MeetingSegment.me] ?? [:]
         let shownMe = me.values.reduce(0, +)
         let mine = counts.values.reduce(0) { $0 + ($1[entry.owner] ?? 0) }
         result.notMine = shownMe == 0 ? 0 : 1 - Double(me[entry.owner] ?? 0) / Double(shownMe)
         result.missedMine = mine == 0 ? 0 : 1 - Double(me[entry.owner] ?? 0) / Double(mine)
-        if !echoes.isEmpty {
-            // A hidden word matters when it was really said on the microphone side and shows nowhere.
-            let both = whoSaid(said.map { ($0.text, $0.middle) } + echoes, reference)
-            let lost = both.dropFirst(said.count).filter { $0 == entry.owner }.count
-            result.hidden = Double(lost) / Double(max(1, mine + lost))
+        let here = Set([entry.owner] + (situation.shared ? [entry.beside] : []))
+        let atMicrophone = zip(said, truth).filter { $0.0.track == .mic && here.contains($0.1 ?? "") }
+        if situation.call != nil, !atMicrophone.isEmpty {
+            result.hidden = Double(atMicrophone.filter(\.0.echo).count) / Double(atMicrophone.count)
         }
 
         var speakers: [String: String] = [:]
+        // Where most of someone's words went, even when the voice is mostly someone else.
+        var shownIn: [String: String] = [:]
         for person in entry.people {
             let rows = counts.map { ($0.key, $0.value[person] ?? 0) }.filter { $0.1 > 0 }
             // A voice belongs to a person when it holds most of their words and they are most of it.
-            guard let best = rows.max(by: { ($0.1, $1.0) < ($1.1, $0.0) }),
-                counts[best.0]!.max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key == person
+            guard let best = rows.max(by: { ($0.1, $1.0) < ($1.1, $0.0) }) else { continue }
+            shownIn[person] = best.0
+            guard counts[best.0]!.max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key == person
             else { continue }
             speakers[person] = best.0
         }
-        guard later else { return (result, speakers) }
+        guard later else { return (result, speakers, shownIn) }
         for person in entry.people where person != entry.owner {
-            let key = speakers[person]
+            let key = shownIn[person]
             let shown = key.flatMap { $0 == MeetingSegment.me ? "me" : meeting.details.speakerNames[$0] }
             let asked = key.flatMap { meeting.details.suggestions?[$0]?.name }
             if met.contains(person) {
@@ -391,7 +419,7 @@ extension VoiceEvaluation {
                 if asked != nil { result.strangers.asked += 1 }
             }
         }
-        return (result, speakers)
+        return (result, speakers, shownIn)
     }
 
     private static func report(_ variant: Variant, _ results: [Result], meetings: Int, detail: Bool) {

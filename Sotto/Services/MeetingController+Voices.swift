@@ -1,14 +1,19 @@
 import Foundation
 
 /// One correction, with what it takes to undo it: who said each line, the
-/// names, and what the people involved sounded like before.
+/// names, and what this meeting had taught before. What other meetings or
+/// dictations teach in the meantime is left alone.
 struct VoiceCorrection {
     var title: String
     fileprivate var details: Meeting.Details
     fileprivate var labels: [String: (speaker: String, echo: Bool)]
-    fileprivate var people: [VocabularyTerm] = []
+    /// People the correction added to the meeting's list.
+    fileprivate var addedPeople: [String] = []
+    /// This meeting's hearings in each person's profile, by Directory id.
+    fileprivate var taught: [String: [VoiceSample]]
+    /// People the correction added to the Directory.
     fileprivate var added: Set<String> = []
-    fileprivate var owner: OwnerVoice
+    fileprivate var owner: [VoiceSample]
 }
 
 /// A voice that was just named also talks, unnamed, in earlier meetings.
@@ -71,8 +76,7 @@ extension MeetingController {
         decider.owner = store.ownerVoice.profile
         decider.people = store.terms.filter { $0.kind == .person && $0.enabled && $0.knowsVoice }
             .map { .init(id: $0.id, name: $0.text, profile: $0.voiceProfile) }
-        decider.typed = meeting.details.people
-        decider.typedByOwner = meeting.details.peopleFromCalendar != true
+        decider.typed = meeting.typedPeople
         decider.expected = Set((meeting.details.people + usualPeople(for: meeting)).map(VocabularyText.key))
         let ready = decider
         let all = sources
@@ -83,13 +87,17 @@ extension MeetingController {
 
     func apply(_ outcome: VoiceDecider.Outcome, to id: String) {
         guard store.splitSegments(id, outcome.splits) else { return }
+        // The voices are new, so an older correction has nothing left to go back to.
+        corrections[id] = nil
         store.relabelSegments(id, outcome.labels)
         store.updateMeeting(id) { meeting in
             meeting.details.heard = outcome.heard
             meeting.details.voices = nil
             meeting.details.meByVoice = outcome.meByVoice ? true : nil
             var sure: [String] = []
-            for (key, name) in outcome.names where (meeting.details.speakerNames[key] ?? "").isEmpty {
+            for (key, name) in outcome.names where (meeting.details.speakerNames[key] ?? "").isEmpty
+                && meeting.details.rejected?[key]?.contains(VocabularyText.key(name)) != true
+            {
                 meeting.details.speakerNames[key] = name
                 sure.append(key)
             }
@@ -106,6 +114,7 @@ extension MeetingController {
         let key = VocabularyText.key(name)
         guard !meeting.details.people.contains(where: { VocabularyText.key($0) == key }) else { return }
         meeting.details.people.append(name)
+        meeting.details.addedPeople = (meeting.details.addedPeople ?? []) + [name]
         if meeting.details.autoTitle {
             meeting.details.title = Meeting.title(with: meeting.details.people, at: meeting.createdAt)
         }
@@ -137,8 +146,9 @@ extension MeetingController {
         let guessed = Set(suggestions.values.map { VocabularyText.key($0.name) })
         let own = [settings.meetingName, "me"].map(VocabularyText.key)
 
+        let ends = Dictionary(segments.map { ($0.id, $0.end) }, uniquingKeysWith: max)
         let lines = Meeting.turns(segments).map { turn -> NameClues.Line in
-            let end = segments.filter { turn.segments.contains($0.id) }.map(\.end).max() ?? turn.start
+            let end = turn.segments.compactMap { ends[$0] }.max() ?? turn.start
             return .init(speaker: turn.speaker, start: turn.start, end: end, text: turn.text)
         }
         let known = meeting.details.people + usualPeople(for: meeting)
@@ -170,13 +180,18 @@ extension MeetingController {
     /// One name typed and one other voice: that voice is theirs. Not when it
     /// clearly sounds unlike what Sotto knows of that person.
     func teachOnlyPerson(_ id: String) {
-        guard let meeting = store.meeting(id), meeting.details.people.count == 1, meeting.details.peopleFromCalendar != true,
-            (meeting.details.speakerNames[MeetingSegment.them] ?? "").isEmpty
-        else { return }
+        guard let meeting = store.meeting(id), (meeting.details.speakerNames[MeetingSegment.them] ?? "").isEmpty else { return }
+        // Whoever was typed before does not keep this voice.
+        unlearn(meeting: id, speaker: MeetingSegment.them)
         let samples = meeting.voiceSamples(MeetingSegment.them)
         let others = Set(store.segments(of: id).spoken.map(\.speaker)).subtracting([MeetingSegment.me])
-        guard others == [MeetingSegment.them], !samples.isEmpty else { return }
-        teach(meeting.details.people[0], samples, meeting: id, speaker: MeetingSegment.them)
+        guard let name = meeting.onlyTypedPerson, others == [MeetingSegment.them], !samples.isEmpty else { return }
+        if let person = store.terms.first(where: { $0.key == VocabularyText.key(name) }),
+            let score = VoiceDecider.printScore(samples, person.voiceProfile), score < VoiceDecider.Tuning().different
+        {
+            return
+        }
+        teach(name, samples, meeting: id, speaker: MeetingSegment.them)
     }
 
     /// Remembers what a named person sounds like, on their Directory entry.
@@ -219,26 +234,29 @@ extension MeetingController {
 
     // MARK: Corrections
 
+    /// This meeting's part of every profile.
+    private func taught(by id: String) -> [String: [VoiceSample]] {
+        store.terms.reduce(into: [:]) { out, person in
+            let mine = person.profile?.samples.filter { $0.meetingID == id } ?? []
+            if !mine.isEmpty { out[person.id] = mine }
+        }
+    }
+
     /// Runs a change so that it can be undone.
     private func correcting(_ id: String, _ title: String, _ change: () -> Void) {
         guard let meeting = store.meeting(id) else { return }
         let labels = store.segments(of: id).map { ($0.id, (speaker: $0.speaker, echo: $0.echo)) }
-        let people = store.terms.filter { $0.kind == .person }
+        let known = Set(store.terms.map(\.id))
         var correction = VoiceCorrection(
             title: title, details: meeting.details, labels: Dictionary(labels, uniquingKeysWith: { a, _ in a }),
-            owner: store.ownerVoice)
+            taught: taught(by: id), owner: store.ownerVoice.samples.filter { $0.meetingID == id })
         change()
-        let before = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        for person in store.terms where person.kind == .person {
-            guard let old = before[person.id] else {
-                correction.added.insert(person.id)
-                continue
-            }
-            if old != person { correction.people.append(old) }
-        }
-        guard store.meeting(id)?.details != meeting.details
-            || store.segments(of: id).contains(where: { correction.labels[$0.id]?.speaker != $0.speaker })
+        guard let now = store.meeting(id),
+            now.details != meeting.details
+                || store.segments(of: id).contains(where: { correction.labels[$0.id]?.speaker != $0.speaker })
         else { return }
+        correction.added = Set(store.terms.map(\.id)).subtracting(known)
+        correction.addedPeople = now.details.people.filter { !meeting.details.people.contains($0) }
         corrections[id, default: []].append(correction)
         renameInNotes(id)
         exportMarkdown(id)
@@ -250,24 +268,46 @@ extension MeetingController {
         corrections[id] = stack.isEmpty ? nil : stack
         store.relabelSegments(id, last.labels)
         store.updateMeeting(id) {
-            var details = last.details
-            // Notes may have been written again since.
-            details.notes = $0.details.notes
-            details.notesModel = $0.details.notesModel
-            $0.details = details
+            // Only what is about voices: a title or notes written since stay.
+            $0.details.speakerNames = last.details.speakerNames
+            $0.details.recognized = last.details.recognized
+            $0.details.suggestions = last.details.suggestions
+            $0.details.rejected = last.details.rejected
+            $0.details.heard = last.details.heard
+            $0.details.voices = last.details.voices
+            $0.details.meByVoice = last.details.meByVoice
+            $0.details.saidMe = last.details.saidMe
+            $0.details.people.removeAll { last.addedPeople.contains($0) }
+            $0.details.addedPeople?.removeAll { last.addedPeople.contains($0) }
+            if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
         }
-        store.saveTerms(last.people.compactMap { old in
-            guard var now = store.terms.first(where: { $0.id == old.id }) else { return nil }
-            now.voice = old.voice
-            now.voiceCount = old.voiceCount
-            now.profile = old.profile
-            return now
+        // Everything this meeting taught goes back to what it was, also a line
+        // that was still being listened to when the correction was made.
+        store.saveTerms(store.terms.compactMap { person in
+            guard person.kind == .person else { return nil }
+            let before = last.taught[person.id] ?? []
+            let now = person.profile?.samples.filter { $0.meetingID == id } ?? []
+            guard before != now else { return nil }
+            var person = person
+            person.updateVoice { $0.samples = $0.samples.filter { $0.meetingID != id } + before }
+            return person
         })
-        store.deleteTerms(last.added, forgettingVoices: false)
-        if store.ownerVoice != last.owner { store.saveOwnerVoice(last.owner) }
+        // Someone the correction added goes again, unless they were used since.
+        store.deleteTerms(
+            Set(store.terms.filter {
+                last.added.contains($0.id) && !$0.knowsVoice && $0.aliases.isEmpty && $0.note.isEmpty && $0.source == .meetings
+            }.map(\.id)), forgettingVoices: false)
+        var owner = store.ownerVoice
+        owner.samples = owner.samples.filter { $0.meetingID != id } + last.owner
+        if owner != store.ownerVoice { store.saveOwnerVoice(owner) }
         if earlierOffer?.meetingID == id { earlierOffer = nil }
         renameInNotes(id)
         exportMarkdown(id)
+    }
+
+    /// True once a meeting's voices are settled and can be corrected.
+    func canCorrect(_ meeting: Meeting) -> Bool {
+        meeting.status == .done && !separating.contains(meeting.id)
     }
 
     func isOwnName(_ name: String) -> Bool {
@@ -345,6 +385,8 @@ extension MeetingController {
             var changes: [String: (speaker: String, echo: Bool)] = [:]
             for segment in segments { changes[segment.id] = (key, segment.echo) }
             store.relabelSegments(id, changes)
+            // What these lines taught about someone else no longer holds.
+            for segment in segments { unlearn(meeting: id, speaker: "\(segment.speaker)/\(segment.id)") }
             if speaker == nil, key != MeetingSegment.me, !trimmed.isEmpty {
                 store.updateMeeting(id) {
                     $0.details.speakerNames[key] = trimmed
@@ -421,6 +463,7 @@ extension MeetingController {
                 if $0.details.speakerNames[target] != nil { $0.details.suggestions?[target] = nil }
             }
             if target == MeetingSegment.me {
+                store.updateMeeting(id) { $0.details.saidMe = true }
                 var owner = store.ownerVoice
                 for sample in best where sample.seconds >= 2 { owner.add(sample) }
                 store.saveOwnerVoice(owner)
@@ -491,43 +534,73 @@ extension MeetingController {
     /// Tells the voices apart again from the kept recording. Names the user
     /// gave are carried over to the voice that says most of the same words.
     func separateAgain(_ id: String) async {
-        guard let meeting = store.meeting(id), canSeparateAgain(meeting) else { return }
+        guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return }
+        separating.insert(id)
         setWorking(id, "Telling voices apart")
-        defer { setWorking(id, nil) }
-        guard let outcome = await decideVoices(id), let now = store.meeting(id) else { return }
+        let done = await separateKept(id)
+        separating.remove(id)
+        setWorking(id, nil)
+        guard done else { return }
+        renameInNotes(id)
+        exportMarkdown(id)
+        backups.scheduleSoon()
+    }
 
-        var given: [String: String] = [:]
+    private func separateKept(_ id: String) async -> Bool {
+        guard let outcome = await decideVoices(id), let now = store.meeting(id) else { return false }
+        // Who said each piece before.
+        var before: [String: String] = [:]
         for segment in store.segments(of: id) {
-            guard let name = now.details.speakerNames[segment.speaker], !name.isEmpty,
-                now.details.recognized?.contains(segment.speaker) != true
-            else { continue }
-            for piece in outcome.splits[segment.id]?.map(\.segment.id) ?? [segment.id] { given[piece] = name }
+            for piece in outcome.splits[segment.id]?.map(\.segment.id) ?? [segment.id] { before[piece] = segment.speaker }
         }
-        for key in now.voiceKeys { unlearn(meeting: id, speaker: key) }
-        corrections[id] = nil
+        for key in now.voiceKeys where key != MeetingSegment.me { unlearn(meeting: id, speaker: key) }
         store.updateMeeting(id) {
             $0.details.speakerNames = [:]
             $0.details.recognized = nil
             $0.details.suggestions = nil
+            $0.details.rejected = nil
         }
         apply(outcome, to: id)
+
+        // What the user said about a voice goes to the voice that now says most of the same words.
         var votes: [String: [String: Int]] = [:]
         for segment in store.segments(of: id).spoken {
-            votes[segment.speaker, default: [:]][given[segment.id] ?? "", default: 0] += segment.text.wordCount
+            votes[segment.speaker, default: [:]][before[segment.id] ?? "", default: 0] += segment.text.wordCount
         }
-        for (key, names) in votes {
-            guard let best = names.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), !best.key.isEmpty,
-                best.value * 10 >= names.values.reduce(0, +) * 6
+        for (key, olds) in votes.sorted(by: { $0.key < $1.key }) {
+            guard let best = olds.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }),
+                best.value * 10 >= olds.values.reduce(0, +) * 6
             else { continue }
-            store.updateMeeting(id) {
-                $0.details.speakerNames[key] = best.key
-                $0.details.recognized?.removeAll { $0 == key }
-                $0.details.suggestions?[key] = nil
+            let old = best.key
+            if old == MeetingSegment.me, now.details.saidMe == true, key != MeetingSegment.me {
+                mergeVoices(id, key, into: MeetingSegment.me)
+                continue
             }
-            if let samples = store.meeting(id)?.voiceSamples(key) { teach(best.key, samples, meeting: id, speaker: key) }
+            let given = now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old]
+            store.updateMeeting(id) {
+                if let given, !given.isEmpty {
+                    $0.details.speakerNames[key] = given
+                    $0.details.recognized?.removeAll { $0 == key }
+                    $0.details.suggestions?[key] = nil
+                }
+                if let no = now.details.rejected?[old] {
+                    $0.details.rejected = ($0.details.rejected ?? [:]).merging([key: no]) { $0 + $1 }
+                    if let name = $0.details.suggestions?[key]?.name, no.contains(VocabularyText.key(name)) {
+                        $0.details.suggestions?[key] = nil
+                    }
+                    if let name = $0.details.speakerNames[key], $0.details.recognized?.contains(key) == true,
+                        no.contains(VocabularyText.key(name))
+                    {
+                        $0.details.speakerNames[key] = nil
+                        $0.details.recognized?.removeAll { $0 == key }
+                    }
+                }
+            }
+            if let given, !given.isEmpty, let samples = store.meeting(id)?.voiceSamples(key) {
+                teach(given, samples, meeting: id, speaker: key)
+            }
         }
-        renameInNotes(id)
-        exportMarkdown(id)
-        backups.scheduleSoon()
+        corrections[id] = nil
+        return true
     }
 }

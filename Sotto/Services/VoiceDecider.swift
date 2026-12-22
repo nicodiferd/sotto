@@ -15,6 +15,8 @@ struct VoiceDecider {
         var sure: Float = 0.68
         /// From here on it is worth asking.
         var maybe: Float = 0.5
+        /// Below this, with enough speech, two voices are different people.
+        var different: Float = 0.35
         /// The runner-up has to be this far behind.
         var lead: Float = 0.12
         /// Speech needed before a print can name anyone, in seconds.
@@ -94,8 +96,6 @@ struct VoiceDecider {
     var expected: Set<String> = []
     /// Names typed for this meeting only.
     var typed: [String] = []
-    /// False when they came from the calendar and nobody looked at them.
-    var typedByOwner = true
 
     // MARK: Deciding
 
@@ -204,9 +204,7 @@ struct VoiceDecider {
     /// A single other voice is shown under the one name typed for the
     /// meeting, unless Sotto knows that person and this is not them.
     private func contradictsTypedName(_ heard: [Heard]) -> Bool {
-        guard typed.count == 1 else { return false }
-        guard typedByOwner else { return true }
-        guard let person = people.first(where: { VocabularyText.key($0.name) == VocabularyText.key(typed[0]) })
+        guard typed.count == 1, let person = people.first(where: { VocabularyText.key($0.name) == VocabularyText.key(typed[0]) })
         else { return false }
         let samples = heard.compactMap { voice in
             voice.print.map { VoiceSample(print: $0, seconds: voice.seconds, source: .call) }
@@ -214,7 +212,7 @@ struct VoiceDecider {
         guard samples.reduce(0, { $0 + $1.seconds }) >= tuning.enough,
             let score = Self.printScore(samples, person.profile)
         else { return false }
-        return score < tuning.maybe - 0.15
+        return score < tuning.different
     }
 
     fileprivate func credit(_ source: Source) -> [String: [Int]] {
@@ -329,14 +327,19 @@ struct VoiceDecider {
             return (g, score + (onMicrophone(g) ? tuning.hint : -tuning.hint), own.reduce(0) { $0 + $1.seconds })
         }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }
         guard let best = scored.first else { return ([], false) }
-        let runnerUp = scored.dropFirst().first?.1 ?? -1
-        if best.1 >= tuning.sure || (best.1 >= tuning.maybe && best.1 - runnerUp >= tuning.lead) {
+        // Less than sure is enough only for the best of several voices, on the
+        // microphone, and well ahead of the others.
+        let runnerUp = scored.dropFirst().first?.1
+        if best.2 >= tuning.smallSeconds,
+            best.1 >= tuning.sure
+                || (best.1 >= tuning.maybe && onMicrophone(best.0) && best.1 - (runnerUp ?? best.1) >= tuning.lead)
+        {
             return ([best.0], true)
         }
         // Nobody sounds like the owner. A lone voice with too little speech to
         // tell is still theirs; one that clearly sounds different is not.
         if microphone.count == 1, let only = microphone.first, let entry = scored.first(where: { $0.0 == only }),
-            entry.2 < tuning.enough || entry.1 >= tuning.maybe - 0.15
+            entry.2 < tuning.enough || entry.1 >= tuning.different
         {
             return ([only], false)
         }

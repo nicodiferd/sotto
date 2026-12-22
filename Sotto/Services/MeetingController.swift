@@ -56,6 +56,10 @@ final class MeetingController: ObservableObject {
     @Published var corrections: [String: [VoiceCorrection]] = [:]
     /// Earlier meetings where a voice that was just named seems to talk too.
     @Published var earlierOffer: EarlierOffer?
+    /// Meetings whose voices are being told apart again right now.
+    @Published var separating = Set<String>()
+    /// Meetings that changed while their notes were being written.
+    private var staleNotes = Set<String>()
 
     private struct Job {
         let meetingID: String
@@ -80,6 +84,10 @@ final class MeetingController: ObservableObject {
         self.cleaner = cleaner
         self.backups = backups
         self.permissions = permissions
+        store.onForget = { [weak self] in
+            self?.corrections = [:]
+            self?.earlierOffer = nil
+        }
     }
 
     var isRecording: Bool { activeID != nil }
@@ -307,8 +315,16 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    /// Writes (or rewrites) the notes from the saved transcript.
+    /// Writes (or rewrites) the notes from the saved transcript, and again
+    /// when someone was renamed in the meantime.
     func writeNotes(_ id: String) async {
+        repeat {
+            staleNotes.remove(id)
+            await writeNotesOnce(id)
+        } while staleNotes.contains(id)
+    }
+
+    private func writeNotesOnce(_ id: String) async {
         guard let meeting = store.meeting(id) else { return }
         notesProblem[id] = nil
         guard models.polish == .ready else { return }
@@ -332,7 +348,11 @@ final class MeetingController: ObservableObject {
     }
 
     func rewriteNotes(_ id: String) {
-        guard working[id] == nil else { return }
+        guard working[id] == nil else {
+            staleNotes.insert(id)
+            return
+        }
+        working[id] = "Writing notes"
         Task {
             await writeNotes(id)
             working[id] = nil
@@ -363,6 +383,7 @@ final class MeetingController: ObservableObject {
             guard people != $0.details.people else { return }
             $0.details.people = people
             $0.details.peopleFromCalendar = nil
+            $0.details.addedPeople = nil
             if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
         }
         guard let meeting = store.meeting(id), meeting.details.people != before else { return }

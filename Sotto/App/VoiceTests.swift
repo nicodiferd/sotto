@@ -171,12 +171,16 @@ enum VoiceTests {
         check("a typed name is not given to a voice that is clearly someone else",
             notAna.labels.values.first?.speaker == "s1", "\(notAna.labels.values.map(\.speaker))")
 
-        decider.typed = ["Dana"]
-        decider.typedByOwner = false
-        check("a calendar attendee is a hint, not a name",
-            decider.decide([source(.system, track(40, [(0, cho, [0..<20])]), [said(.system, 0, 10, "good morning to all of you")])], meetingID: "m")
-                .labels.values.first?.speaker == "s1", "")
-        decider.typedByOwner = true
+        var invited = Meeting(id: "i", createdAt: Date())
+        invited.details.people = ["Dana"]
+        check("one typed name is the one other voice", invited.name(for: MeetingSegment.them) == "Dana", "")
+        invited.details.peopleFromCalendar = true
+        check("a calendar attendee is a hint, not a name", invited.name(for: MeetingSegment.them) == "Them", "")
+        let half = VoiceDecider(owner: profile(mine)).decide(
+            [source(.system, track(40, [(0, VoicePrints.normalized([0, 0, 0.95, 0.75]) + [Float](repeating: 0, count: 12), [0..<20])]), [
+                said(.system, 0, 10, "only somewhat like the owner")
+            ])], meetingID: "m")
+        check("a lone caller somewhat like me is not me", half.labels.values.first?.speaker == MeetingSegment.them, "")
 
         // A call on speakers.
         decider.typed = []
@@ -454,8 +458,41 @@ enum VoiceTests {
         meetings.mergeVoices(id, "s3", into: MeetingSegment.me)
         check("a voice can be marked as mine", !store.segments(of: id).contains { $0.speaker == "s3" } && !store.ownerVoice.samples.isEmpty, "")
 
-        for meeting in [id, earlier] { store.deleteMeeting(meeting) }
-        store.deleteTerms(Set(store.terms.filter { ["Noor", "Iris", "Tomas", "Pia"].contains($0.text) }.map(\.id)))
+        // Undo touches this correction only.
+        let second = meeting(["s1": voice(4)])
+        meetings.setSpeakerName(second, speaker: "s1", name: "Omar")
+        let third = meeting(["s1": voice(4, mix: 0.1)])
+        meetings.setSpeakerName(third, speaker: "s1", name: "Omar")
+        meetings.setTitle(second, "Planning")
+        meetings.undoCorrection(second)
+        check("undo keeps what other meetings taught, and a title typed since",
+            person("Omar")?.voiceProfile.samples.map(\.meetingID) == [third] && store.meeting(second)?.title == "Planning"
+                && store.meeting(second)?.details.speakerNames["s1"] == nil, "")
+        if let omar = person("Omar") { store.forgetVoices(of: [omar.id]) }
+        check("a forgotten voice cannot come back through undo", meetings.corrections.isEmpty, "")
+
+        // One name typed, corrected later; and a line that was someone else's.
+        let pair = meeting([MeetingSegment.them: voice(5)])
+        meetings.setPeople(pair, "Lena")
+        meetings.setPeople(pair, "Lars")
+        check("changing the one typed name moves the voice", person("Lena")?.knowsVoice != true && person("Lars")?.knowsVoice == true, "")
+        let theirs = store.segments(of: pair).first { $0.speaker == MeetingSegment.them }!
+        store.addSegment(said(.system, 60, 66, "and one more line here", meeting: pair).0)
+        meetings.moveLines(pair, [theirs.id], to: nil, name: "Carl")
+        check("moving one line does not rename the other person", store.meeting(pair)?.name(for: MeetingSegment.them) == "Lars", "")
+        store.updateMeeting(pair) {
+            $0.details.people = []
+            $0.details.addedPeople = nil
+            $0.details.speakerNames[MeetingSegment.them] = "Vera"
+            $0.details.recognized = [MeetingSegment.them]
+            $0.details.people = ["Vera"]
+            $0.details.addedPeople = ["Vera"]
+        }
+        meetings.setSpeakerName(pair, speaker: MeetingSegment.them, name: "")
+        check("a wrongly recognized name can be taken off", store.meeting(pair)?.name(for: MeetingSegment.them) == "Them", "")
+
+        for meeting in [id, earlier, second, third, pair] { store.deleteMeeting(meeting) }
+        store.deleteTerms(Set(store.terms.filter { ["Noor", "Iris", "Tomas", "Pia", "Omar", "Lena", "Lars", "Carl"].contains($0.text) }.map(\.id)))
         store.forgetOwnerVoice()
         meetings.corrections = [:]
         meetings.earlierOffer = nil

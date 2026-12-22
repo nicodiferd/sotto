@@ -43,6 +43,8 @@ final class Store: ObservableObject {
     @Published var meetingSegments: [String: [MeetingSegment]] = [:]
     /// What the owner's own voice sounds like (see `VoiceStore.swift`).
     @Published var ownerVoice = OwnerVoice()
+    /// Called when a voice is forgotten, so nothing in memory can bring it back.
+    var onForget: (() -> Void)?
 
     private(set) var db: SQLiteDB
     let vault: Vault

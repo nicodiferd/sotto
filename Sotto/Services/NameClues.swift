@@ -85,21 +85,23 @@ enum NameClues {
 
     /// "this is Dana", "my name is Dana", "I'm Dana", "Dana here", "Dana speaking".
     static func introduction(in text: String) -> String? {
-        let name = "(\\p{Lu}[\\p{L}'\u{2019}\\-]+)"
-        let patterns = [
-            "(?i:\\bmy name(?:'s|\u{2019}s| is)) \(name)",
-            "(?i:(?:^|[.,!?] ?|\\b(?:hi|hey|hello)[,.!]? ?(?:everyone|everybody|all|guys)?[,.!]? ?)(?:this is|it's|it\u{2019}s|i'm|i\u{2019}m|i am)) \(name)(?=[.,!?]|$| (?:here|from|and|speaking)\\b)",
-            "(?:^|[.!?] )\(name) (?i:here|speaking)(?=[.,!?]|$)",
-        ]
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+        for regex in introductions {
+            guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                 let range = Range(match.range(at: 1), in: text)
             else { continue }
             return String(text[range])
         }
         return nil
     }
+
+    private static let introductions: [NSRegularExpression] = {
+        let name = "(\\p{Lu}[\\p{L}'\u{2019}\\-]+)"
+        return [
+            "(?i:\\bmy name(?:'s|\u{2019}s| is)) \(name)",
+            "(?i:(?:^|[.,!?] ?|\\b(?:hi|hey|hello)[,.!]? ?(?:everyone|everybody|all|guys)?[,.!]? ?)(?:this is|it's|it\u{2019}s|i'm|i\u{2019}m|i am)) \(name)(?=[.,!?]|$| (?:here|from|and|speaking)\\b)",
+            "(?:^|[.!?] )\(name) (?i:here|speaking)(?=[.,!?]|$)",
+        ].compactMap { try? NSRegularExpression(pattern: $0) }
+    }()
 
     /// A known name used to hand someone the floor: at the start or the end of
     /// a question, or in "over to you, Dana".

@@ -48,7 +48,7 @@ extension Meeting {
             return details.recognized?.contains(speaker) == true ? .recognized : .given
         }
         if speaker == MeetingSegment.me { return details.meByVoice == true ? .recognized : .given }
-        if speaker == MeetingSegment.them, details.people.count == 1 { return .given }
+        if speaker == MeetingSegment.them, onlyTypedPerson != nil { return .given }
         if let suggestion = details.suggestions?[speaker] { return .suggested(suggestion) }
         return .unknown
     }
@@ -185,6 +185,7 @@ extension Store {
     func forgetOwnerVoice() {
         try? db.run("DELETE FROM owner_voice")
         ownerVoice = OwnerVoice()
+        onForget?()
         for meeting in meetings { dropPrints(meeting.id) { $0 == MeetingSegment.me } }
     }
 
@@ -192,6 +193,7 @@ extension Store {
     /// voices that carry their name in any meeting. Their names stay.
     func forgetVoices(of ids: Set<String>) {
         let people = terms.filter { ids.contains($0.id) }
+        if people.contains(where: { $0.kind == .person }) { onForget?() }
         saveTerms(people.filter(\.knowsVoice).map { person in
             var person = person
             person.updateVoice { $0.samples = [] }

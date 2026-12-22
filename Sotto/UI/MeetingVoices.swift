@@ -5,6 +5,7 @@ import SwiftUI
 struct VoicesCard: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var meetings: MeetingController
+    @EnvironmentObject private var settings: AppSettings
     let meeting: Meeting
     @State private var confirmAgain = false
 
@@ -54,6 +55,7 @@ struct VoicesCard: View {
                 }
             }
         }
+        .disabled(!meetings.canCorrect(meeting))
         .confirmationDialog("Tell the voices apart again?", isPresented: $confirmAgain) {
             Button("Tell Apart Again") { Task { await meetings.separateAgain(meeting.id) } }
         } message: {
@@ -63,7 +65,9 @@ struct VoicesCard: View {
 
     private var caption: String {
         if meeting.details.meByVoice != true, store.ownerVoice.profile == nil {
-            return "Sotto does not know your voice yet, so your microphone counts as you. It learns your voice as you dictate."
+            return settings.learnOwnVoice
+                ? "Sotto does not know your voice yet, so your microphone counts as you. It learns your voice as you dictate."
+                : "Sotto does not know your voice, so your microphone counts as you. Settings, Meetings can let it learn from your dictations."
         }
         return "Told apart by how they sound. A name you give is remembered for the next meeting."
     }
@@ -113,7 +117,8 @@ private struct VoiceRow: View {
                     .frame(width: 180)
                     .focused($focused)
                     .onAppear { text = given }
-                    .onChange(of: given) { _, new in if !focused { text = new } }
+                    // Undo, a merge or an accepted guess changes the name from outside.
+                    .onChange(of: given) { old, new in if !focused || text == old { text = new } }
                     .onChange(of: focused) { _, now in if !now { commit() } }
                     .onSubmit(commit)
                     .accessibilityLabel("Name for \(meeting.unnamed(speaker))")
@@ -179,7 +184,6 @@ private struct VoiceRow: View {
     private func commit() {
         guard text.trimmingCharacters(in: .whitespacesAndNewlines) != given else { return }
         meetings.setSpeakerName(meeting.id, speaker: speaker, name: text)
-        text = meeting.details.speakerNames[speaker] ?? text
     }
 }
 
@@ -259,10 +263,11 @@ private struct EarlierRow: View {
 /// The name above a turn in the transcript. In a finished meeting it is a
 /// menu: change who said this, or everything by this voice.
 struct SpeakerLabel: View {
-    @EnvironmentObject private var store: Store
     @EnvironmentObject private var meetings: MeetingController
     let meeting: Meeting
     let turn: Meeting.Turn
+    /// Everyone in the transcript.
+    let speakers: [String]
     let editable: Bool
     @State private var naming: Naming?
     @State private var name = ""
@@ -335,14 +340,7 @@ struct SpeakerLabel: View {
         }
     }
 
-    private var others: [String] {
-        var out: [String] = []
-        for segment in store.segments(of: meeting.id).spoken
-        where segment.speaker != turn.speaker && !out.contains(segment.speaker) {
-            out.append(segment.speaker)
-        }
-        return out
-    }
+    private var others: [String] { speakers.filter { $0 != turn.speaker } }
 
     private func ask(_ what: Naming) {
         name = what == .voice ? meeting.details.speakerNames[turn.speaker] ?? "" : ""
