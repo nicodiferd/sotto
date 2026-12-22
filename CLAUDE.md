@@ -1,6 +1,6 @@
 # Sotto
 
-Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md` is the user guide, `MASTER_PROMPT.md` the original spec and its non-negotiable guarantees (section 2). Remote: `nicodiferd/sotto` (private).
+Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md` is the user guide, `MASTER_PROMPT.md` the original spec and its non-negotiable guarantees (section 2). Remote: `nicodiferd/sotto` (public): no real names, transcripts, audio, home folder paths or secrets in anything committed.
 
 <!-- gstack:verify: xcodegen generate && xcodebuild -project Sotto.xcodeproj -scheme Sotto -configuration Debug -derivedDataPath build -destination 'platform=macOS,arch=arm64' -skipMacroValidation -skipPackagePluginValidation -quiet build && build/Build/Products/Debug/Sotto.app/Contents/MacOS/Sotto --selftest -->
 
@@ -9,6 +9,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Build with `xcodebuild` (command in the verify line above). `swift build` does not work (MLX needs the Metal toolchain). SourceKit "No such module" diagnostics in the editor are noise; trust the xcodebuild result.
 - `Sotto --selftest` runs on a throwaway folder and key. Extras: `--audio <file> --vocab "A,B"` (speech and dictionary boosting), `--polish` (cleanup model, about 3 GB, cached in `~/.cache/huggingface`), `--mine` (prints Learn suggestions from real Wispr Flow, Claude Code and project data), `--survey` (lists the software found on this Mac; with `--polish [--model id] [--packs "A,B"]` also builds word packs), `--snapshot <dir>` (renders tabs to PNG).
 - Meetings: `--selftest --meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"] [--polish]` runs files through the meeting pipeline. Live system audio capture cannot be self tested: it needs a real call. `Sotto --meetings [--notes|--transcript|--draft-notes]` reads the real history, read-only.
+- What must not get lost: `--selftest --only safety` runs just the checks in `SafetyTests.swift` (seconds), with `--snapshot <dir>` their screens too.
 - Search: `--selftest --search-snapshot <dir>` renders only the search screens; `--search-bench [300,10000,100000]` prints the A/B table (time it in a Release build, Debug is slower).
 - Questions: `--ask-bench tuning` while changing the prompt, retrieval or checks, `--ask-bench final` only for a number you report (never tune on it). Read the statements it prints: a pattern can call a false sentence right.
 - Who said what: `docs/voice-evaluation.md` (`--selftest --voice-eval listen|score --split validation`). Change a threshold in `VoiceDecider.Tuning` only with those numbers in hand, tuned on `validation`, never on `test`. `Sotto --meetings --compare-voices [id]` runs the old and new method on a kept recording, read-only.
@@ -27,6 +28,9 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Live names (`LiveSession`, `LiveNamer`, `LiveEar`) are on the side: they read the journals from disk and are never saved, except what the user answered (`Details.liveNames`, used once by `useLiveNames`). Nothing in the recording path may wait for them. If a step fails, `finishFollowing` returns nil and the whole recording is heard again.
 - With the owner's voice unknown and several voices at the microphone, nobody is "me" (`Details.askMe`). Do not guess.
 - A name from words, the calendar or who is left is only ever a `NameSuggestion`. `Store.splitSegments` refuses a cut that changes a word.
+- Speech that could not be transcribed goes into `Meeting.Details.missed`, and the recording stays while it is there. Never skip a stretch without that.
+- FluidAudio is pinned in `project.yml` to the version the voice numbers were measured with. A new version needs a new `score` run first.
+- Markdown copies: `exportMarkdown` only replaces or removes a file it wrote for that meeting and that nobody edited (`Meeting.Export`). Call `recognizeExport` before changing a meeting.
 - Meeting audio lives in `meetings/`, not `audio/`: the dictation sweep deletes anything in `audio/` that no dictation row points to.
 - Reading other apps' data (Wispr Flow `flow.sqlite`, `~/.claude`) is read-only. Do not leave copies of it on disk.
 

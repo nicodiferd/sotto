@@ -159,7 +159,7 @@ struct DictationDetail: View {
                 onDelete()
             }
         } message: {
-            Text("The text and any saved audio are removed from this Mac. Existing backups still contain it until they rotate out.")
+            Text("The text and any saved audio are removed from this Mac. \(AppModel.shared.backups.staysInBackups("it", since: item.createdAt))")
         }
     }
 

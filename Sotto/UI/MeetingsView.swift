@@ -307,8 +307,13 @@ struct LiveMeeting: View {
     }
 
     @ViewBuilder private var callAudioHelp: some View {
+        if meetings.isMicrophoneDown {
+            Label("Your microphone stopped, so what you say is not being recorded. Sotto keeps trying to start it again.", systemImage: "mic.slash")
+                .font(.callout)
+                .foregroundStyle(Theme.warning)
+        }
         if let problem = meetings.captureProblem {
-            Label("\(problem) Your microphone is still being recorded.", systemImage: "exclamationmark.triangle")
+            Label(meetings.isMicrophoneDown ? problem : "\(problem) Your microphone is still being recorded.", systemImage: "exclamationmark.triangle")
                 .font(.callout)
                 .foregroundStyle(Theme.warning)
         } else if let started = meetings.started, !meetings.heardCall {
@@ -450,8 +455,20 @@ struct MeetingDetail: View {
                     }
                     .foregroundStyle(.secondary)
                 }
-                if let error = meeting.error, meeting.status == .failed {
-                    Label(error, systemImage: "exclamationmark.triangle")
+                if let error = meeting.error, meeting.status.isFinished {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.warning)
+                        if meeting.details.missed != nil {
+                            Spacer()
+                            Button("Try Again") { Task { await meetings.transcribeMissed(meeting.id) } }
+                                .disabled(models.speech != .ready || meetings.working[meeting.id] != nil)
+                                .help(models.speech == .ready ? "Transcribes what is missing from the kept recording" : "Needs the speech model")
+                        }
+                    }
+                }
+                if let problem = meetings.exportProblem[meeting.id] {
+                    Label(problem, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(Theme.warning)
                 }
                 if !turns.isEmpty {
@@ -476,11 +493,11 @@ struct MeetingDetail: View {
         }
         .confirmationDialog("Delete this meeting?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
-                store.deleteMeeting(meeting.id)
+                meetings.delete(meeting.id)
                 onDelete()
             }
         } message: {
-            Text("The notes, the transcript and any saved audio are removed from this Mac. Existing backups still contain them until they rotate out.")
+            Text(meetings.deleteMessage(meeting))
         }
     }
 
@@ -507,6 +524,11 @@ struct MeetingDetail: View {
                             .help("Write the notes again, for example after naming the speakers")
                         CopyButton(what: "notes") { MeetingsView.plainNotes(text) }
                     }
+                    if !busy, let warning = notesWarning {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundStyle(Theme.warning)
+                    }
                     NotesText(notes: text, match: match)
                 }
             }
@@ -527,8 +549,15 @@ struct MeetingDetail: View {
         }
     }
 
+    /// Notes that are there, but not up to date.
+    private var notesWarning: String? {
+        if let problem = meetings.notesProblem[meeting.id] { return "\(problem) These are the ones from before." }
+        guard meeting.details.notesStale == true else { return nil }
+        return "Something changed since these were written. They are written again once the polish model is ready."
+    }
+
     private var notesHint: String {
-        if let problem = meetings.notesProblem[meeting.id] { return "Notes could not be written. \(problem)" }
+        if let problem = meetings.notesProblem[meeting.id] { return problem }
         if models.polish != .ready { return "Notes are written by the polish model. Load it under Settings, Cleanup." }
         return "A summary, decisions and action items, written on this Mac."
     }

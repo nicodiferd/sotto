@@ -179,8 +179,11 @@ extension MeetingController {
         // Words count as far as the live session had listened: whoever talks
         // on after a name was given is not that person just for being next.
         let last = names.flatMap(\.spots).map(\.end).max() ?? 0
+        let late = lateSpots[id] ?? []
         func counts(_ segment: MeetingSegment, _ middle: Double) -> Bool {
-            middle < last || segment.end <= (meeting.details.liveUntil?[segment.track.rawValue] ?? 0) + 0.01
+            // Tried again after the call: nobody could name it during the call.
+            guard !late.contains(where: { $0.track == segment.track.rawValue && $0.start - 0.05 <= middle && middle <= $0.end + 0.05 }) else { return false }
+            return middle < last || segment.end <= (meeting.details.liveUntil?[segment.track.rawValue] ?? 0) + 0.01
         }
         var votes: [Int: [String: Int]] = [:]
         var totals: [String: Int] = [:]

@@ -57,6 +57,7 @@ final class AppModel: ObservableObject {
         meetings = MeetingController(
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
             cleaner: cleaner, backups: backups, permissions: permissions, voices: voices)
+        backups.isBusy = { [weak controller, weak meetings] in controller?.phase.isBusy == true || meetings?.isBusy == true }
         meetings.isDictating = { [weak controller] in controller?.phase.isBusy ?? false }
         watcher = MeetingWatcher(meetings: meetings, dictation: controller, settings: settings)
         asker = AskController(store: store, models: models, settings: settings, model: cleaner, dictation: controller)
@@ -78,6 +79,7 @@ final class AppModel: ObservableObject {
     func boot() {
         // None of the below: it listens for keys, calls and the calendar.
         guard !Practice.isOn else { return Practice.start(self) }
+        backups.keepOlderHistory()
         Hotkeys.register(controller: controller)
         modifierHotkey = ModifierHotkey(controller: controller, settings: settings, permissions: permissions)
         permissions.startWatching()
@@ -98,7 +100,7 @@ final class AppModel: ObservableObject {
             await controller.recoverUnfinished()
             await syncVocabulary()
             await polish.value
-            await meetings.recoverUnfinished()
+            await recoverMeetings()
         }
         // Turning cleanup on or off, from Settings or the menu bar, loads or frees its model.
         cleanupWatch = settings.$cleanupEnabled.dropFirst().removeDuplicates()
@@ -122,6 +124,17 @@ final class AppModel: ObservableObject {
             }
     }
 
+    /// A meeting to finish, and no speech model to do it with.
+    private var isRecoveryWaiting = false
+
+    /// Finishes meetings a crash cut short. Without the speech model every
+    /// line would fail, so they wait until it is there.
+    func recoverMeetings() async {
+        isRecoveryWaiting = models.speech != .ready
+        guard !isRecoveryWaiting else { return }
+        await meetings.recoverUnfinished()
+    }
+
     // MARK: Models
 
     func loadSpeechModel() async {
@@ -135,6 +148,7 @@ final class AppModel: ObservableObject {
                 }
             }
             models.speech = .ready
+            if isRecoveryWaiting { Task { await recoverMeetings() } }
         } catch {
             models.speech = .failed(error.localizedDescription)
         }
@@ -155,6 +169,7 @@ final class AppModel: ObservableObject {
             }
             settings.markPolishModelDownloaded(id)
             models.polish = .ready
+            Task { await meetings.refreshStaleNotes() }
         } catch {
             models.polish = .failed(error.localizedDescription)
         }
@@ -230,12 +245,14 @@ final class AppModel: ObservableObject {
 
     // MARK: Destructive
 
-    /// Removes the history, all audio, all backups and the Keychain key, then quits.
+    /// Removes the history, all audio, all backups, the settings and the Keychain key, then quits.
+    /// Markdown copies stay: the dialog says where.
     func deleteEverything() {
         store.deleteAll()
         backups.deleteAll()
         try? FileManager.default.removeItem(at: Paths.root)
         Vault.deleteKeychainKey()
+        settings.deleteAll()
         NSApp.terminate(nil)
     }
 }

@@ -23,6 +23,14 @@ struct Meeting: Identifiable, Hashable {
         var spots: [Spot]
     }
 
+    /// A Markdown copy: where it is, and what was in it, to tell whether
+    /// anybody changed it since.
+    struct Export: Codable, Hashable {
+        var folder: String
+        var name: String
+        var digest: Data
+    }
+
     /// The text that is sealed as one blob. Nothing in here reaches disk in the clear.
     struct Details: Codable, Hashable {
         var title = ""
@@ -77,6 +85,12 @@ struct Meeting: Identifiable, Hashable {
         var forgottenNames: [String]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
+        /// Speech that could not be transcribed. The recording is kept for it.
+        var missed: [Spot]?
+        /// Something changed that the notes do not say yet, for example a name.
+        var notesStale: Bool?
+        /// The Markdown copy Sotto last wrote.
+        var exported: Export?
     }
 
     let id: String
@@ -238,11 +252,36 @@ extension Meeting {
     }
 
     /// "2026-12-11 Weekly sync.md": sorts by date and is safe as a file name.
-    var markdownFileName: String {
-        let day = createdAt.formatted(.iso8601.year().month().day())
+    var markdownFileName: String { markdownFileNames[0] }
+
+    /// What Sotto up to 0.2 called it: with the day in Greenwich, so an
+    /// evening in America got the next one. Only to find such a file again.
+    var oldMarkdownFileName: String { markdownStem(day: .gmt) + ".md" }
+
+    /// The same, and what to use when another file already has that name.
+    var markdownFileNames: [String] {
+        let time = createdAt.formatted(Date.VerbatimFormatStyle(
+            format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))-\(minute: .twoDigits)",
+            locale: Locale(identifier: "en_US_POSIX"), timeZone: .current, calendar: Calendar(identifier: .gregorian)))
+        let stem = markdownStem(day: .current)
+        return ["", " \(time)"].map { stem + $0 + ".md" } + (2...50).map { "\(stem) \(time) \($0).md" }
+    }
+
+    private func markdownStem(day zone: TimeZone) -> String {
+        let day = createdAt.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day())
         let safe = title.map { "/:\\?%*|\"<>".contains($0) ? "-" : $0 }
         let name = String(safe).trimmingCharacters(in: .whitespaces)
-        return "\(day) \(name.isEmpty ? "Meeting" : String(name.prefix(80))).md"
+        return "\(day) \(name.isEmpty ? "Meeting" : String(name.prefix(80)))"
+    }
+}
+
+extension Date {
+    /// For files other programs read: the time on this Mac, and how far that
+    /// is from UTC. "2026-12-22T17:30:00-08:00" keeps the day the user knows.
+    var exportStamp: String {
+        let format = ISO8601DateFormatter()
+        format.timeZone = .current
+        return format.string(from: self)
     }
 }
 

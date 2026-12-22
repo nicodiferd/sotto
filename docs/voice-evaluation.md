@@ -26,6 +26,8 @@ To compare the two methods on one of your own meetings, keep its recording (Sett
 
 `scripts/voice_eval_calibrate.py` prints where the limits in the code come from.
 
+The numbers below were measured with FluidAudio 0.18.5, which `project.yml` pins. Another version can hear voices differently: measure again before changing it.
+
 ## Results
 
 The 16 AMI test meetings, run once on 2026-12-22 after everything was tuned on the development meetings. 33 chances each to recognize someone met before and to leave a stranger unnamed. Lowest and highest meeting in brackets.

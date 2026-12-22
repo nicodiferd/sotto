@@ -56,6 +56,12 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: Paths.root)
             return failures == 0 ? 0 : 1
         }
+        if argument(after: "--only") == "safety" {
+            await SafetyTests.run(model) { check($0, $1, $2) }
+            if let folder = argument(after: "--snapshot") { await SafetyTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
+            try? FileManager.default.removeItem(at: Paths.root)
+            return failures == 0 ? 0 : 1
+        }
         check("practice mode is only for the copy", !Practice.isOn && !Practice.isPractice("app.sotto.Sotto") && !Practice.isPractice(nil) && Practice.isPractice("app.sotto.practice"))
         vaultChecks(model.vault)
         storeChecks(model)
@@ -77,6 +83,7 @@ enum SelfTest {
         await askChecks(model)
         await combinedChecks(model)
         await personChecks(model)
+        await SafetyTests.run(model) { check($0, $1, $2) }
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
 
         if let path = argument(after: "--audio") {
@@ -896,6 +903,7 @@ enum SelfTest {
         let meetingID = sampleMeeting(model)
         await VoiceTests.snapshots(model, to: folder) { render($0, size: $1, to: $2) }
         await LiveTests.snapshots(model, to: folder)
+        await SafetyTests.snapshots(model, to: folder)
         for tab in [DashboardTab.meetings, .dictionary, .settings, .home] {
             render(AnyView(DashboardWindow.shared.makeRootView(tab: tab)), size: NSSize(width: 940, height: 640),
                 to: folder.appendingPathComponent("\(tab.rawValue).png"))

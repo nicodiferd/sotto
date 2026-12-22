@@ -27,6 +27,9 @@ final class Vault {
         self.key = key
     }
 
+    /// Bytes a sealed box adds to what is in it: the nonce and the tag.
+    static let overhead = 28
+
     // MARK: Seal and open
 
     /// Returns nonce + ciphertext + tag. `context` is authenticated but not stored,

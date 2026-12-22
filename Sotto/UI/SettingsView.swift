@@ -16,6 +16,7 @@ struct SettingsView: View {
     @EnvironmentObject private var navigation: DashboardNavigation
 
     @State private var launchAtLogin = !Practice.isOn && SMAppService.mainApp.status == .enabled
+    @State private var confirmDeleteOlder = false
     @State private var confirmDeleteAll = false
     @State private var confirmShowKey = false
     @State private var showKey = false
@@ -314,7 +315,7 @@ struct SettingsView: View {
                             settings.learnOwnVoice = false
                             store.forgetOwnerVoice()
                         }
-                        .help("Forgets your voice, and stops learning it from your dictations")
+                        .help("Stops learning from your dictations. " + BackupService.voiceStays)
                     }
                 }
             }
@@ -421,6 +422,24 @@ struct SettingsView: View {
                 }
                 if let target = restoreTarget {
                     Button("Restore This Snapshot") { restore(target) }
+                        .disabled(meetings.isBusy)
+                        .help(meetings.isBusy ? "Wait until the meeting is finished" : "Replaces the history with this snapshot")
+                }
+            }
+            if let older = backups.olderSnapshot {
+                LabeledContent {
+                    HStack {
+                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([older]) }
+                        Button("Delete…") { confirmDeleteOlder = true }
+                            .confirmationDialog("Delete the copy from before 3.0?", isPresented: $confirmDeleteOlder) {
+                                Button("Delete", role: .destructive) { backups.deleteOlderSnapshot() }
+                            } message: {
+                                Text("It is the only one, and what going back to 0.2.0 needs.")
+                            }
+                    }
+                } label: {
+                    Text("Copy from before 3.0")
+                    Text("Your history as the version before left it. It stays until you delete it.")
                 }
             }
             LabeledContent("Recovery key") {
@@ -449,7 +468,7 @@ struct SettingsView: View {
                 .confirmationDialog("Delete everything Sotto has stored?", isPresented: $confirmDeleteAll) {
                     Button("Delete Everything and Quit", role: .destructive) { model.deleteEverything() }
                 } message: {
-                    Text("This removes your history, saved audio, every backup snapshot and the encryption key. It cannot be undone.")
+                    Text(meetings.deleteAllMessage)
                 }
         } footer: {
             Text("\(store.items.count) dictations stored.")
@@ -551,14 +570,13 @@ struct SettingsView: View {
         panel.message = "This export is not encrypted."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let items = store.items.filter { !$0.unreadable && !$0.rawText.isEmpty }
-        let iso = ISO8601DateFormatter()
         do {
             let data: Data
             if json {
                 let rows = items.map { item -> [String: Any] in
                     var row: [String: Any] = [
                         "id": item.id,
-                        "createdAt": iso.string(from: item.createdAt),
+                        "createdAt": item.createdAt.exportStamp,
                         "durationSeconds": item.duration,
                         "original": item.rawText,
                     ]

@@ -104,6 +104,9 @@ final class AppSettings: ObservableObject {
     @Published var backupsEnabled: Bool { didSet { defaults.set(backupsEnabled, forKey: "backupsEnabled") } }
     @Published var backupFolderPath: String { didSet { defaults.set(backupFolderPath, forKey: "backupFolderPath") } }
     @Published var backupKeepCount: Int { didSet { defaults.set(backupKeepCount, forKey: "backupKeepCount") } }
+    /// Where the copy of the history from before 3.0 is. Empty when there was
+    /// nothing to keep or it was deleted, nil until that was looked at.
+    @Published var olderSnapshotPath: String? { didSet { defaults.set(olderSnapshotPath, forKey: "olderSnapshotPath") } }
     @Published var hasLaunchedBefore: Bool { didSet { defaults.set(hasLaunchedBefore, forKey: "hasLaunchedBefore") } }
     /// Pause Spotify and Apple Music while the microphone is open.
     @Published var pauseMediaWhileDictating: Bool {
@@ -172,6 +175,7 @@ final class AppSettings: ObservableObject {
         backupsEnabled = defaults.bool(forKey: "backupsEnabled")
         backupFolderPath = defaults.string(forKey: "backupFolderPath") ?? ""
         backupKeepCount = max(1, defaults.integer(forKey: "backupKeepCount"))
+        olderSnapshotPath = defaults.string(forKey: "olderSnapshotPath")
         hasLaunchedBefore = defaults.bool(forKey: "hasLaunchedBefore")
         pauseMediaWhileDictating = defaults.bool(forKey: "pauseMediaWhileDictating")
         vocabularyBoost = defaults.bool(forKey: "vocabularyBoost")
@@ -183,6 +187,13 @@ final class AppSettings: ObservableObject {
         meetingCalendarEnabled = defaults.bool(forKey: "meetingCalendarEnabled")
         meetingName = defaults.string(forKey: "meetingName")
             ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+    }
+
+    /// Forgets every preference, names and folders included. Only for Delete
+    /// Everything, which quits right after: what is in memory stays as it is.
+    func deleteAll() {
+        let domain: String? = Practice.isOn ? Practice.bundleID : AppModel.isSelfTest ? "app.sotto.selftest" : Bundle.main.bundleIdentifier
+        if let domain { defaults.removePersistentDomain(forName: domain) }
     }
 
     /// The retention that applies to meeting audio.

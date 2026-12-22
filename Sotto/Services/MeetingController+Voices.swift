@@ -328,6 +328,7 @@ extension MeetingController {
 
     /// Runs a change so that it can be undone.
     private func correcting(_ id: String, _ title: String, refresh: Bool = true, _ change: () -> Void) {
+        recognizeExport(id)
         guard let meeting = store.meeting(id) else { return }
         let labels = store.segments(of: id).map { ($0.id, (speaker: $0.speaker, echo: $0.echo)) }
         let known = Set(store.terms.map(\.id))
@@ -359,6 +360,7 @@ extension MeetingController {
     func undoCorrection(_ id: String) {
         guard var stack = corrections[id], let last = stack.popLast() else { return }
         corrections[id] = stack.isEmpty ? nil : stack
+        recognizeExport(id)
         store.relabelSegments(id, last.labels)
         store.updateMeeting(id) {
             // Only what is about voices: a title or notes written since stay.
@@ -586,8 +588,9 @@ extension MeetingController {
         let voices = self.voices
         let forgets = store.forgets
         let print = await Task.detached(priority: .utility) { () -> VoiceTrack.Print? in
-            guard let samples = try? AudioJournal.read(url: url, vault: vault) else { return nil }
-            return try? await voices.prints(samples, spans: [segment.start..<min(segment.end, segment.start + 10)]).first
+            // Only the line itself, however long the recording is.
+            guard let samples = try? AudioJournal.read(url: url, vault: vault, seconds: segment.start..<min(segment.end, segment.start + 10)) else { return nil }
+            return try? await voices.prints(samples, spans: [0..<Double(samples.count) / Double(AudioJournal.sampleRate)]).first
         }.value
         // Only if the correction still stands.
         guard let print, store.forgets == forgets, store.meeting(id)?.details.speakerNames[key] == name,
@@ -902,6 +905,7 @@ extension MeetingController {
     /// gave are carried over to the voice that says most of the same words.
     func separateAgain(_ id: String) async {
         guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return }
+        recognizeExport(id)
         separating.insert(id)
         setWorking(id, "Telling voices apart")
         let done = await separateKept(id)
@@ -911,6 +915,41 @@ extension MeetingController {
         renameInNotes(id)
         exportMarkdown(id)
         backups.scheduleSoon()
+    }
+
+    /// Gives lines that were added to a finished meeting to its voices. Who
+    /// said the lines in `known`, and every name, stays as it is.
+    func placeLines(_ id: String, besides known: Set<String>) async {
+        let forgets = store.forgets
+        guard let outcome = await decideVoices(id) else { return }
+        let segments = store.segments(of: id)
+        // Whose voice each one is, by the words that voice already has.
+        var votes: [String: [String: Int]] = [:]
+        for segment in segments.spoken where known.contains(segment.id) {
+            for piece in outcome.splits[segment.id]?.map(\.segment) ?? [segment] {
+                guard let voice = outcome.labels[piece.id]?.speaker else { continue }
+                votes[voice, default: [:]][segment.speaker, default: 0] += piece.text.wordCount
+            }
+        }
+        let new = Set(segments.map(\.id)).subtracting(known)
+        guard store.splitSegments(id, outcome.splits.filter { new.contains($0.key) }) else { return }
+        var keys = votes.compactMapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
+        for segment in store.segments(of: id) where !known.contains(segment.id) {
+            guard let label = outcome.labels[segment.id] else { continue }
+            if keys[label.speaker] == nil {
+                // Somebody who was not heard before.
+                let key = label.speaker == MeetingSegment.me ? label.speaker : freshKey(id)
+                keys[label.speaker] = key
+                store.updateMeeting(id) {
+                    // A voice that was forgotten, now or before, does not come back this way.
+                    guard store.forgets == forgets, $0.details.lostVoices?.contains(key) != true,
+                        let heard = outcome.heard[label.speaker], $0.details.heard?[key] == nil
+                    else { return }
+                    $0.details.heard = ($0.details.heard ?? [:]).merging([key: heard]) { old, _ in old }
+                }
+            }
+            store.relabelSegments(id, [segment.id: (keys[label.speaker]!, label.echo)])
+        }
     }
 
     /// Stands for "marked as mine" when counting who said the same words before.

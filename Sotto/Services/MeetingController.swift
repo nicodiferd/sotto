@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import CryptoKit
 import Foundation
 
 /// How loud each side of a running meeting is, from 0 to 1.
@@ -29,10 +30,14 @@ final class MeetingController: ObservableObject {
     @Published private(set) var heardCall = false
     /// Why the call audio is not being recorded, when it could not start.
     @Published private(set) var captureProblem: String?
+    /// The microphone stopped during the meeting and did not start again yet.
+    @Published private(set) var isMicrophoneDown = false
     /// What Sotto is doing to a meeting after it ended, by meeting id.
     @Published private(set) var working: [String: String] = [:]
     /// Why notes could not be written, by meeting id.
     @Published private(set) var notesProblem: [String: String] = [:]
+    /// Why the Markdown copy could not be saved, by meeting id.
+    @Published private(set) var exportProblem: [String: String] = [:]
     /// Shown once when a meeting could not start.
     @Published var startProblem: String?
 
@@ -110,6 +115,8 @@ final class MeetingController: ObservableObject {
     }
 
     var isRecording: Bool { activeID != nil }
+    /// Recording, or still busy with a meeting that ended.
+    var isBusy: Bool { isRecording || !working.isEmpty }
 
     func toggle() {
         if isRecording { stop() } else { start() }
@@ -182,7 +189,11 @@ final class MeetingController: ObservableObject {
             let kind = track.track
             track.onChunk = { chunk in continuation.yield(Job(meetingID: id, track: kind, chunk: chunk)) }
         }
-        capture.mic.onLevel = { [weak self] level in self?.levels.mic = level }
+        capture.mic.onLevel = { [weak self] level in
+            guard let self, !self.isMicrophoneDown else { return }
+            self.levels.mic = level
+        }
+        capture.onMicrophone = { [weak self] works in self?.microphoneChanged(works) }
         capture.system.onLevel = { [weak self] level in
             guard let self else { return }
             self.levels.system = level
@@ -202,15 +213,21 @@ final class MeetingController: ObservableObject {
         self.capture = capture
         jobs = continuation
         transcription = Task { [weak self] in
-            for await job in stream { await self?.transcribe(job) }
+            for await job in stream { _ = await self?.transcribe(job) }
         }
         captureProblem = capture.systemError
+        isMicrophoneDown = false
         heardCall = false
         levels.mic = 0
         levels.system = 0
         started = now
         activeID = id
         startLiveNames(id)
+    }
+
+    func microphoneChanged(_ works: Bool) {
+        isMicrophoneDown = !works
+        if !works { levels.mic = 0 }
     }
 
     /// The practice copy's meeting: made-up lines on a clock instead of a
@@ -260,6 +277,7 @@ final class MeetingController: ObservableObject {
         levels.mic = 0
         levels.system = 0
         captureProblem = nil
+        isMicrophoneDown = false
         if settings.playSounds { NSSound(named: "Pop")?.play() }
 
         store.updateMeeting(id) {
@@ -276,23 +294,144 @@ final class MeetingController: ObservableObject {
         }
     }
 
-    private func transcribe(_ job: Job) async {
+    /// False when the speech is still not saved as text. Then the meeting
+    /// remembers where it is, and keeps its recording.
+    private func transcribe(_ job: Job) async -> Bool {
         let heard: Transcriber.Heard
         if let saved = savedTranscript?(job.track, job.chunk.start) {
             heard = saved
         } else {
-            guard let fresh = try? await transcriber.hear(job.chunk.samples) else { return }
+            var fresh = try? await transcriber.hear(job.chunk.samples)
+            if fresh == nil { fresh = try? await transcriber.hear(job.chunk.samples) }
+            guard let fresh else {
+                miss(job)
+                return false
+            }
             heard = fresh
         }
-        guard !heard.text.isEmpty, store.meeting(job.meetingID) != nil else { return }
+        guard !heard.text.isEmpty, store.meeting(job.meetingID) != nil else { return true }
         let segment = MeetingSegment(
             id: UUID().uuidString, meetingID: job.meetingID, track: job.track,
             speaker: job.track == .mic ? MeetingSegment.me : MeetingSegment.them,
             start: job.chunk.start, end: job.chunk.end, text: heard.text)
-        guard store.addSegment(segment) else { return }
+        guard store.addSegment(segment) else {
+            miss(job)
+            return false
+        }
         store.saveWords(heard.words, for: segment)
+        saveMisses(job.meetingID)
         markRecentEchoes(segment)
         hintLive(segment, job.chunk.samples)
+        return true
+    }
+
+    /// Speech that only became text after the call, by meeting: the live names never saw it.
+    var lateSpots: [String: [Meeting.Spot]] = [:]
+
+    /// Speech that failed and could not even be noted down, for example on a full disk.
+    private var unsavedMisses: [String: [Meeting.Spot]] = [:]
+
+    private func miss(_ job: Job) {
+        unsavedMisses[job.meetingID, default: []].append(
+            Meeting.Spot(track: job.track.rawValue, start: job.chunk.start, end: job.chunk.end))
+        saveMisses(job.meetingID)
+    }
+
+    /// False while something that failed is only known in memory.
+    @discardableResult
+    private func saveMisses(_ id: String) -> Bool {
+        guard let spots = unsavedMisses[id], store.meeting(id) != nil else {
+            unsavedMisses[id] = nil
+            return true
+        }
+        store.updateMeeting(id) {
+            var missed = $0.details.missed ?? []
+            // One end may differ when a crash cut the recording short.
+            for spot in spots where !missed.contains(where: { Self.isSame($0, spot) }) { missed.append(spot) }
+            $0.details.missed = missed
+        }
+        let saved = store.meeting(id)?.details.missed ?? []
+        guard spots.allSatisfy({ spot in saved.contains { Self.isSame($0, spot) } }) else { return false }
+        unsavedMisses[id] = nil
+        return true
+    }
+
+    private static func isSame(_ one: Meeting.Spot, _ two: Meeting.Spot) -> Bool {
+        one.track == two.track && abs(one.start - two.start) < 0.05
+    }
+
+    /// Tries the speech that could not be transcribed again, from the
+    /// recording. True when some of it is not in the recording any more.
+    private func retryMissed(_ id: String) async -> Bool {
+        var isGone = false
+        for spot in store.meeting(id)?.details.missed ?? [] {
+            guard let meeting = store.meeting(id), let track = MeetingSegment.Track(rawValue: spot.track) else { continue }
+            let url = (track == .mic ? meeting.micFile : meeting.systemFile).map(Paths.meetingAudioFile)
+            // Sotto may have been killed right after the line was saved.
+            let isThere = store.segments(of: id).contains { $0.track == track && abs($0.start - spot.start) < 0.05 }
+            if !isThere {
+                if let url, FileManager.default.fileExists(atPath: url.path) {
+                    let vault = self.vault
+                    let samples = await Task.detached(priority: .userInitiated) {
+                        try? AudioJournal.read(url: url, vault: vault, seconds: spot.start..<spot.end)
+                    }.value
+                    // Unreadable is not the same as nothing there: it may be the wrong key.
+                    guard let samples else { continue }
+                    if samples.isEmpty {
+                        isGone = true
+                    } else if !(await transcribe(Job(meetingID: id, track: track, chunk: .init(start: spot.start, samples: samples)))) {
+                        continue
+                    } else {
+                        lateSpots[id, default: []].append(spot)
+                    }
+                } else {
+                    isGone = true
+                }
+            }
+            store.updateMeeting(id) {
+                $0.details.missed?.removeAll { Self.isSame($0, spot) }
+                if $0.details.missed?.isEmpty == true { $0.details.missed = nil }
+            }
+        }
+        return isGone
+    }
+
+    /// Transcribes what is missing from a finished meeting, when the user asks.
+    func transcribeMissed(_ id: String) async {
+        guard let meeting = store.meeting(id), meeting.status.isFinished, meeting.details.missed != nil,
+            working[id] == nil, models.speech == .ready
+        else { return }
+        working[id] = "Transcribing the rest"
+        // Nothing was done with a meeting that had no text at all, so it goes through everything.
+        guard meeting.status == .done else { return await finish(id, recovered: meeting.recovered) }
+        recognizeExport(id)
+        separating.insert(id)
+        defer { lateSpots[id] = nil }
+        let before = Set(store.segments(of: id).map(\.id))
+        let isGone = await retryMissed(id)
+        let hasMore = store.segments(of: id).contains { !before.contains($0.id) }
+        if hasMore {
+            markEchoes(id, among: store.segments(of: id))
+            await placeLines(id, besides: before)
+        }
+        separating.remove(id)
+        working[id] = nil
+        store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true, isGone: isGone) }
+        sweepAudio()
+        // Also when somebody was renamed in the meantime.
+        if hasMore || staleNotes.remove(id) != nil {
+            if store.meeting(id)?.details.notes == nil { rewriteNotes(id) } else { renameInNotes(id) }
+            exportMarkdown(id)
+            backups.scheduleSoon()
+        }
+    }
+
+    /// What to say about a meeting whose transcript is not complete.
+    private static func problem(_ meeting: Meeting, hasText: Bool, isGone: Bool = false) -> String? {
+        let what = hasText ? "Part of this meeting" : "This meeting"
+        if meeting.details.missed != nil { return "\(what) could not be transcribed. Its recording is kept so you can try again." }
+        if isGone { return "\(what) could not be transcribed, and its recording is no longer there." }
+        return hasText ? nil : "No speech was heard"
     }
 
     /// Only the last stretch of the call can have just come out of the speakers.
@@ -312,7 +451,14 @@ final class MeetingController: ObservableObject {
     // MARK: After the call
 
     func finish(_ id: String, recovered: Bool = false) async {
-        guard let meeting = store.meeting(id) else {
+        guard saveMisses(id) else {
+            // Not finished: the recording stays, and the next launch goes over it again.
+            working[id] = nil
+            endLiveNames(id)
+            return
+        }
+        let isGone = await retryMissed(id)
+        guard saveMisses(id), let meeting = store.meeting(id) else {
             // Deleted while its last lines were being written.
             working[id] = nil
             endLiveNames(id)
@@ -321,7 +467,7 @@ final class MeetingController: ObservableObject {
         let segments = store.segments(of: id)
 
         // A click by mistake is not a meeting.
-        if segments.isEmpty, meeting.duration < 10, !recovered {
+        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil, !isGone, meeting.status != .failed {
             working[id] = nil
             endLiveNames(id)
             store.deleteMeeting(id)
@@ -343,12 +489,13 @@ final class MeetingController: ObservableObject {
         }
 
         endLiveNames(id)
+        lateSpots[id] = nil
         store.updateMeeting(id) {
             $0.details.liveNames = nil
             $0.details.liveUntil = nil
             $0.details.forgottenNames = nil
             $0.status = segments.isEmpty ? .failed : .done
-            $0.error = segments.isEmpty ? "No speech was heard" : nil
+            $0.error = Self.problem($0, hasText: !segments.isEmpty, isGone: isGone)
             $0.sttModel = Transcriber.modelName
             if recovered { $0.recovered = true }
         }
@@ -368,22 +515,76 @@ final class MeetingController: ObservableObject {
     /// Keeps the Markdown copy in the folder chosen in Settings up to date.
     /// It is a plain file by the user's own choice; nothing is written when no
     /// folder is set.
+    ///
+    /// A meeting has one file, also after its title changed, and no file is
+    /// shared. Only a file Sotto wrote for this meeting is ever replaced or
+    /// removed, and only while it is as Sotto left it: once somebody edited
+    /// it, it is theirs, and the meeting gets a new one.
     @discardableResult
     func exportMarkdown(_ id: String) -> URL? {
         let path = settings.meetingExportFolderPath
-        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done,
+        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done, !meeting.unreadable,
             let text = markdown(id)
         else { return nil }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        let url = folder.appendingPathComponent(meeting.markdownFileName)
+        let data = Data(text.utf8)
+        let old = meeting.details.exported
+        let oldURL = old.map { URL(fileURLWithPath: $0.folder, isDirectory: true).appendingPathComponent($0.name) }
+        let isOurs = old != nil && !isTaken(old!, by: id) && oldURL.flatMap(Self.digest) == old!.digest
+        // The name it has stays when it still fits the title.
+        let names = meeting.markdownFileNames
+        let kept = old?.folder == path ? names.filter { $0 == old?.name } : []
+        let name = (kept + names).first { name in
+            if isTaken(.init(folder: path, name: name, digest: Data()), by: id) { return false }
+            let url = folder.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: url.path) { return true }
+            return (isOurs && old?.folder == path && old?.name.compare(name, options: .caseInsensitive) == .orderedSame) || Self.digest(url) == Self.digest(data)
+        }
         do {
+            guard let name else { throw SottoError.message("There are too many files with this name.") }
+            let url = folder.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try data.write(to: url, options: .atomic)
+            store.updateMeeting(id) { $0.details.exported = .init(folder: path, name: name, digest: Self.digest(data)) }
+            // Compared as files: another spelling of the same name is the file just written.
+            if isOurs, let oldURL, !Self.isSameFile(oldURL, url) { try? FileManager.default.removeItem(at: oldURL) }
+            exportProblem[id] = nil
             return url
         } catch {
-            notesProblem[id] = "The Markdown copy could not be saved: \(error.localizedDescription)"
+            exportProblem[id] = "The Markdown copy could not be saved. \(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// Sotto up to 0.2 did not note which file it wrote. Called before a
+    /// meeting changes: a file that says exactly what Sotto would write now is its own.
+    func recognizeExport(_ id: String) {
+        let path = settings.meetingExportFolderPath
+        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done, meeting.details.exported == nil,
+            let text = markdown(id)
+        else { return }
+        let digest = Self.digest(Data(text.utf8))
+        let found = [meeting.markdownFileName, meeting.oldMarkdownFileName].map { Meeting.Export(folder: path, name: $0, digest: digest) }
+            .first { !isTaken($0, by: id) && Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent($0.name)) == digest }
+        guard let export = found else { return }
+        store.updateMeeting(id) { $0.details.exported = export }
+    }
+
+    /// True when another meeting's copy has this name.
+    private func isTaken(_ export: Meeting.Export, by id: String) -> Bool {
+        store.meetings.contains {
+            $0.id != id && $0.details.exported?.folder == export.folder
+                && $0.details.exported?.name.compare(export.name, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
+    private static func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+    private static func digest(_ url: URL) -> Data? { (try? Data(contentsOf: url)).map(digest) }
+
+    private static func isSameFile(_ one: URL, _ two: URL) -> Bool {
+        func number(_ url: URL) -> Int? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? Int }
+        guard let first = number(one), let second = number(two) else { return true }
+        return first == second
     }
 
     /// Writes (or rewrites) the notes from the saved transcript, and again
@@ -398,10 +599,10 @@ final class MeetingController: ObservableObject {
     private func writeNotesOnce(_ id: String) async {
         guard let meeting = store.meeting(id) else { return }
         notesProblem[id] = nil
-        guard models.polish == .ready else { return }
+        guard models.polish == .ready else { return markNotesStale(id) }
         let material = MeetingNotes.material(
             meeting, store.segments(of: id), terms: store.terms, me: settings.meetingName)
-        guard material.transcript.wordCount >= 20 else { return }
+        guard material.transcript.wordCount >= 20 else { return store.updateMeeting(id) { $0.details.notesStale = nil } }
         let before = working[id]
         working[id] = "Writing notes"
         defer { working[id] = before == "Writing notes" ? nil : before }
@@ -412,9 +613,30 @@ final class MeetingController: ObservableObject {
             store.updateMeeting(id) {
                 $0.details.notes = notes
                 $0.details.notesModel = model
+                $0.details.notesStale = nil
             }
         } catch {
-            notesProblem[id] = error.localizedDescription
+            notesProblem[id] = "Notes could not be written. \(error.localizedDescription)"
+            markNotesStale(id)
+        }
+    }
+
+    /// Remembers that the notes have to be written again once that is possible.
+    private func markNotesStale(_ id: String) {
+        store.updateMeeting(id) { if $0.details.notes != nil { $0.details.notesStale = true } }
+    }
+
+    /// Writes notes again that could not be when a name changed. Runs once
+    /// the polish model is ready.
+    func refreshStaleNotes() async {
+        for id in store.meetings.filter({ $0.details.notesStale == true && $0.status == .done }).map(\.id) {
+            guard working[id] == nil, store.meeting(id)?.details.notesStale == true, models.polish == .ready else { continue }
+            recognizeExport(id)
+            working[id] = "Writing notes"
+            await writeNotes(id)
+            working[id] = nil
+            exportMarkdown(id)
+            backups.scheduleSoon()
         }
     }
 
@@ -423,6 +645,7 @@ final class MeetingController: ObservableObject {
             staleNotes.insert(id)
             return
         }
+        recognizeExport(id)
         working[id] = "Writing notes"
         Task {
             await writeNotes(id)
@@ -437,6 +660,8 @@ final class MeetingController: ObservableObject {
     // MARK: Details
 
     func setTitle(_ id: String, _ title: String) {
+        recognizeExport(id)
+        defer { exportMarkdown(id) }
         store.updateMeeting(id) {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != $0.title else { return }
@@ -449,6 +674,7 @@ final class MeetingController: ObservableObject {
     /// Takes "Chris, Dana". With one name, that person is the call audio.
     func setPeople(_ id: String, _ text: String) {
         let before = store.meeting(id)?.details.people
+        recognizeExport(id)
         store.updateMeeting(id) {
             let people = Meeting.parsePeople(text)
             guard people != $0.details.people else { return }
@@ -462,6 +688,7 @@ final class MeetingController: ObservableObject {
         corrections[id] = nil
         teachOnlyPerson(id)
         renameInNotes(id)
+        exportMarkdown(id)
     }
 
     /// Notes written before someone was named still say "Them". Once a
@@ -472,15 +699,55 @@ final class MeetingController: ObservableObject {
             staleNotes.insert(id)
             return
         }
-        guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil,
-            models.polish == .ready
-        else { return }
+        guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil else { return }
+        guard models.polish == .ready else { return markNotesStale(id) }
         rewriteNotes(id)
     }
 
     func copyTranscript(_ id: String) {
         guard let meeting = store.meeting(id) else { return }
         OutputService.copy(meeting.transcript(store.segments(of: id), timestamps: true))
+    }
+
+    // MARK: Deleting
+
+    /// Deletes a meeting, and what is only kept in memory to undo corrections in it.
+    func delete(_ id: String) {
+        corrections[id] = nil
+        notesProblem[id] = nil
+        exportProblem[id] = nil
+        if earlierOffer?.meetingID == id { earlierOffer = nil }
+        earlierOffer?.places.removeAll { $0.meetingID == id }
+        if earlierOffer?.places.isEmpty == true { earlierOffer = nil }
+        store.deleteMeeting(id)
+    }
+
+    /// Says what deleting a meeting does not remove.
+    func deleteMessage(_ meeting: Meeting) -> String {
+        var parts = [
+            "The notes, the transcript and any saved audio are deleted from Sotto.",
+            backups.staysInBackups("them", since: meeting.createdAt),
+        ]
+        if let copies = copiesStay(meeting.details.exported.map { [$0.folder] } ?? []) { parts.append(copies) }
+        let taught = store.ownerVoice.samples.contains { $0.meetingID == meeting.id }
+            || store.terms.contains { $0.profile?.samples.contains { $0.meetingID == meeting.id } == true }
+        if taught { parts.append("Voices you named here stay known. Forget Voice in the Directory removes one.") }
+        return parts.joined(separator: " ")
+    }
+
+    var deleteAllMessage: String {
+        let copies = copiesStay(store.meetings.compactMap(\.details.exported?.folder))
+        return (["This removes your history, saved audio, every backup snapshot, your settings and the encryption key."] + [copies].compactMap { $0 }
+            + ["It cannot be undone."]).joined(separator: " ")
+    }
+
+    /// Nil when no meeting is saved as Markdown.
+    private func copiesStay(_ used: [String]) -> String? {
+        var folders: [String] = []
+        for folder in used + [settings.meetingExportFolderPath] where !folder.isEmpty && !folders.contains(folder) { folders.append(folder) }
+        guard !folders.isEmpty else { return nil }
+        let names = folders.map { "\u{201C}\(($0 as NSString).abbreviatingWithTildeInPath)\u{201D}" }
+        return "Markdown copies in \(names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))) are not deleted. Anyone who can open that folder can read them."
     }
 
     // MARK: Crash recovery
@@ -490,26 +757,37 @@ final class MeetingController: ObservableObject {
     func recoverUnfinished() async {
         let unfinished = store.meetings.filter { !$0.status.isFinished && $0.id != activeID && !$0.unreadable }
         for meeting in unfinished where working[meeting.id] == nil {
+            // Recovered or deleted while an earlier one was being worked on.
+            guard store.meeting(meeting.id)?.status.isFinished == false else { continue }
             working[meeting.id] = "Recovering this meeting"
             var longest = 0.0
             var unreadableAudio = false
             for (track, file) in [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)] {
                 guard let file else { continue }
                 let url = Paths.meetingAudioFile(file)
-                guard let samples = try? AudioJournal.read(url: url, vault: vault), !samples.isEmpty else {
+                // Hours of audio, so not where the window and the shortcuts are answered.
+                let vault = self.vault
+                let read = await Task.detached(priority: .userInitiated) { () -> (count: Int, chunks: [SpeechSegmenter.Chunk])? in
+                    guard let samples = try? AudioJournal.read(url: url, vault: vault), !samples.isEmpty else { return nil }
+                    var segmenter = SpeechSegmenter()
+                    var chunks = segmenter.feed(samples)
+                    if let last = segmenter.flush() { chunks.append(last) }
+                    return (samples.count, chunks)
+                }.value
+                guard let read else {
                     let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
                     if size > 4096 { unreadableAudio = true }
                     continue
                 }
-                longest = max(longest, Double(samples.count) / Double(AudioJournal.sampleRate))
+                longest = max(longest, Double(read.count) / Double(AudioJournal.sampleRate))
                 // The cuts are the same as during the call, so anything that ends
                 // before the last saved segment was already transcribed.
                 let done = store.segments(of: meeting.id).filter { $0.track == track }.map(\.end).max() ?? 0
-                var segmenter = SpeechSegmenter()
-                var chunks = segmenter.feed(samples)
-                if let last = segmenter.flush() { chunks.append(last) }
-                for chunk in chunks where chunk.start >= done - 0.05 {
-                    await transcribe(Job(meetingID: meeting.id, track: track, chunk: chunk))
+                // What failed during the call gets its next try in `finish`.
+                let missed = (store.meeting(meeting.id)?.details.missed ?? []).filter { $0.track == track.rawValue }.map(\.start)
+                for chunk in read.chunks where chunk.start >= done - 0.05 && !missed.contains(where: { abs($0 - chunk.start) < 0.05 }) {
+                    guard store.meeting(meeting.id) != nil else { break }
+                    _ = await transcribe(Job(meetingID: meeting.id, track: track, chunk: chunk))
                 }
             }
             if unreadableAudio, store.segments(of: meeting.id).isEmpty {
@@ -538,27 +816,52 @@ final class MeetingController: ObservableObject {
         for meeting in store.meetings {
             let files = [meeting.micFile, meeting.systemFile].compactMap { $0 }
             guard !files.isEmpty else { continue }
+            // Its voices are being told apart from the recording right now.
+            guard !separating.contains(meeting.id) else {
+                referenced.formUnion(files)
+                continue
+            }
             let age = now.timeIntervalSince(meeting.createdAt)
             let remove: Bool
             switch (meeting.status, settings.meetingAudio) {
+            // Not all of it is text yet, so the recording is all there is.
+            case (.done, .untilTranscribed) where meeting.details.missed != nil,
+                (.failed, .untilTranscribed) where meeting.details.missed != nil: remove = false
+            case (.failed, .thirtyDays) where meeting.details.missed != nil: remove = age > 30 * 86_400
             case (.done, .untilTranscribed): remove = true
             case (.done, .thirtyDays): remove = age > 30 * 86_400
             case (.failed, .untilTranscribed), (.failed, .thirtyDays): remove = age > 7 * 86_400
             default: remove = false
             }
             if remove {
+                store.dropWords(of: meeting.id)
                 for file in files { try? FileManager.default.removeItem(at: Paths.meetingAudioFile(file)) }
                 store.updateMeeting(meeting.id) {
                     $0.micFile = nil
                     $0.systemFile = nil
+                    if $0.details.missed != nil {
+                        $0.details.missed = nil
+                        $0.error = "\($0.status == .done ? "Part of this meeting" : "This meeting") could not be transcribed, and its recording is no longer kept."
+                    }
                 }
             } else {
                 referenced.formUnion(files)
             }
         }
         let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: Paths.meetingAudioDir.path)) ?? []
+        // Recordings without a meeting: after a backup from before it was restored.
+        // The setting counts for them too, or going back again would find them gone.
         for name in onDisk where !referenced.contains(name) {
-            try? FileManager.default.removeItem(at: Paths.meetingAudioFile(name))
+            let url = Paths.meetingAudioFile(name)
+            switch settings.meetingAudio {
+            case .untilTranscribed, .thirtyDays:
+                // Like a failed recording: a week, in case the restore is undone.
+                let days: Double = settings.meetingAudio == .thirtyDays ? 30 : 7
+                let changed = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+                guard now.timeIntervalSince(changed ?? .distantPast) > days * 86_400 else { continue }
+            case .forever: continue
+            }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

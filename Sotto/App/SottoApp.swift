@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Whatever else was asked for: the copy only ever runs on made-up data.
         if Practice.isOn { return model.boot() }
         if LearnCommand.isRequested {
+            model.backups.keepOlderHistory()
             Task { exit(await LearnCommand.run(model: model)) }
             return
         }
