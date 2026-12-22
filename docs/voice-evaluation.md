@@ -24,6 +24,41 @@ nice $S --selftest --voice-eval score --split validation
 
 To compare the two methods on one of your own meetings, keep its recording (Settings, Meetings, Meeting recordings) and run `Sotto --meetings --compare-voices [id]`. It prints both side by side and saves nothing.
 
+`scripts/voice_eval_calibrate.py` prints where the limits in the code come from.
+
+## Results
+
+The 16 AMI test meetings, run once on 2026-12-22 after everything was tuned on the development meetings. 33 chances each to recognize someone met before and to leave a stranger unnamed. Lowest and highest meeting in brackets.
+
+**Words on the wrong person**
+
+| Situation | Up to 0.2 | By voice | By voice, the 12 meetings where your voice is known |
+|---|---|---|---|
+| Call, headset | 9.6% (2.9 to 19.0) | 2.1% (0.4 to 4.3) | 2.4% (0.4 to 4.3) |
+| Call on speakers | 11.7% (6.1 to 22.4) | 2.4% (0.6 to 4.6) | 2.6% (0.9 to 4.6) |
+| Room, table mic | 54.6% (10.6 to 68.6) | 17.5% (1.5 to 62.0) | 4.1% (1.5 to 7.7) |
+| Room, near mics | 54.5% (4.6 to 66.8) | 16.6% (0.8 to 61.6) | 3.6% (0.8 to 6.4) |
+| Mixed | 20.1% (4.3 to 35.7) | 5.8% (0.6 to 29.0) | 2.1% (0.6 to 4.2) |
+
+In four meetings there was not enough solo speech of the owner in another session to learn their voice (20 seconds over three clips), so Sotto fell back to "the microphone is me", which is wrong in a room. That is what a new user gets until a few dictations are in. The last column was split out after the run.
+
+**Names**, right / wrong / unnamed for people met before, and strangers wrongly named
+
+| Situation | Up to 0.2 | Voice prints | Cadence only | Prints and cadence |
+|---|---|---|---|---|
+| Call, headset | 23 / 0 / 10, 0 | 33 / 0 / 0, 0 | 23 / 4 / 6, 7 | 33 / 0 / 0, 0 |
+| Call on speakers | 23 / 0 / 10, 0 | 33 / 0 / 0, 0 | 25 / 1 / 7, 7 | 33 / 0 / 0, 0 |
+| Room, table mic | 0 / 33 / 0, 33 | 24 / 9 / 0, 9 | 21 / 9 / 3, 13 | 24 / 9 / 0, 9 |
+| Room, near mics | 0 / 33 / 0, 33 | 24 / 9 / 0, 9 | 21 / 9 / 3, 11 | 24 / 9 / 0, 9 |
+| Mixed | 16 / 11 / 6, 11 | 30 / 3 / 0, 3 | 25 / 3 / 5, 9 | 30 / 3 / 0, 3 |
+| Met on a call, then in a room | 0 / 33 / 0, 33 | 24 / 9 / 0, 9 | 17 / 9 / 7, 17 | 24 / 9 / 0, 9 |
+
+Every wrong name under "voice prints" is "Me", from those same four meetings. No voice was given another person's name.
+
+**The rest**, up to 0.2 and by voice: people counted wrong in 16 and 3 of 16 meetings (call), 16 and 1 (on speakers), 16 and 5 (table), 16 and 4 (near), 2 and 8 (mixed, mostly one voice too many). Words said at the microphone but hidden as an echo: 6.0% and 4.8% on speakers. Working out the voices of a 50 minute call took 86 s with the new method and 29 s with the old one, both sources, debug build, Apple M5 Pro in normal use.
+
+**Cadence** does not take part in the decision. On the development meetings, voice prints told 21 people apart without a single error over 55,000 pairs from different meetings, and cadence was wrong for 14% of pairs, nearly all of its value coming from pitch. Speaking rate, pauses and rhythm vary about as much within one person as between people. Adding it to the prints changed no name on either set, and on its own it named strangers.
+
 ## What is compared
 
 The recordings are the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (CC BY 4.0): real meetings with a headset per person, a microphone on the table and hand-made word timings. The same people meet in sessions a to d. The development set has 18 meetings, the test set 16, with no people in common.
