@@ -132,7 +132,7 @@ extension MeetingController {
                 sure.append(key)
             }
             meeting.details.recognized = sure.isEmpty ? nil : sure.sorted()
-            for key in sure { Self.expect(meeting.details.speakerNames[key]!, in: &meeting) }
+            for key in sure { expect(meeting.details.speakerNames[key]!, in: &meeting) }
             meeting.details.suggestions = outcome.suggestions.isEmpty ? nil : outcome.suggestions
         }
         suggestNames(id)
@@ -140,9 +140,9 @@ extension MeetingController {
     }
 
     /// Adds a name to the people of a meeting, and to a title made from them.
-    private static func expect(_ name: String, in meeting: inout Meeting) {
-        let key = VocabularyText.key(name)
-        guard !meeting.details.people.contains(where: { VocabularyText.key($0) == key }) else { return }
+    private func expect(_ name: String, in meeting: inout Meeting) {
+        let book = self.book
+        guard !meeting.details.people.contains(where: { book.same($0, name) }) else { return }
         meeting.details.people.append(name)
         meeting.details.addedPeople = (meeting.details.addedPeople ?? []) + [name]
         if meeting.details.autoTitle {
@@ -151,12 +151,14 @@ extension MeetingController {
     }
 
     /// Takes a name off the list again when no voice carries it any more.
-    private static func unexpect(_ name: String, in meeting: inout Meeting) {
+    /// Only one Sotto put there: a typed one stays, and meetings from before
+    /// the list kept track cannot tell the two apart.
+    private func unexpect(_ name: String, in meeting: inout Meeting) {
+        let book = self.book
         let key = VocabularyText.key(name)
-        guard !meeting.details.speakerNames.values.contains(where: { VocabularyText.key($0) == key }) else { return }
-        // Meetings from before the list kept track: there it was Sotto that added a recognized name.
-        let added = meeting.details.addedPeople ?? (meeting.details.heard == nil ? [name] : [])
-        guard added.contains(where: { VocabularyText.key($0) == key }) else { return }
+        guard !meeting.details.speakerNames.values.contains(where: { book.same($0, name) }),
+            meeting.details.addedPeople?.contains(where: { VocabularyText.key($0) == key }) == true
+        else { return }
         meeting.details.people.removeAll { VocabularyText.key($0) == key }
         meeting.details.addedPeople?.removeAll { VocabularyText.key($0) == key }
         if meeting.details.autoTitle {
@@ -185,7 +187,9 @@ extension MeetingController {
             }
         }
         guard !open.isEmpty else { return }
-        let named = Set(speakers.subtracting(open).map { VocabularyText.key(meeting.name(for: $0)) })
+        let book = self.book
+        let namedPeople = speakers.subtracting(open).map { meeting.name(for: $0) }
+        let named = Set(namedPeople.map(VocabularyText.key))
         var suggestions = meeting.details.suggestions ?? [:]
         let guessed = Set(suggestions.values.map { VocabularyText.key($0.name) })
         let own = [settings.meetingName, "me"].map(VocabularyText.key)
@@ -198,7 +202,7 @@ extension MeetingController {
         let known = meeting.details.people + usualPeople(for: meeting)
             + store.terms.filter { $0.kind == .person && $0.enabled }.map(\.text)
         var unique: [String] = []
-        for name in known where !unique.contains(where: { VocabularyText.key($0) == VocabularyText.key(name) }) {
+        for name in known where !(unique + namedPeople).contains(where: { book.same($0, name) }) {
             unique.append(name)
         }
         let said = NameClues.suggestions(
@@ -207,10 +211,12 @@ extension MeetingController {
         suggestions.merge(said) { first, _ in first }
 
         // One expected person left and one voice left.
-        let spokenFor = named.union(suggestions.values.map { VocabularyText.key($0.name) })
-        let waiting = meeting.details.people.filter { !spokenFor.contains(VocabularyText.key($0)) }
+        let spokenFor = namedPeople + suggestions.values.map(\.name)
+        let waiting = meeting.details.people.filter { name in !spokenFor.contains { book.same($0, name) } }
         let left = open.subtracting(suggestions.keys)
-        if waiting.count == 1, left.count == 1, let key = left.first {
+        // "Ana Lopez" from the calendar is most likely the Ana who has a voice already.
+        func first(_ name: String) -> String? { SearchText.tokens(name).first?.text }
+        if waiting.count == 1, left.count == 1, let key = left.first, !spokenFor.contains(where: { first($0) == first(waiting[0]) }) {
             suggestions[key] = NameSuggestion(name: waiting[0], reason: .lastOne)
         }
         for (key, turnedDown) in meeting.details.rejected ?? [:] {
@@ -230,12 +236,21 @@ extension MeetingController {
         let samples = meeting.voiceSamples(MeetingSegment.them)
         let others = Set(store.segments(of: id).spoken.map(\.speaker)).subtracting([MeetingSegment.me])
         guard let name = meeting.onlyTypedPerson, others == [MeetingSegment.them], !samples.isEmpty else { return }
-        if let person = store.terms.first(where: { $0.key == VocabularyText.key(name) }),
+        if let person = knownPerson(name),
             let score = VoiceDecider.printScore(samples, person.voiceProfile), score < VoiceDecider.Tuning().different
         {
             return
         }
         teach(name, samples, meeting: id, speaker: MeetingSegment.them)
+    }
+
+    /// The Directory entry of a person. Someone renamed there is still the same person.
+    private func knownPerson(_ name: String) -> VocabularyTerm? {
+        let key = VocabularyText.key(name)
+        let people = store.terms.filter { $0.kind == .person }
+        if let found = people.first(where: { $0.key == key }) { return found }
+        let former = people.filter { $0.formerNames?.contains { VocabularyText.key($0) == key } ?? false }
+        return former.count == 1 ? former[0] : nil
     }
 
     /// Remembers what a named person sounds like, on their Directory entry.
@@ -390,9 +405,11 @@ extension MeetingController {
         }
         // The same name on two voices means they are one person.
         let speakers = Set(store.segments(of: id).map(\.speaker))
-        if !trimmed.isEmpty, let twin = speakers.first(where: {
-            $0 != speaker && VocabularyText.key(meeting.name(for: $0)) == VocabularyText.key(trimmed)
-        }), case .given = meeting.nameSource(for: twin) {
+        let book = self.book
+        if !trimmed.isEmpty, let twin = speakers.sorted().first(where: {
+            guard $0 != speaker, book.same(meeting.name(for: $0), trimmed), case .given = meeting.nameSource(for: $0) else { return false }
+            return true
+        }) {
             return mergeVoices(id, speaker, into: twin)
         }
         let wasRecognized = meeting.details.recognized?.contains(speaker) == true
@@ -405,9 +422,13 @@ extension MeetingController {
                 $0.details.speakerNames[speaker] = trimmed.isEmpty ? nil : trimmed
                 $0.details.recognized?.removeAll { $0 == speaker }
                 $0.details.suggestions?[speaker] = nil
-                // A person who was only on the list because of a wrong guess leaves it.
-                if wasRecognized, let old { Self.unexpect(old, in: &$0) }
-                if !trimmed.isEmpty { Self.expect(trimmed, in: &$0) }
+                // Taking a recognized name away says that it was wrong.
+                if trimmed.isEmpty, wasRecognized, let old {
+                    $0.details.rejected = ($0.details.rejected ?? [:]).merging([speaker: [VocabularyText.key(old)]]) { $0 + $1 }
+                }
+                // A person who was only on the list because of the old name leaves it.
+                if let old { unexpect(old, in: &$0) }
+                if !trimmed.isEmpty { expect(trimmed, in: &$0) }
             }
             if !trimmed.isEmpty { teach(trimmed, meeting.voiceSamples(speaker), meeting: id, speaker: speaker) }
         }
@@ -426,10 +447,11 @@ extension MeetingController {
     /// The user gives a name that Sotto had put on another voice. That voice
     /// already was somebody else by how it sounds, so it loses the name.
     private func clearTwins(_ id: String, of speaker: String, called name: String) {
-        let key = VocabularyText.key(name)
+        let book = self.book
         store.updateMeeting(id) {
-            for twin in $0.details.recognized ?? []
-            where twin != speaker && VocabularyText.key($0.details.speakerNames[twin] ?? "") == key {
+            for twin in $0.details.recognized ?? [] where twin != speaker {
+                guard let theirs = $0.details.speakerNames[twin], book.same(theirs, name) else { continue }
+                let key = VocabularyText.key(theirs)
                 $0.details.speakerNames[twin] = nil
                 $0.details.recognized?.removeAll { $0 == twin }
                 $0.details.rejected = ($0.details.rejected ?? [:]).merging([twin: [key]]) { $0 + $1 }
@@ -493,7 +515,7 @@ extension MeetingController {
             if speaker == nil, key != MeetingSegment.me, !trimmed.isEmpty {
                 store.updateMeeting(id) {
                     $0.details.speakerNames[key] = trimmed
-                    Self.expect(trimmed, in: &$0)
+                    expect(trimmed, in: &$0)
                 }
             }
         }
@@ -563,6 +585,7 @@ extension MeetingController {
                 // A name the user gave wins over one Sotto worked out.
                 let old = $0.details.speakerNames[speaker]
                 let oldGiven = old != nil && $0.details.recognized?.contains(speaker) != true
+                let replaced = $0.details.speakerNames[target]
                 if target != MeetingSegment.me,
                     ($0.details.speakerNames[target] ?? "").isEmpty
                         || (oldGiven && $0.details.recognized?.contains(target) == true)
@@ -574,6 +597,7 @@ extension MeetingController {
                 $0.details.recognized?.removeAll { $0 == speaker }
                 $0.details.suggestions?[speaker] = nil
                 if $0.details.speakerNames[target] != nil { $0.details.suggestions?[target] = nil }
+                for gone in [old, replaced].compactMap({ $0 }) { unexpect(gone, in: &$0) }
             }
             if target == MeetingSegment.me {
                 store.updateMeeting(id) {
@@ -669,7 +693,7 @@ extension MeetingController {
         store.updateMeeting(id) {
             let old = $0.details.speakerNames.removeValue(forKey: MeetingSegment.me)
             $0.details.recognized?.removeAll { $0 == MeetingSegment.me }
-            if let old { Self.unexpect(old, in: &$0) }
+            if let old { unexpect(old, in: &$0) }
             $0.details.markedMine = lines.isEmpty ? nil : lines.sorted()
             $0.details.askMe = nil
             $0.details.noneIsMe = nil
@@ -758,10 +782,12 @@ extension MeetingController {
             }
             correcting(place.meetingID, "Named \(offer.name)") {
                 store.updateMeeting(place.meetingID) {
+                    let old = $0.details.speakerNames[place.speaker]
                     $0.details.speakerNames[place.speaker] = offer.name
                     $0.details.recognized = Array(Set(($0.details.recognized ?? []) + [place.speaker])).sorted()
                     $0.details.suggestions?[place.speaker] = nil
-                    Self.expect(offer.name, in: &$0)
+                    if let old { unexpect(old, in: &$0) }
+                    expect(offer.name, in: &$0)
                 }
             }
         }
@@ -838,8 +864,8 @@ extension MeetingController {
             let given = now.details.recognized?.contains(old) == true ? nil : now.details.speakerNames[old]
             store.updateMeeting(id) {
                 let guessed = $0.details.recognized?.contains(key) == true ? $0.details.speakerNames[key] : nil
-                defer { if let guessed { Self.unexpect(guessed, in: &$0) } }
-                if let given, !given.isEmpty {
+                defer { if let guessed { unexpect(guessed, in: &$0) } }
+                if let given {
                     $0.details.speakerNames[key] = given
                     $0.details.recognized?.removeAll { $0 == key }
                     $0.details.suggestions?[key] = nil

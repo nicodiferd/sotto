@@ -84,9 +84,9 @@ struct VoicesCard: View {
 
     /// People expected in the meeting that no voice has been given to yet.
     private var waiting: [String] {
-        let taken = Set(speakers.map { VocabularyText.key(meeting.name(for: $0)) })
-            .union(meeting.details.suggestions?.values.map { VocabularyText.key($0.name) } ?? [])
-        return meeting.details.people.filter { !taken.contains(VocabularyText.key($0)) }
+        let book = meetings.book
+        let taken = speakers.map { meeting.name(for: $0) } + (meeting.details.suggestions?.values.map(\.name) ?? [])
+        return meeting.details.people.filter { name in !taken.contains { book.same($0, name) } }
     }
 
     /// Something this voice said, long enough to tell who it is.
