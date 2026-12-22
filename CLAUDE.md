@@ -34,6 +34,8 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 
 - Answers from meetings (`MeetingAsker`): the model never decides what is shown. `AskEvidence` picks the lines, `AskCheck` refuses statements their lines do not back. Loosen neither to get more answers: no answer beats a made-up one. Questions and answers are never saved or logged.
 - `PeopleBook` decides which names are one person (Directory name, spellings, former names, the owner's name). Compare people through it, not by name. A guessed name (`Meeting.NameSource.suggested`) reaches the index only as `SearchHit.guess`.
+- Giving, merging or taking away names uses `MeetingController.samePerson` instead: a former name counts, a misheard spelling does not, or two people get joined.
+- A forgotten voice leaves its key in `Details.lostVoices`, and its name in `Details.forgottenNames` while a meeting is unfinished. Whatever teaches a voice has to respect both.
 - `Cleaner.clean` interrupts `Cleaner.stream`. Anything else that writes at length should use `stream`, so a dictation never waits.
 
 ## Running app

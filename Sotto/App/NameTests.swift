@@ -422,6 +422,14 @@ enum NameTests {
         await meetings.recoverUnfinished()
         check("two names from the call stay two people when one was typed before it", bench.name(swapped, 0) == "Hana" && bench.name(swapped, 25) == "Gus", "\(bench.name(swapped, 0)), \(bench.name(swapped, 25))")
 
+        // Somebody was taken for me by voice, and I am on the call.
+        store.saveOwnerVoice(OwnerVoice(samples: (0..<3).map { _ in VoiceSample(print: cho, seconds: 9, source: .dictation) }))
+        let crossed = bench.meeting([(MeetingSegment.me, .mic, 0, 18, "I am a guest at this microphone today"), (MeetingSegment.them, .system, 25, 43, "and I am the one who called in")], done: false)
+        store.updateMeeting(crossed) { $0.details.liveNames = [named("", 25, 43, me: true), named("Hana", 0, 18, track: 0)] }
+        await meetings.recoverUnfinished()
+        check("me and a guest taken for me are told right", bench.name(crossed, 0) == "Hana" && bench.name(crossed, 25) == "Me", "\(bench.name(crossed, 0)), \(bench.name(crossed, 25))")
+        store.forgetOwnerVoice()
+
         // "This is me", and then my voice is forgotten, before the call ends.
         let unsaid = bench.meeting([(MeetingSegment.me, .mic, 0, 18, "this is me at the microphone today")], done: false)
         store.updateMeeting(unsaid) { $0.details.liveNames = [named("", 0, 18, me: true, track: 0)] }
@@ -536,6 +544,28 @@ enum NameTests {
         bench.hear(call: [(0, mine, [0..<20]), (1, ben, [25..<45])])
         await meetings.separateAgain(known)
         check("telling apart again does not take my voice from me", bench.speaker(known, 0) == MeetingSegment.me && bench.speaker(known, 25) == MeetingSegment.me, "")
+        bench.finish()
+
+        // Taken for me by voice, named as somebody else, and my own line marked.
+        store.saveOwnerVoice(OwnerVoice(samples: (0..<3).map { _ in VoiceSample(print: ana, seconds: 9, source: .dictation) }))
+        let guest = bench.meeting([(MeetingSegment.me, .system, 0, 18, "the first of the two on this call"), second], [MeetingSegment.me: ana, "s2": ben])
+        meetings.setSpeakerName(guest, speaker: MeetingSegment.me, name: "Dana")
+        meetings.moveLines(guest, [store.segments(of: guest)[1].id], to: nil, name: "me")
+        bench.hear(call: [(0, ana, [0..<20]), (1, ben, [25..<45])])
+        await meetings.separateAgain(guest)
+        check("lines I marked never go to the person who was taken for me", bench.name(guest, 0) == "Dana" && bench.name(guest, 25) == "Me", "\(bench.name(guest, 0)), \(bench.name(guest, 25))")
+        bench.finish()
+
+        // A forgotten person's few words inside a much longer voice.
+        let few: Line = ("s1", .system, 0, 3, "yes that works")
+        let much: Line = ("s2", .system, 5, 43, "and the second one has much more to say about all of it than the first one ever did")
+        let inside = bench.meeting([few, much], ["s1": ana, "s2": ben])
+        meetings.setSpeakerName(inside, speaker: "s1", name: "Priya")
+        meetings.setSpeakerName(inside, speaker: "s2", name: "Chris")
+        store.forgetVoices(of: [bench.person("Priya")?.id ?? ""])
+        bench.hear(call: [(0, ben, [0..<45])])
+        await meetings.separateAgain(inside)
+        check("forgetting one person does not cost another their voice", bench.name(inside, 5) == "Chris" && bench.person("Chris")?.knowsVoice == true, "")
         bench.finish()
 
         // Recognized before, and not any more.

@@ -233,6 +233,13 @@ extension MeetingController {
         // Named before they were forgotten: the name stays, the voice is not learned.
         let forgotten = store.forgotten(since: meeting.createdAt).union(meeting.details.forgottenNames ?? [])
         let ownerGone = forgotten.contains(MeetingSegment.me) || store.ownerForgotten.map { $0 >= meeting.createdAt } == true
+        // Whoever was taken for the user but is not makes room before anyone is named.
+        if let index = owner[MeetingSegment.me], !names[index].isMe {
+            let key = freshKey(id)
+            notMe(id, now: key)
+            owner[MeetingSegment.me] = nil
+            owner[key] = index
+        }
         // "them" first: until it has a name it goes by the one typed for the
         // meeting, and somebody else given that name would be joined to it.
         for (speaker, index) in owner.sorted(by: { ($0.key == MeetingSegment.them ? 0 : 1, $0.key) < ($1.key == MeetingSegment.them ? 0 : 1, $1.key) }) {
@@ -241,11 +248,6 @@ extension MeetingController {
             if answer.isMe {
                 if speaker == MeetingSegment.me { confirmOwnVoice(id) } else { mergeVoices(id, speaker, into: MeetingSegment.me) }
                 if ownerGone { forgetHere(id, MeetingSegment.me) }
-            } else if speaker == MeetingSegment.me {
-                // Taken for the user, but they said it is someone else.
-                let key = freshKey(id)
-                notMe(id, now: key)
-                setSpeakerName(id, speaker: key, name: answer.name)
             } else {
                 setSpeakerName(id, speaker: speaker, name: answer.name)
             }

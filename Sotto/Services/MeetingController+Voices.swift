@@ -153,7 +153,11 @@ extension MeetingController {
 
     /// Adds a name to the people of a meeting, and to a title made from them.
     private func expect(_ name: String, in meeting: inout Meeting) {
-        guard !meeting.details.people.contains(where: { samePerson($0, name) }) else { return }
+        let book = self.book
+        let carried = Set(meeting.details.speakerNames.values.map(VocabularyText.key))
+        // Listed under a misheard spelling is listed too, unless that is somebody else here.
+        guard !meeting.details.people.contains(where: { samePerson($0, name) || (book.same($0, name) && !carried.contains(VocabularyText.key($0))) })
+        else { return }
         meeting.details.people.append(name)
         meeting.details.addedPeople = (meeting.details.addedPeople ?? []) + [name]
         if meeting.details.autoTitle {
@@ -364,6 +368,7 @@ extension MeetingController {
             $0.details.rejected = last.details.rejected
             $0.details.heard = last.details.heard
             $0.details.voices = last.details.voices
+            $0.details.lostVoices = last.details.lostVoices
             $0.details.meByVoice = last.details.meByVoice
             $0.details.markedMine = last.details.markedMine
             $0.details.askMe = last.details.askMe
@@ -517,6 +522,7 @@ extension MeetingController {
         if let meeting = store.meeting(id) {
             used.formUnion(meeting.voiceKeys)
             used.formUnion(meeting.details.speakerNames.keys)
+            used.formUnion(meeting.details.lostVoices ?? [])
             used.formUnion(meeting.details.suggestions?.keys.map { $0 } ?? [])
             used.formUnion(meeting.details.rejected?.keys.map { $0 } ?? [])
         }
@@ -609,7 +615,8 @@ extension MeetingController {
             // What the picked voice sounds like, before it is mixed with anything.
             let picked = store.meeting(id)?.voiceSamples(speaker) ?? []
             // Carried over, it says nothing against a voice Sotto knows to be the user's.
-            if target == MeetingSegment.me, isAnswer || store.meeting(id)?.details.meByVoice != true { giveWay(id, to: speaker, isAnswer: isAnswer) }
+            let known = store.meeting(id).map { $0.details.meByVoice == true && ($0.details.speakerNames[MeetingSegment.me] ?? "").isEmpty } == true
+            if target == MeetingSegment.me, isAnswer || !known { giveWay(id, to: speaker, isAnswer: isAnswer) }
             // A voice picked before stays taught when this one is more of the same person.
             let stays = store.segments(of: id).contains { $0.speaker == MeetingSegment.me }
             let earlier = stays ? store.ownerVoice.samples.filter { $0.meetingID == id && $0.confirmed == true } : []
@@ -633,6 +640,8 @@ extension MeetingController {
                 heard[target] = best.isEmpty ? nil : HeardVoice(samples: best)
                 // A meeting nobody listened to yet stays one.
                 if !heard.isEmpty || $0.details.voices != nil { $0.details.heard = heard }
+                // Forgotten stays forgotten under the new key.
+                if $0.details.lostVoices?.contains(speaker) == true, best.isEmpty { $0.details.lostVoices?.append(target) }
                 $0.details.voices?[speaker] = nil
                 $0.details.voices?[target] = nil
                 $0.details.done = Self.moved($0.details.done, [speaker: target])
@@ -946,13 +955,9 @@ extension MeetingController {
             let old = mine.contains(segment.id) ? Self.markedVote : before[segment.id] ?? ""
             votes[segment.speaker, default: [:]][old, default: 0] += segment.text.wordCount
         }
-        // A forgotten voice can come out in parts: every one that is mostly
-        // theirs goes, and the one that has most of what they said.
-        for old in lost {
-            let most = votes.max { ($0.value[old] ?? 0, $1.key) < ($1.value[old] ?? 0, $0.key) }?.key
-            for (key, olds) in votes where key != MeetingSegment.me && (olds[old] ?? 0) > 0 {
-                if key == most || olds[old]! * 2 >= olds.values.reduce(0, +) { forgetHere(id, key) }
-            }
+        // A forgotten voice can come out in parts: every one that is mostly theirs goes.
+        for (key, olds) in votes where key != MeetingSegment.me {
+            if olds.contains(where: { lost.contains($0.key) && $0.value * 2 >= olds.values.reduce(0, +) }) { forgetHere(id, key) }
         }
         // Voices still change keys below, so ticks wait until that is over.
         let ticks = now.details.done
