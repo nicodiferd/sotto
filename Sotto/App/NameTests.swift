@@ -591,6 +591,26 @@ enum NameTests {
         check("and telling apart again", files(id).count == 1, "\(files(id))")
         meetings.setSpeakerName(old, speaker: "s1", name: "Kim")
         check("a name given there itself replaces that file", files(old).count == 1 && files(old)[0].contains("Kim"), "\(files(old))")
+
+        // Written at home, changed on a journey.
+        let zone = NSTimeZone.default
+        defer { NSTimeZone.default = zone }
+        for title in ["Weekly sync", ""] {
+            NSTimeZone.default = TimeZone(identifier: "America/Los_Angeles")!
+            let away = bench.meeting(["s1": ana])
+            store.updateMeeting(away) {
+                $0.createdAt = Date(timeIntervalSince1970: 1_765_503_000)
+                $0.details.title = title
+                $0.details.autoTitle = false
+            }
+            let home = meetings.exportMarkdown(away)
+            NSTimeZone.default = TimeZone(identifier: "Europe/Berlin")!
+            meetings.setSpeakerName(away, speaker: "s1", name: "Lou")
+            let now = bench.details(away).exported?.name
+            check("a file keeps its day when a name is corrected in another time zone",
+                now == home?.lastPathComponent && now?.hasPrefix("2025-12-11") == true && home.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?.contains("**Lou**") == true, "\(home?.lastPathComponent ?? ""), \(now ?? "")")
+            if let home { try? FileManager.default.removeItem(at: home) }
+        }
         bench.finish()
 
         // Forgotten while a recording with no text at all waits for its next try.

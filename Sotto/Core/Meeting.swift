@@ -29,6 +29,8 @@ struct Meeting: Identifiable, Hashable {
         var folder: String
         var name: String
         var digest: Data
+        /// Named with the day where the Mac was. Up to 0.2 it was the one in UTC, often the wrong one.
+        var isLocalDay: Bool?
     }
 
     /// The text that is sealed as one blob. Nothing in here reaches disk in the clear.
@@ -286,11 +288,23 @@ extension Meeting {
         return ["", " \(time)"].map { stem + $0 + ".md" } + (2...50).map { "\(stem) \(time) \($0).md" }
     }
 
+    /// Whether a file name still says the title. Its day and time stay as they
+    /// were written: somewhere else on earth they would be different ones.
+    func isNamed(_ file: String) -> Bool {
+        let rest = file.dropFirst(10)
+        // Without a title the name has the time in it, too.
+        if details.title.isEmpty { return rest.hasPrefix(" Meeting, ") }
+        return rest.range(of: "^ \(NSRegularExpression.escapedPattern(for: markdownTitle))( \\d\\d-\\d\\d( \\d+)?)?\\.md$", options: .regularExpression) != nil
+    }
+
     private func markdownStem(day zone: TimeZone) -> String {
-        let day = createdAt.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day())
+        createdAt.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day()) + " " + markdownTitle
+    }
+
+    private var markdownTitle: String {
         let safe = title.map { "/:\\?%*|\"<>".contains($0) ? "-" : $0 }
         let name = String(safe).trimmingCharacters(in: .whitespaces)
-        return "\(day) \(name.isEmpty ? "Meeting" : String(name.prefix(80)))"
+        return name.isEmpty ? "Meeting" : String(name.prefix(80))
     }
 }
 

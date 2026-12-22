@@ -555,7 +555,7 @@ final class MeetingController: ObservableObject {
         let isOurs = old != nil && !isTaken(old!, by: id) && oldURL.flatMap(Self.digest) == old!.digest
         // The name it has stays when it still fits the title.
         let names = meeting.markdownFileNames
-        let kept = old?.folder == path ? names.filter { $0 == old?.name } : []
+        let kept = old.map { $0.folder == path && $0.isLocalDay == true && meeting.isNamed($0.name) ? [$0.name] : [] } ?? []
         let name = (kept + names).first { name in
             if isTaken(.init(folder: path, name: name, digest: Data()), by: id) { return false }
             let url = folder.appendingPathComponent(name)
@@ -567,7 +567,7 @@ final class MeetingController: ObservableObject {
             let url = folder.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
-            store.updateMeeting(id) { $0.details.exported = .init(folder: path, name: name, digest: Self.digest(data)) }
+            store.updateMeeting(id) { $0.details.exported = .init(folder: path, name: name, digest: Self.digest(data), isLocalDay: true) }
             // Compared as files: another spelling of the same name is the file just written.
             if isOurs, let oldURL, !Self.isSameFile(oldURL, url) { try? FileManager.default.removeItem(at: oldURL) }
             exportProblem[id] = nil
@@ -588,7 +588,8 @@ final class MeetingController: ObservableObject {
         let digest = Self.digest(Data(text.utf8))
         let found = [meeting.markdownFileName, meeting.oldMarkdownFileName].map { Meeting.Export(folder: path, name: $0, digest: digest) }
             .first { !isTaken($0, by: id) && Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent($0.name)) == digest }
-        guard let export = found else { return }
+        guard var export = found else { return }
+        export.isLocalDay = export.name == meeting.markdownFileName
         store.updateMeeting(id) { $0.details.exported = export }
     }
 

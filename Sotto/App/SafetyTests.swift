@@ -420,7 +420,10 @@ enum SafetyTests {
         // Left by a version that did note it.
         let again = "2026-12-12 Meeting with Ana.md"
         try? fm.moveItem(at: folder.appendingPathComponent(files().first ?? ""), to: folder.appendingPathComponent(again))
-        store.updateMeeting(id) { $0.details.exported?.name = again }
+        store.updateMeeting(id) {
+            $0.details.exported?.name = again
+            $0.details.exported?.isLocalDay = nil
+        }
         meetings.exportMarkdown(id)
         check("also when Sotto had noted the name", files() == ["2026-12-11 Meeting with Ana.md"], "\(files())")
 
