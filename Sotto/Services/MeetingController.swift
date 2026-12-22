@@ -361,9 +361,12 @@ final class MeetingController: ObservableObject {
     }
 
     /// Tries the speech that could not be transcribed again, from the
-    /// recording. True when some of it is not in the recording any more.
-    private func retryMissed(_ id: String) async -> Bool {
+    /// recording. `isGone` when some of it is not in the recording any more.
+    /// With `keeping`, what worked stays noted down until the caller is done
+    /// with it, and is returned.
+    private func retryMissed(_ id: String, keeping: Bool = false) async -> (isGone: Bool, done: [Meeting.Spot]) {
         var isGone = false
+        var done: [Meeting.Spot] = []
         for spot in store.meeting(id)?.details.missed ?? [] {
             guard let meeting = store.meeting(id), let track = MeetingSegment.Track(rawValue: spot.track) else { continue }
             let url = (track == .mic ? meeting.micFile : meeting.systemFile).map(Paths.meetingAudioFile)
@@ -388,12 +391,17 @@ final class MeetingController: ObservableObject {
                     isGone = true
                 }
             }
-            store.updateMeeting(id) {
-                $0.details.missed?.removeAll { Self.isSame($0, spot) }
-                if $0.details.missed?.isEmpty == true { $0.details.missed = nil }
-            }
+            done.append(spot)
+            if !keeping { forgetMissed(id, [spot]) }
         }
-        return isGone
+        return (isGone, done)
+    }
+
+    private func forgetMissed(_ id: String, _ spots: [Meeting.Spot]) {
+        store.updateMeeting(id) {
+            $0.details.missed?.removeAll { spot in spots.contains { Self.isSame($0, spot) } }
+            if $0.details.missed?.isEmpty == true { $0.details.missed = nil }
+        }
     }
 
     /// Transcribes what is missing from a finished meeting, when the user asks.
@@ -407,13 +415,21 @@ final class MeetingController: ObservableObject {
         recognizeExport(id)
         separating.insert(id)
         defer { lateSpots[id] = nil }
-        let before = Set(store.segments(of: id).map(\.id))
-        let isGone = await retryMissed(id)
+        // A line that was saved right before Sotto was quit still has no voice.
+        let spots = meeting.details.missed ?? []
+        let before = Set(store.segments(of: id).filter { line in
+            !spots.contains { $0.track == line.track.rawValue && abs($0.start - line.start) < 0.05 }
+        }.map(\.id))
+        let (isGone, done) = await retryMissed(id, keeping: true)
         let hasMore = store.segments(of: id).contains { !before.contains($0.id) }
         if hasMore {
+            // Older corrections know nothing of these lines.
+            corrections[id] = nil
             markEchoes(id, among: store.segments(of: id))
             await placeLines(id, besides: before)
         }
+        // Only now: until their voices are known, the recording is still needed.
+        forgetMissed(id, done)
         separating.remove(id)
         working[id] = nil
         store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true, isGone: isGone) }
@@ -457,7 +473,10 @@ final class MeetingController: ObservableObject {
             endLiveNames(id)
             return
         }
-        let isGone = await retryMissed(id)
+        // Cut short from here on, it is finished at the next launch.
+        let wasFailed = store.meeting(id)?.status == .failed
+        if wasFailed { store.updateMeeting(id) { $0.status = .finishing } }
+        let isGone = await retryMissed(id).isGone
         guard saveMisses(id), let meeting = store.meeting(id) else {
             // Deleted while its last lines were being written.
             working[id] = nil
@@ -467,7 +486,7 @@ final class MeetingController: ObservableObject {
         let segments = store.segments(of: id)
 
         // A click by mistake is not a meeting.
-        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil, !isGone, meeting.status != .failed {
+        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil, !isGone, !wasFailed {
             working[id] = nil
             endLiveNames(id)
             store.deleteMeeting(id)
@@ -493,7 +512,8 @@ final class MeetingController: ObservableObject {
         store.updateMeeting(id) {
             $0.details.liveNames = nil
             $0.details.liveUntil = nil
-            $0.details.forgottenNames = nil
+            // One that failed goes through all of this again.
+            if !segments.isEmpty { $0.details.forgottenNames = nil }
             $0.status = segments.isEmpty ? .failed : .done
             $0.error = Self.problem($0, hasText: !segments.isEmpty, isGone: isGone)
             $0.sttModel = Transcriber.modelName

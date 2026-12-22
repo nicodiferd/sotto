@@ -242,6 +242,8 @@ struct AskEvidence {
                     continue
                 }
                 guard chosen[key]!.contains(line.hit.line) else { continue }
+                // What is only maybe theirs is nothing they took on.
+                if question.wish == .tasks, !question.speakers.isEmpty, line.hit.speaker == SearchIndex.Person.someone { continue }
                 evidence.lines.append(
                     Line(
                         number: evidence.lines.count + 1, hit: line.hit, text: cut(line.text),

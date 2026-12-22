@@ -234,13 +234,13 @@ extension MeetingController {
             if cutOut(id, names[name].spots, as: key) { owner[key] = name }
         }
         // What the user named during the call is no longer in doubt.
-        let settled = Set(segments.filter { line in
-            owner[line.speaker].map { (covered[line.id]?[$0] ?? 0) * 2 > (words[line.id]?.count ?? 1) } ?? false
-        }.map(\.id))
-        store.updateMeeting(id) {
-            let left = $0.details.unsure?.filter { !settled.contains($0) } ?? []
-            $0.details.unsure = left.isEmpty ? nil : left
-        }
+        let times = store.words(of: id)
+        let settled = store.segments(of: id).filter { line in
+            guard let name = owner[line.speaker] else { return false }
+            let said = times[line.id] ?? [WordTime(start: 0, end: line.end - line.start)]
+            return said.filter { Self.isIn(names[name].spots, line, $0) }.count * 2 > said.count
+        }.map(\.id)
+        setUnsure(id) { $0.subtracting(settled) }
         // Named before they were forgotten: the name stays, the voice is not learned.
         let forgotten = store.forgotten(since: meeting.createdAt).union(meeting.details.forgottenNames ?? [])
         let ownerGone = forgotten.contains(MeetingSegment.me) || store.ownerForgotten.map { $0 >= meeting.createdAt } == true
@@ -272,15 +272,24 @@ extension MeetingController {
         var cuts: [String: [Store.SegmentPiece]] = [:]
         for segment in store.segments(of: id) {
             guard let times = words[segment.id] else { continue }
-            let speakers = times.map { time in
-                let middle = segment.start + (time.start + time.end) / 2
-                return spots.contains { $0.track == segment.track.rawValue && $0.start <= middle && middle <= $0.end } ? key : segment.speaker
-            }
+            let speakers = times.map { Self.isIn(spots, segment, $0) ? key : segment.speaker }
             guard speakers.contains(key) else { continue }
             let pieces = VoiceDecider.cut(segment, words: times, speakers: speakers)
             if pieces.count > 1 { cuts[segment.id] = pieces }
         }
-        return !cuts.isEmpty && store.splitSegments(id, cuts)
+        guard !cuts.isEmpty, store.splitSegments(id, cuts) else { return false }
+        // The rest of a doubtful line stays in doubt, under whichever id it has now.
+        setUnsure(id) { unsure in
+            cuts.filter { unsure.contains($0.key) }.reduce(unsure) { all, cut in
+                all.subtracting([cut.key]).union(cut.value.map(\.segment).filter { $0.speaker != key }.map(\.id))
+            }
+        }
+        return true
+    }
+
+    private static func isIn(_ spots: [Meeting.Spot], _ line: MeetingSegment, _ word: WordTime) -> Bool {
+        let middle = line.start + (word.start + word.end) / 2
+        return spots.contains { $0.track == line.track.rawValue && $0.start <= middle && middle <= $0.end }
     }
 }
 

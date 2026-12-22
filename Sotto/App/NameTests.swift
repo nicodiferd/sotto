@@ -537,6 +537,25 @@ enum NameTests {
         store.updateMeeting(named) { $0.details.liveNames = [.init(name: "Gil", isMe: false, spots: [.init(track: 1, start: 305, end: 307)])] }
         await meetings.recoverUnfinished()
         check("a voice named during the call carries no mark", bench.name(named, 305) == "Gil" && bench.details(named).unsure == nil, "")
+        // Named for one of its lines only, and for the start of another.
+        for (spots, sure, doubtful) in [([(305.0, 307.0)], "I will send the lanterns", "and I will bring the longer ladder too for all of us"), ([(330.0, 331.0)], "and I will bring the", "longer ladder too for all of us")] {
+            bench.hear(call: [(0, ana, [0..<100, 110..<300, 340..<400]), (1, ben, [305..<307, 330..<332.4])], seconds: 400)
+            let part = bench.meeting([(MeetingSegment.them, .system, 0, 99, long), (MeetingSegment.them, .system, 110, 299, long), (MeetingSegment.them, .system, 305, 307, "I will send the lanterns"),
+                (MeetingSegment.them, .system, 330, 332.4, "and I will bring the longer ladder too for all of us")], done: false)
+            store.updateMeeting(part) { $0.details.liveNames = [.init(name: "Gil", isMe: false, spots: spots.map { .init(track: 1, start: $0.0, end: $0.1) })] }
+            await meetings.recoverUnfinished()
+            let marked = Meeting.turns(meetings.shown(store.meeting(part)!).segments).map { (store.meeting(part)!.name(for: $0.speaker), $0.text) }
+            check("only the rest of a voice that was named for some of its words is in doubt",
+                marked.contains { $0.0 == "Gil" && $0.1 == sure } && marked.contains { $0.0 == "Someone" && $0.1.hasSuffix(doubtful) }, "\(marked.dropFirst(2))")
+        }
+        bench.finish()
+
+        // Mine, and then told apart again.
+        let own = bench.meeting([("s1", .system, 0, 99, long), ("s1", .system, 305, 307, "I will send the lanterns")], ["s1": ana])
+        meetings.moveLines(own, [store.segments(of: own)[1].id], to: nil, name: "me")
+        bench.hear(call: [(0, ana, [0..<300]), (1, ben, [305..<307])], seconds: 400)
+        await meetings.separateAgain(own)
+        check("a line that is mine is not put in doubt again", bench.details(own).unsure == nil && bench.details(own).markedMine?.count == 1, "\(bench.details(own).unsure?.count ?? 0)")
         bench.finish()
     }
 
@@ -592,6 +611,45 @@ enum NameTests {
         await meetings.finish(waiting)
         check("a voice forgotten while its recording waits is not learned when it is tried again",
             store.meeting(waiting)?.status == .done && bench.name(waiting, 0) == "Priya" && bench.person("Priya") == nil && store.meeting(waiting)?.voiceKeys.isEmpty == true, "\(store.meeting(waiting)?.voiceKeys ?? [])")
+        bench.finish()
+
+        // Failed once more in between, and restarted.
+        bench.teach("Priya", ana)
+        let twice = bench.meeting([], done: false)
+        store.updateMeeting(twice) {
+            $0.status = .failed
+            $0.details.people = ["Priya"]
+            $0.details.missed = [.init(track: 0, start: 0, end: 18)]
+        }
+        store.deleteTerms([bench.person("Priya")?.id ?? ""])
+        await meetings.finish(twice)
+        check("a try that fails does not forget who was forgotten", bench.details(twice).forgottenNames?.contains("priya") == true, "\(store.meeting(twice)?.status.rawValue ?? "")")
+        bench.finish()
+
+        // Quit after a line was saved and before its voice was known.
+        let speech = model.models.speech
+        model.models.speech = .ready
+        defer { model.models.speech = speech }
+        func cutShort() -> String {
+            let id = bench.meeting([("s1", .mic, 0, 18, "I am a guest at this microphone today"), ("s2", .mic, 20, 28, "and I live here all year")], ["s1": ana, "s2": ben])
+            let (saved, times) = VoiceTests.said(.mic, 40, 58, "I will bring the long table tomorrow", meeting: id)
+            store.addSegment(saved)
+            store.saveWords(times, for: saved)
+            store.updateMeeting(id) { $0.details.missed = [.init(track: 0, start: 40, end: 58)] }
+            return id
+        }
+        let unheard = cutShort()
+        meetings.savedSource = { _, _ in nil }
+        await meetings.transcribeMissed(unheard)
+        check("a line nobody listened to is not put under me as if it were sure", bench.source(unheard, store.meeting(unheard)!.marked(store.segments(of: unheard)).last!.speaker) == "maybe Me", "")
+        let quit = cutShort()
+        meetings.savedSource = { _, blank in
+            var source = blank
+            source.voices = VoiceTests.track(60, [(0, ana, [0..<20, 40..<59]), (1, ben, [20..<30])])
+            return source
+        }
+        await meetings.transcribeMissed(quit)
+        check("and gets its voice at the next try", bench.speaker(quit, 40) == "s1" && bench.details(quit).unsure == nil && bench.details(quit).missed == nil, bench.speaker(quit, 40))
         bench.finish()
 
         // Speech that only became text after the call says nothing against a name given during it.

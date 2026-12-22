@@ -37,6 +37,8 @@ targets:
       path: Sotto/Info.plist
       properties:
         CFBundleDisplayName: Sotto
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.productivity
         NSMicrophoneUsageDescription: Sotto records your voice only while you dictate or while a meeting you started is running, and transcribes it on this Mac.

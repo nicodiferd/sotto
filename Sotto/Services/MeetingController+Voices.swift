@@ -807,7 +807,7 @@ extension MeetingController {
     /// The voices at the microphone the user can pick theirs from, or
     /// nothing once they answered.
     func voicesToChoose(_ meeting: Meeting) -> [String] {
-        let there = Set(store.segments(of: meeting.id).spoken.map(\.speaker))
+        let there = Set(meeting.marked(store.segments(of: meeting.id)).spoken.map(\.speaker))
         let open = (meeting.details.askMe ?? []).filter { key in
             guard there.contains(key) else { return false }
             if case .given = meeting.nameSource(for: key) { return false }
@@ -930,6 +930,13 @@ extension MeetingController {
     /// said the lines in `known`, and every name, stays as it is.
     func placeLines(_ id: String, besides known: Set<String>) async {
         let forgets = store.forgets
+        // Until somebody listened, whose they are is only assumed: from the
+        // microphone, where more than one person talks.
+        let others = Set(store.segments(of: id).filter { known.contains($0.id) }.map { "\($0.track.rawValue)/\($0.speaker)" })
+        let assumed = store.segments(of: id).filter { line in
+            !known.contains(line.id) && others.contains { $0.hasPrefix("\(line.track.rawValue)/") && $0 != "\(line.track.rawValue)/\(line.speaker)" }
+        }.map(\.id)
+        setUnsure(id) { $0.union(assumed) }
         guard let outcome = await decideVoices(id) else { return }
         let segments = store.segments(of: id)
         // Whose voice each one is, by the words that voice already has.
@@ -942,8 +949,8 @@ extension MeetingController {
         }
         let new = Set(segments.map(\.id)).subtracting(known)
         guard store.splitSegments(id, outcome.splits.filter { new.contains($0.key) }) else { return }
-        let doubtful = outcome.unsure.filter { id in !known.contains(id) }
-        if !doubtful.isEmpty { store.updateMeeting(id) { $0.details.unsure = doubtful.union($0.details.unsure ?? []).sorted() } }
+        let added = Set(store.segments(of: id).map(\.id)).subtracting(known)
+        setUnsure(id) { $0.subtracting(added).union(outcome.unsure.intersection(added)) }
         var keys = votes.compactMapValues { $0.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key }
         for segment in store.segments(of: id) where !known.contains(segment.id) {
             guard let label = outcome.labels[segment.id] else { continue }
@@ -960,6 +967,13 @@ extension MeetingController {
                 }
             }
             store.relabelSegments(id, [segment.id: (keys[label.speaker]!, label.echo)])
+        }
+    }
+
+    func setUnsure(_ id: String, _ change: (Set<String>) -> Set<String>) {
+        store.updateMeeting(id) {
+            let next = change(Set($0.details.unsure ?? []))
+            $0.details.unsure = next.isEmpty ? nil : next.sorted()
         }
     }
 
@@ -998,6 +1012,8 @@ extension MeetingController {
         }
         apply(outcome, to: id, forgotten: forgotten, owner: ownerGone)
         store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
+        // What the user said is theirs is not in doubt.
+        setUnsure(id) { $0.subtracting(mine) }
 
         // What the user said about a voice goes to the voice that now says most of the same words.
         var votes: [String: [String: Int]] = [:]

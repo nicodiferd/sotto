@@ -644,7 +644,7 @@ enum VoiceTests {
         model.meetings.earlierOffer = EarlierOffer(
             meetingID: id, name: "Priya", places: [.init(meetingID: "a", speaker: "s1"), .init(meetingID: "b", speaker: "s2")])
         render(
-            AnyView(DashboardWindow.shared.makeRootView(tab: .meetings)), NSSize(width: 1_060, height: 1_010),
+            AnyView(DashboardWindow.shared.makeRootView(tab: .meetings)), NSSize(width: 1_060, height: 1_240),
             folder.appendingPathComponent("voices.png"))
         var known = VocabularyTerm(text: "Chris", kind: .person)
         known.updateVoice { $0.add([VoiceSample(print: voice(0), seconds: 60, source: .call, meetingID: id, speaker: "s1")]) }

@@ -86,7 +86,7 @@ final class BackupService: ObservableObject {
         return URL(fileURLWithPath: path)
     }
 
-    static let voiceStays = "Forgets the voice here and in past meetings. Existing backups keep it until they rotate out."
+    static let voiceStays = "Forgets the voice here and in past meetings. Existing backups keep it until they rotate out, and a copy from before 0.3.0 until you delete it."
 
     /// What a dialog says about the copies of something being deleted.
     /// `date` is when it was made: the copy from before 0.3.0 may have it too.
