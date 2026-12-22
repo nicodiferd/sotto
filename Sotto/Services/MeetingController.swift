@@ -113,6 +113,8 @@ final class MeetingController: ObservableObject {
     }
 
     var isRecording: Bool { activeID != nil }
+    /// Recording, or still busy with a meeting that ended.
+    var isBusy: Bool { isRecording || !working.isEmpty }
 
     func toggle() {
         if isRecording { stop() } else { start() }
@@ -695,6 +697,7 @@ final class MeetingController: ObservableObject {
             default: remove = false
             }
             if remove {
+                store.dropWords(of: meeting.id)
                 for file in files { try? FileManager.default.removeItem(at: Paths.meetingAudioFile(file)) }
                 store.updateMeeting(meeting.id) {
                     $0.micFile = nil
@@ -709,8 +712,18 @@ final class MeetingController: ObservableObject {
             }
         }
         let onDisk = (try? FileManager.default.contentsOfDirectory(atPath: Paths.meetingAudioDir.path)) ?? []
+        // Recordings without a meeting: after a backup from before it was restored.
+        // The setting counts for them too, or going back again would find them gone.
         for name in onDisk where !referenced.contains(name) {
-            try? FileManager.default.removeItem(at: Paths.meetingAudioFile(name))
+            let url = Paths.meetingAudioFile(name)
+            switch settings.meetingAudio {
+            case .untilTranscribed: break
+            case .thirtyDays:
+                let changed = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+                guard let changed, now.timeIntervalSince(changed) > 30 * 86_400 else { continue }
+            case .forever: continue
+            }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

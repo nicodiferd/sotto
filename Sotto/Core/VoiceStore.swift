@@ -119,6 +119,11 @@ extension Store {
         return Dictionary((rows ?? []).compactMap { $0 }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// Word times are only for telling voices apart, which needs the recording.
+    func dropWords(of meetingID: String) {
+        try? db.run("DELETE FROM segment_words WHERE meeting_id = ?", [.text(meetingID)])
+    }
+
     func words(ofSegment id: String) -> [WordTime]? {
         let rows = try? db.query("SELECT words_enc FROM segment_words WHERE segment_id = ?", [.text(id)]) { $0.blob(0) }
         guard let blob = rows?.first ?? nil, let data = try? vault.open(blob, context: id + ":words") else { return nil }

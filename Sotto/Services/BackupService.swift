@@ -21,6 +21,11 @@ final class BackupService: ObservableObject {
     private var timer: Timer?
 
     nonisolated static let prefix = "sotto-"
+    nonisolated static let restorePrefix = "pre-restore-"
+    /// The one snapshot from before 3.0 changed anything. It never rotates out.
+    nonisolated static let olderPrefix = "before-3-"
+    /// True while a restore would cut off a recording or a transcript.
+    var isBusy: () -> Bool = { false }
     private static let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -48,6 +53,42 @@ final class BackupService: ObservableObject {
         guard settings.backupsEnabled, !store.items.isEmpty else { return }
         if let last = lastBackup, Date().timeIntervalSince(last) < 24 * 3600 { return }
         backupNow()
+    }
+
+    /// The first launch of 3.0 keeps the history as the version before left it.
+    /// Anything that version saves again loses what only 3.0 knows, and the
+    /// rolling snapshots of its time are gone after a while. Call this before
+    /// anything is changed. A copy that could not be written is tried again
+    /// at the next launch.
+    func keepOlderHistory() {
+        guard settings.olderSnapshotPath == nil else { return }
+        guard !(store.items.isEmpty && store.meetings.isEmpty && store.terms.isEmpty) else {
+            settings.olderSnapshotPath = ""
+            return
+        }
+        for folder in [settings.backupFolder, Paths.defaultBackupDir] {
+            let url = folder.appendingPathComponent(Self.olderPrefix + Self.formatter.string(from: Date()) + ".sqlite")
+            do {
+                try Paths.ensureDirectory(folder)
+                try store.snapshot(to: url)
+                settings.olderSnapshotPath = url.path
+                return
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    /// The snapshot from before 3.0, while it is there.
+    var olderSnapshot: URL? {
+        guard let path = settings.olderSnapshotPath, !path.isEmpty, FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    func deleteOlderSnapshot() {
+        if let url = olderSnapshot { try? FileManager.default.removeItem(at: url) }
+        if olderSnapshot == nil { settings.olderSnapshotPath = "" }
     }
 
     /// Debounced: several dictations in a row produce one snapshot.
@@ -89,8 +130,9 @@ final class BackupService: ObservableObject {
 
     /// Restores a snapshot after first saving the current state beside it.
     func restore(_ snapshot: URL) throws {
+        guard !isBusy() else { throw SottoError.message("Something is still being recorded or written. Restore when it is done.") }
         _ = try store.validateSnapshot(snapshot)
-        backupNow(prefix: "pre-restore-")
+        backupNow(prefix: Self.restorePrefix)
         try store.restore(from: snapshot)
         refresh()
     }
@@ -113,6 +155,13 @@ final class BackupService: ObservableObject {
         refresh()
         for old in snapshots.dropFirst(settings.backupKeepCount) {
             try? FileManager.default.removeItem(at: old.url)
+        }
+        // What a restore replaced goes when a snapshot of the same age would.
+        guard snapshots.count >= settings.backupKeepCount, let oldest = snapshots.prefix(settings.backupKeepCount).last?.date else { return }
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where url.pathExtension == "sqlite" && url.lastPathComponent.hasPrefix(Self.restorePrefix) {
+            guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date < oldest else { continue }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -138,9 +187,10 @@ final class BackupService: ObservableObject {
     func deleteAll() {
         let fm = FileManager.default
         let folder = settings.backupFolder
+        deleteOlderSnapshot()
         for file in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
             let name = file.lastPathComponent
-            if file.pathExtension == "sqlite", name.hasPrefix(Self.prefix) || name.hasPrefix("pre-restore-") {
+            if file.pathExtension == "sqlite", [Self.prefix, Self.restorePrefix, Self.olderPrefix].contains(where: name.hasPrefix) {
                 try? fm.removeItem(at: file)
             }
         }

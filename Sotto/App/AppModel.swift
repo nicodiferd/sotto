@@ -57,6 +57,7 @@ final class AppModel: ObservableObject {
         meetings = MeetingController(
             store: store, vault: vault, settings: settings, models: models, transcriber: transcriber,
             cleaner: cleaner, backups: backups, permissions: permissions, voices: voices)
+        backups.isBusy = { [weak controller, weak meetings] in controller?.phase.isBusy == true || meetings?.isBusy == true }
         meetings.isDictating = { [weak controller] in controller?.phase.isBusy ?? false }
         watcher = MeetingWatcher(meetings: meetings, dictation: controller, settings: settings)
         asker = AskController(store: store, models: models, settings: settings, model: cleaner, dictation: controller)
@@ -78,6 +79,7 @@ final class AppModel: ObservableObject {
     func boot() {
         // None of the below: it listens for keys, calls and the calendar.
         guard !Practice.isOn else { return Practice.start(self) }
+        backups.keepOlderHistory()
         Hotkeys.register(controller: controller)
         modifierHotkey = ModifierHotkey(controller: controller, settings: settings, permissions: permissions)
         permissions.startWatching()

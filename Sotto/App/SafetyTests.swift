@@ -21,6 +21,7 @@ enum SafetyTests {
         partOfARecording(model, check)
         await recoveryOffMain(model, check)
         leftovers(model, check)
+        backups(model, check)
         exports(model, check)
         await toldToTheNotes(check)
     }
@@ -187,6 +188,63 @@ enum SafetyTests {
         model.meetings.sweepAudio()
         check("word times go with the recording, the words stay", kept && store.words(of: id).isEmpty && store.segments(of: id).map(\.text) == [line.text], "")
         store.deleteMeeting(id)
+    }
+
+    // MARK: Backups
+
+    private static func backups(_ model: AppModel, _ check: Check) {
+        let fm = FileManager.default
+        let settings = model.settings
+        let backups = model.backups
+        let (path, keep) = (settings.backupFolderPath, settings.backupKeepCount)
+        let folder = Paths.root.appendingPathComponent("safety-backups", isDirectory: true)
+        settings.backupFolderPath = folder.path
+        settings.backupKeepCount = 3
+        defer {
+            settings.backupFolderPath = path
+            settings.backupKeepCount = keep
+            settings.olderSnapshotPath = ""
+            backups.refresh()
+        }
+        func files(_ prefix: String) -> [String] { ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(prefix) }.sorted() }
+        func age(_ name: String, _ days: Double) {
+            try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86_400)], ofItemAtPath: folder.appendingPathComponent(name).path)
+        }
+
+        let id = finished(model, "the tide tables are on the wall")
+        settings.olderSnapshotPath = nil
+        backups.keepOlderHistory()
+        backups.keepOlderHistory()
+        let older = files("before-3-")
+        let copy = Paths.root.appendingPathComponent("older.sqlite")
+        if let url = backups.olderSnapshot { try? fm.copyItem(at: url, to: copy) }
+        check("the first launch of 3.0 keeps one copy of the history",
+            older.count == 1 && (try? Store(vault: model.vault, url: copy))?.segments(of: id).count == 1, "\(older)")
+        older.forEach { age($0, 400) }
+
+        // Two restores in a row: both of what they replaced can still be gone back to.
+        guard let first = backups.backupNow() else { return check("backup", false, backups.lastError ?? "") }
+        try? backups.restore(first)
+        try? backups.restore(first)
+        let replaced = files("pre-restore-")
+        backups.backupNow()
+        let stayed = files("pre-restore-").count
+        replaced.forEach { age($0, 10) }
+        backups.backupNow()
+        backups.backupNow()
+        check("what a restore replaced rotates out like any snapshot",
+            replaced.count == 2 && stayed == 2 && files("pre-restore-").isEmpty && files("sotto-").count == 3, "\(replaced.count), \(stayed), \(files("pre-restore-").count)")
+        check("the copy from before 3.0 does not", files("before-3-") == older, "\(files("before-3-"))")
+
+        model.meetings.setWorking(id, "Writing notes")
+        var refused = false
+        do { try backups.restore(folder.appendingPathComponent(files("sotto-")[0])) } catch { refused = true }
+        model.meetings.setWorking(id, nil)
+        check("no restore while a meeting is being worked on", refused && files("pre-restore-").isEmpty, "")
+
+        backups.deleteAll()
+        check("Delete everything removes all three kinds", ["sotto-", "pre-restore-", "before-3-"].allSatisfy { files($0).isEmpty } && settings.olderSnapshotPath == "", "")
+        model.store.deleteMeeting(id)
     }
 
     // MARK: Markdown copies

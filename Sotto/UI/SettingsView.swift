@@ -416,6 +416,19 @@ struct SettingsView: View {
                 }
                 if let target = restoreTarget {
                     Button("Restore This Snapshot") { restore(target) }
+                        .disabled(meetings.isBusy)
+                        .help(meetings.isBusy ? "Wait until the meeting is finished" : "Replaces the history with this snapshot")
+                }
+            }
+            if let older = backups.olderSnapshot {
+                LabeledContent {
+                    HStack {
+                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([older]) }
+                        Button("Delete") { backups.deleteOlderSnapshot() }
+                    }
+                } label: {
+                    Text("Copy from before 3.0")
+                    Text("Your history as the version before left it. It stays until you delete it.")
                 }
             }
             LabeledContent("Recovery key") {
