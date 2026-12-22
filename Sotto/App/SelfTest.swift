@@ -37,6 +37,7 @@ enum SelfTest {
         directoryChecks()
         voiceChecks()
         VoiceTests.run(model) { check($0, $1, $2) }
+        await VoiceTests.again(model) { check($0, $1, $2) }
         meetingWatchChecks()
         surveyChecks()
         await minerChecks()

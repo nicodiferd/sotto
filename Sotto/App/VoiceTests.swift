@@ -498,6 +498,65 @@ enum VoiceTests {
         meetings.earlierOffer = nil
     }
 
+    // MARK: Telling apart again
+
+    /// A meeting recorded before the owner's voice was known, separated again once it is.
+    static func again(_ model: AppModel, check: Check) async {
+        let store = model.store
+        let meetings = model.meetings
+        let id = UUID().uuidString
+        let file = id + ".mic.sjournal"
+        _ = try? store.beginMeeting(id: id, micFile: file, systemFile: id + ".call.sjournal")
+        (try? AudioJournalWriter(url: Paths.meetingAudioFile(file), vault: model.vault))?.close()
+        let ana = voice(0), ben = voice(1), mine = voice(3)
+        let parts = [
+            said(.mic, 0, 8, "I will start with the budget for next year then", meeting: id),
+            said(.mic, 10, 18, "and I am a guest at the same microphone today", meeting: id),
+            said(.system, 20, 28, "this is the first caller talking about the plan", meeting: id),
+            said(.system, 30, 38, "and this is the second caller with a question", meeting: id),
+        ]
+        for (segment, words) in parts {
+            store.addSegment(segment)
+            store.saveWords(words, for: segment)
+        }
+        store.updateMeeting(id) { $0.status = .done }
+        meetings.savedSource = { _, blank in
+            var source = blank
+            source.voices = blank.track == .mic
+                ? track(40, [(0, mine, [0..<9]), (1, voice(2), [10..<19])])
+                : track(40, [(0, ana, [20..<29]), (1, ben, [30..<39])])
+            return source
+        }
+        defer { meetings.savedSource = nil }
+        func speaker(_ part: Int) -> String? { store.segments(of: id).first { $0.id == parts[part].0.id }?.speaker }
+
+        await meetings.separateAgain(id)
+        check("without my voice, the microphone stays me",
+            speaker(0) == MeetingSegment.me && speaker(1) == MeetingSegment.me && speaker(2) != speaker(3), "")
+        meetings.setSpeakerName(id, speaker: speaker(2) ?? "", name: "Ines")
+        store.updateMeeting(id) { $0.details.suggestions = [speaker(3) ?? "": NameSuggestion(name: "Goran", reason: .voice)] }
+        meetings.rejectSuggestion(id, speaker: speaker(3) ?? "")
+
+        store.saveOwnerVoice(OwnerVoice(samples: (0..<3).map { _ in VoiceSample(print: mine, seconds: 9, source: .dictation) }))
+        await meetings.separateAgain(id)
+        let now = store.meeting(id)
+        check("once it is known, the guest is someone else",
+            speaker(0) == MeetingSegment.me && speaker(1) != MeetingSegment.me && now?.details.meByVoice == true, "\(speaker(1) ?? "")")
+        check("names I gave are carried over, and answers too",
+            now?.name(for: speaker(2) ?? "") == "Ines" && now?.details.rejected?[speaker(3) ?? ""] == ["goran"],
+            "\(now?.details.speakerNames ?? [:])")
+        check("telling apart again teaches a name once",
+            store.terms.first { $0.text == "Ines" }?.voiceProfile.samples.count == 1, "")
+
+        meetings.mergeVoices(id, speaker(3) ?? "", into: MeetingSegment.me)
+        await meetings.separateAgain(id)
+        check("a voice I marked as mine stays mine, and pulls nobody else in",
+            speaker(3) == MeetingSegment.me && speaker(1) != MeetingSegment.me && speaker(2) != MeetingSegment.me, "")
+        store.deleteMeeting(id)
+        store.deleteTerms(Set(store.terms.filter { $0.text == "Ines" }.map(\.id)))
+        store.forgetOwnerVoice()
+    }
+
     // MARK: Screens
 
     /// A meeting with every kind of name in it: given, recognized, guessed and unknown.

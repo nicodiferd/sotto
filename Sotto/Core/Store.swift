@@ -45,6 +45,8 @@ final class Store: ObservableObject {
     @Published var ownerVoice = OwnerVoice()
     /// Called when a voice is forgotten, so nothing in memory can bring it back.
     var onForget: (() -> Void)?
+    /// Goes up each time, so work that started before does not learn the voice again.
+    var forgets = 0
 
     private(set) var db: SQLiteDB
     let vault: Vault

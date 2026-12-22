@@ -51,9 +51,10 @@ extension DictationController {
             return
         }
         let voices = self.voices
+        let forgets = store.forgets
         Task { [weak self] in
             let sample = await Task.detached(priority: .utility) { try? await voices.soloPrint(samples) }.value
-            guard let self, self.settings.learnOwnVoice, let found = sample ?? nil else { return }
+            guard let self, self.settings.learnOwnVoice, self.store.forgets == forgets, let found = sample ?? nil else { return }
             var owner = self.store.ownerVoice
             owner.add(found)
             self.store.saveOwnerVoice(owner)

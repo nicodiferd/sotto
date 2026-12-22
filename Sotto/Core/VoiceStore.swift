@@ -185,6 +185,7 @@ extension Store {
     func forgetOwnerVoice() {
         try? db.run("DELETE FROM owner_voice")
         ownerVoice = OwnerVoice()
+        forgets += 1
         onForget?()
         for meeting in meetings { dropPrints(meeting.id) { $0 == MeetingSegment.me } }
     }
@@ -193,7 +194,10 @@ extension Store {
     /// voices that carry their name in any meeting. Their names stay.
     func forgetVoices(of ids: Set<String>) {
         let people = terms.filter { ids.contains($0.id) }
-        if people.contains(where: { $0.kind == .person }) { onForget?() }
+        if people.contains(where: { $0.kind == .person }) {
+            forgets += 1
+            onForget?()
+        }
         saveTerms(people.filter(\.knowsVoice).map { person in
             var person = person
             person.updateVoice { $0.samples = [] }

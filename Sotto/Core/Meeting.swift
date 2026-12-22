@@ -40,8 +40,8 @@ struct Meeting: Identifiable, Hashable {
         /// People Sotto added to the list after naming a voice. Not typed, so
         /// they say nothing about who the other voices are.
         var addedPeople: [String]?
-        /// The user said a voice in here is theirs.
-        var saidMe: Bool?
+        /// Segments the user said are their own.
+        var markedMine: [String]?
     }
 
     let id: String

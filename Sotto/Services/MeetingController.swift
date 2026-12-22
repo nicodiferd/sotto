@@ -387,6 +387,8 @@ final class MeetingController: ObservableObject {
             if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
         }
         guard let meeting = store.meeting(id), meeting.details.people != before else { return }
+        // The list decides who a voice is, so older corrections no longer fit.
+        corrections[id] = nil
         teachOnlyPerson(id)
         renameInNotes(id)
     }
@@ -394,6 +396,11 @@ final class MeetingController: ObservableObject {
     /// Notes written before someone was named still say "Them". Once a
     /// finished meeting's names change, its notes are written again.
     func renameInNotes(_ id: String) {
+        // Notes being written right now, the first ones included, are written again.
+        if working[id] != nil {
+            staleNotes.insert(id)
+            return
+        }
         guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil,
             models.polish == .ready
         else { return }
