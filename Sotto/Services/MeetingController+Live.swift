@@ -6,12 +6,13 @@ extension MeetingController {
     /// How often to look for new audio, in seconds.
     static let liveInterval = 2.0
 
-    func startLiveNames(_ id: String) {
+    func startLiveNames(_ id: String, pretend: (@MainActor (Double) -> [LiveEar.Heard])? = nil) {
         liveSession = nil
         liveView = nil
         liveID = nil
         guard settings.liveNames, method == .voices, let meeting = store.meeting(id) else { return }
         let session = makeLiveSession(id)
+        session.pretend = pretend
         let files = [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)].compactMap { track, file in
             file.map { (track: track, url: Paths.meetingAudioFile($0)) }
         }

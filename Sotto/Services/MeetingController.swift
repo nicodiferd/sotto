@@ -132,10 +132,7 @@ final class MeetingController: ObservableObject {
     func start() {
         guard !isRecording else { return }
         startProblem = nil
-        guard !Practice.isOn else {
-            startProblem = "The practice copy does not record."
-            return
-        }
+        guard !Practice.isOn else { return startPretend() }
         guard models.speech == .ready else {
             startProblem = models.speech.isBusy ? "The speech model is still loading." : "The speech model is not ready."
             return
@@ -216,10 +213,45 @@ final class MeetingController: ObservableObject {
         startLiveNames(id)
     }
 
+    /// The practice copy's meeting: made-up lines on a clock instead of a
+    /// recording. `at` begins that many seconds in, for the self test.
+    func startPretend(at begin: Double = 0) {
+        let id = UUID().uuidString
+        do {
+            try store.beginMeeting(id: id, micFile: id + ".mic.sjournal", systemFile: id + ".call.sjournal")
+        } catch {
+            startProblem = error.localizedDescription
+            return
+        }
+        heardCall = false
+        let now = Date().addingTimeInterval(-begin)
+        started = now
+        activeID = id
+        startLiveNames(id, pretend: PracticeMeeting.heard)
+        transcription = Task { [weak self] in
+            var waiting = PracticeMeeting.lines[...]
+            while let self, self.activeID == id {
+                let time = Date().timeIntervalSince(now)
+                let talking = PracticeMeeting.lines.joined().first { $0.start <= time && time < $0.end }?.track
+                self.levels.mic = talking == .mic ? .random(in: 0.3...0.8) : 0.02
+                self.levels.system = talking == .system ? .random(in: 0.3...0.8) : 0
+                if talking == .system, !self.heardCall { self.heardCall = true }
+                // A line shows up a moment after it was said.
+                if let line = waiting.first, line[line.count - 1].end + 1 < time {
+                    waiting.removeFirst()
+                    let (segment, words) = PracticeMeeting.said(line, meeting: id)
+                    self.store.addSegment(segment)
+                    self.store.saveWords(words, for: segment)
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+    }
+
     func stop() {
-        guard let id = activeID, let capture else { return }
+        guard let id = activeID else { return }
         let duration = started.map { Date().timeIntervalSince($0) } ?? 0
-        capture.stop()
+        capture?.stop()
         jobs?.finish()
         self.capture = nil
         jobs = nil

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs Sotto on made-up data, next to the real one, to click through it.
 #
-#   scripts/practice.sh [--empty] [--dark | --light] [--no-model]
+#   scripts/practice.sh [--empty] [--dark | --light] [--no-model] [--meeting]
 #
 # Copies the Debug build in build/ and gives the copy its own bundle id, so its
 # preferences, window position and permissions are not the user's. The copy is
@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 for arg in "$@"; do
   case "$arg" in
-    --empty | --dark | --light | --no-model) ;;
+    --empty | --dark | --light | --no-model | --meeting) ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done

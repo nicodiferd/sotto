@@ -11,12 +11,13 @@ enum LiveTests {
         answers(check)
         await behind(model, check)
         await after(model, check)
+        await pretend(model, check)
     }
 
     // MARK: Made-up hearing
 
     /// What was heard after some seconds, with voices at their places.
-    private static func heard(
+    static func heard(
         _ track: MeetingSegment.Track, until known: Double, _ talk: [(channel: Int, print: [Float], spans: [Range<Double>])]
     ) -> LiveEar.Heard {
         var heard = LiveEar.Heard(track: track)
@@ -179,6 +180,65 @@ enum LiveTests {
         let left = await model.meetings.finishLiveNames(id)
         check("without live work, the pass after the call listens itself", left == nil && model.meetings.endedSessions.isEmpty, "")
         store.deleteMeeting(id)
+    }
+
+    // MARK: The practice meeting
+
+    private static func pretend(_ model: AppModel, _ check: Check) async {
+        let store = model.store
+        let id = UUID().uuidString
+        guard (try? store.beginMeeting(id: id, micFile: "none", systemFile: "none")) != nil else { return check("practice meeting", false, "") }
+        let priya = PracticeMeeting.priya
+        store.saveTerms([priya])
+        let session = model.meetings.makeLiveSession(id)
+        session.pretend = PracticeMeeting.heard
+        var waiting = PracticeMeeting.lines
+        func play(to time: Double) async -> (names: [String?], view: LiveNamer.View) {
+            while let line = waiting.first, line[line.count - 1].end < time {
+                let (segment, words) = PracticeMeeting.said(waiting.removeFirst(), meeting: id)
+                store.addSegment(segment)
+                store.saveWords(words, for: segment)
+            }
+            _ = try? await session.advance(recorded: time)
+            return (session.view.segments.map { session.view.shown($0.speaker) }, session.view)
+        }
+        let early = await play(to: 26)
+        check("practice meeting: asks whose voice is the user's, and names nobody too soon",
+            early.view.askMe.count == 2 && early.names.allSatisfy { $0 == nil }, "\(early.names)")
+        let late = await play(to: 60)
+        check("practice meeting: a name arrives late, on the first words too",
+            late.view.segments.filter { late.view.shown($0.speaker) == "Priya" }.map(\.start) == [17, 37], "\(late.names)")
+        if let mine = late.view.askMe.first { session.answer(late.view.voices[mine] ?? [], .me) }
+        let end = await play(to: 100)
+        let strangers = end.view.segments.filter { end.view.shown($0.speaker) == nil }
+        check("practice meeting: the answer holds, a line with two voices is cut, and strangers stay unnamed",
+            end.view.askMe.isEmpty && end.names.filter { $0 == "Me" }.count == 3 && end.names.filter { $0 == "Priya" }.count == 3
+                && Set(strangers.map(\.speaker)).count == 2, "\(end.names)")
+        let after = await session.finish()
+        check("practice meeting: the pass after it hears the same voices", after?[.mic]?.count == LiveEar.voices && after?[.system] != nil, "")
+        store.deleteMeeting(id)
+
+        // The same through the buttons: start, answer, stop, and the pass after it.
+        let meetings = model.meetings
+        func wait(_ done: () -> Bool) async {
+            for _ in 0..<150 where !done() { try? await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        meetings.startPretend(at: 100)
+        guard let running = meetings.activeID else { return check("practice meeting starts", false, "") }
+        await wait { store.segments(of: running).count == PracticeMeeting.lines.count && meetings.liveView?.names.values.contains("Priya") == true
+            && meetings.liveView?.segments.contains { $0.speaker == LiveNamer.pending } == false }
+        if let view = meetings.liveView, let mine = view.askMe.first { meetings.liveIsMe(view.voices[mine] ?? []) }
+        meetings.stop()
+        await wait { store.meeting(running)?.status == .done && meetings.working[running] == nil }
+        let done = store.meeting(running)
+        let names = store.segments(of: running).map { done?.name(for: $0.speaker) ?? "" }
+        check("practice meeting: stops and is saved with the names from the call",
+            !meetings.isRecording && done?.status == .done && names.filter { $0 == "Me" }.count == 3 && names.filter { $0 == "Priya" }.count == 3, "\(names)")
+        store.deleteMeeting(running)
+        store.deleteTerms(Set(store.terms.filter { $0.text == "Priya" }.map(\.id)))
+        store.forgetOwnerVoice()
+        meetings.corrections = [:]
+        meetings.earlierOffer = nil
     }
 
     // MARK: After the call

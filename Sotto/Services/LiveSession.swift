@@ -16,6 +16,8 @@ final class LiveSession {
     private(set) var view = LiveNamer.View()
     private(set) var answers: [LiveNamer.Voice: LiveNamer.Answer] = [:]
     private(set) var noneIsMe = false
+    /// Stands in for listening, in the practice copy and its test: what was heard after so many seconds.
+    var pretend: (@MainActor (Double) -> [LiveEar.Heard])?
     /// The work that keeps this session up to date.
     var loop: Task<Void, Never>?
     private var times: [String: [WordTime]] = [:]
@@ -51,6 +53,7 @@ final class LiveSession {
     }
 
     func open(_ files: [(track: MeetingSegment.Track, url: URL)], vault: Vault) async throws {
+        guard pretend == nil else { return }
         try await voices.follow(meetingID, files, vault: vault)
     }
 
@@ -59,7 +62,7 @@ final class LiveSession {
     @discardableResult
     func advance(recorded: Double) async throws -> Bool {
         let before = heard.map(\.read)
-        heard = try await voices.hearMore(meetingID, seconds: Self.step)
+        if let pretend { heard = pretend(recorded) } else { heard = try await voices.hearMore(meetingID, seconds: Self.step) }
         await refresh(recorded: recorded)
         let read = heard.map(\.read)
         return zip(read, before).contains { $0 - $1 >= Self.step * 0.9 }
@@ -117,7 +120,10 @@ final class LiveSession {
         await refresh(recorded: recorded)
     }
 
-    func finish() async -> [MeetingSegment.Track: VoiceTrack]? { await voices.finishFollowing(meetingID) }
+    func finish() async -> [MeetingSegment.Track: VoiceTrack]? {
+        if pretend != nil { return Dictionary(uniqueKeysWithValues: heard.map { ($0.track, $0.voices) }) }
+        return await voices.finishFollowing(meetingID)
+    }
     func close() async { await voices.stopFollowing(meetingID) }
 
     private func current() -> LiveNamer.Knowledge {

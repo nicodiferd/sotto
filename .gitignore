@@ -4,3 +4,4 @@ DerivedData/
 .DS_Store
 xcuserdata/
 dist/
+__pycache__/

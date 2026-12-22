@@ -43,7 +43,8 @@ enum Practice {
     }
 
     /// `--empty` starts with nothing, `--dark` and `--light` choose the look,
-    /// `--no-model` leaves the cleanup model out.
+    /// `--no-model` leaves the cleanup model out, `--meeting` starts the
+    /// pretend meeting right away.
     @MainActor
     static func start(_ model: AppModel) {
         if has("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
@@ -65,6 +66,10 @@ enum Practice {
         source.resume()
         quitSignal = source
         DashboardWindow.shared.show(behind: true)
+        if has("--meeting") {
+            DashboardWindow.shared.navigation.tab = .meetings
+            model.meetings.start(title: "Summer party", people: "")
+        }
     }
 
     @MainActor private static var quitSignal: DispatchSourceSignal?
@@ -90,7 +95,7 @@ enum PracticeData {
         longNames(store)
         dictations(store)
         store.saveTerms([
-            VocabularyTerm(text: "Priya", aliases: ["Pria"], kind: .person, note: "plans the ferries"),
+            PracticeMeeting.priya,
             VocabularyTerm(text: "Marek", kind: .person),
             VocabularyTerm(text: longName, kind: .person, note: "a name that does not fit anywhere"),
             VocabularyTerm(text: "Harborline", aliases: ["harbor line"], kind: .company),

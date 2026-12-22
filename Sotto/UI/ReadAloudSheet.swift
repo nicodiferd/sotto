@@ -94,15 +94,13 @@ final class VoiceReading: ObservableObject {
     private var closed = false
 
     func start(_ model: AppModel) {
-        guard !Practice.isOn else {
-            phase = .problem("The practice copy does not record.")
-            return
-        }
         guard !model.controller.isRecording, !model.meetings.isRecording else {
             phase = .problem("Finish the recording that is running first.")
             return
         }
         closed = false
+        // The practice copy only runs the clock.
+        guard !Practice.isOn else { return run(model) }
         Task { [weak self, weak model] in
             guard let self, let model else { return }
             guard await model.permissions.requestMicrophone() else {
@@ -119,23 +117,27 @@ final class VoiceReading: ObservableObject {
                 return
             }
             self.recorder = recorder
-            seconds = 0
-            phase = .recording
-            let started = Date()
-            clock = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self, weak model] _ in
-                Task { @MainActor in
-                    guard let self, let model, self.phase == .recording else { return }
-                    self.seconds = Date().timeIntervalSince(started)
-                    // Nobody needs a minute for this; the microphone does not stay open.
-                    if self.seconds > 60 { self.finish(model) }
-                }
+            run(model)
+        }
+    }
+
+    private func run(_ model: AppModel) {
+        seconds = 0
+        phase = .recording
+        let started = Date()
+        clock = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self, weak model] _ in
+            Task { @MainActor in
+                guard let self, let model, self.phase == .recording else { return }
+                self.seconds = Date().timeIntervalSince(started)
+                // Nobody needs a minute for this; the microphone does not stay open.
+                if self.seconds > 60 { self.finish(model) }
             }
         }
     }
 
     func finish(_ model: AppModel) {
-        guard phase == .recording, let recorder else { return }
-        let samples = recorder.stop()
+        guard phase == .recording else { return }
+        let samples = recorder?.stop() ?? []
         self.recorder = nil
         clock?.invalidate()
         phase = .listening
@@ -146,7 +148,13 @@ final class VoiceReading: ObservableObject {
         let voices = model.voices
         let forgets = model.store.forgets
         do {
-            let found = try await Task.detached(priority: .userInitiated) { try await voices.soloPrint(samples) }.value
+            let found: VoiceSample?
+            if Practice.isOn {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                found = PracticeMeeting.ownVoice(seconds)
+            } else {
+                found = try await Task.detached(priority: .userInitiated) { try await voices.soloPrint(samples) }.value
+            }
             guard !closed else { return }
             guard var sample = found, sample.seconds >= OwnerVoice.confirmedSeconds else {
                 phase = .problem("That was too short, or more than one voice was heard. Try again somewhere quiet.")

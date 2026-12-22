@@ -333,7 +333,7 @@ struct LiveMeeting: View {
 extension MeetingsView {
     /// System Settings, Privacy & Security, Screen & System Audio Recording.
     static func openSystemAudioSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+        if !Practice.isOn, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
     }

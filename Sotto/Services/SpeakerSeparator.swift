@@ -175,6 +175,7 @@ actor SpeakerSeparator {
 
     private func loadModels() async throws -> Nemotron3Models {
         if let models { return models }
+        guard !Practice.isOn else { throw SottoError.message("The practice copy does not load voice models.") }
         let loaded = try await Nemotron3Models.loadFromHuggingFace(config: Self.config)
         models = models ?? loaded
         return models ?? loaded
@@ -277,7 +278,7 @@ actor SpeakerSeparator {
     func prints(_ samples: [Float], spans: [Range<Double>]) async throws -> [VoiceTrack.Print] {
         let length = Double(samples.count) / Double(AudioJournal.sampleRate)
         let usable = spans.filter { $0.lowerBound < length }.map { $0.lowerBound..<min($0.upperBound, length) }.filter { $0.upperBound - $0.lowerBound > 0.3 }
-        guard !usable.isEmpty else { return [] }
+        guard !usable.isEmpty, !Practice.isOn else { return [] }
         if embedder == nil {
             let fresh = OfflineDiarizerManager(config: .default)
             try await fresh.prepareModels()
