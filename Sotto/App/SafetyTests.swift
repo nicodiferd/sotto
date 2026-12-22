@@ -242,6 +242,10 @@ enum SafetyTests {
         model.meetings.sweepAudio()
         let kept = store.words(of: id).count == 1
         settings.meetingAudioRetention = .untilTranscribed
+        model.meetings.separating.insert(id)
+        model.meetings.sweepAudio()
+        check("a recording that is being listened to stays", store.meeting(id)?.micFile != nil, "")
+        model.meetings.separating.remove(id)
         model.meetings.sweepAudio()
         check("word times go with the recording, the words stay", kept && store.words(of: id).isEmpty && store.segments(of: id).map(\.text) == [line.text], "")
         store.deleteMeeting(id)

@@ -807,6 +807,11 @@ final class MeetingController: ObservableObject {
         for meeting in store.meetings {
             let files = [meeting.micFile, meeting.systemFile].compactMap { $0 }
             guard !files.isEmpty else { continue }
+            // Its voices are being told apart from the recording right now.
+            guard !separating.contains(meeting.id) else {
+                referenced.formUnion(files)
+                continue
+            }
             let age = now.timeIntervalSince(meeting.createdAt)
             let remove: Bool
             switch (meeting.status, settings.meetingAudio) {
