@@ -25,6 +25,9 @@ enum SafetyTests {
         exports(model, check)
         deleting(model, check)
         await toldToTheNotes(check)
+        await microphone(model, check)
+        await sharedLoad(check)
+        await staleNotes(model, check)
     }
 
     // MARK: Helpers
@@ -361,6 +364,84 @@ enum SafetyTests {
         settings.deleteAll()
         check("Delete everything forgets the settings", there && suite?.persistentDomain(forName: "app.sotto.selftest")?.isEmpty != false, "")
         settings.meetingName = name
+    }
+
+    // MARK: Trying again
+
+    private static func microphone(_ model: AppModel, _ check: Check) async {
+        struct Gone: Error {}
+        var tries = 0
+        var told: [Bool] = []
+        let restart = KeepTrying(every: 0.02) {
+            tries += 1
+            if tries < 4 { throw Gone() }
+        }
+        restart.onChange = { told.append($0) }
+        restart.go()
+        for _ in 0..<100 where tries < 4 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        check("a microphone that does not start is tried until it does", tries == 4 && told == [false, true], "\(tries) tries, \(told)")
+
+        var after = 0
+        let stopped = KeepTrying(every: 0.02) {
+            after += 1
+            throw Gone()
+        }
+        stopped.go()
+        stopped.stop()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        check("but not after the meeting ended", after == 1, "\(after) tries")
+
+        model.meetings.levels.mic = 0.7
+        model.meetings.microphoneChanged(false)
+        let down = model.meetings.isMicrophoneDown && model.meetings.levels.mic == 0
+        model.meetings.microphoneChanged(true)
+        check("the meeting shows that nothing is heard meanwhile", down && !model.meetings.isMicrophoneDown, "")
+    }
+
+    private actor Counter {
+        var count = 0
+        func next() -> Int {
+            count += 1
+            return count
+        }
+    }
+
+    private static func sharedLoad(_ check: Check) async {
+        struct Broken: Error {}
+        let counter = Counter()
+        let load = SharedLoad<Int>()
+        @Sendable func slow() async throws -> Int {
+            let number = await counter.next()
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if number == 1 { throw Broken() }
+            return number
+        }
+        async let a = try? load.value(slow)
+        async let b = try? load.value(slow)
+        let failed = await (a, b)
+        async let c = try? load.value(slow)
+        async let d = try? load.value(slow)
+        let worked = await (c, d)
+        check("two who need a model wait for one download, and a failed one can be tried again",
+            failed == (nil, nil) && worked == (2, 2), "\(failed), \(worked)")
+    }
+
+    private static func staleNotes(_ model: AppModel, _ check: Check) async {
+        let store = model.store
+        let meetings = model.meetings
+        let id = finished(model, Array(repeating: "I will send the offer for the greenhouse", count: 5).joined(separator: " and "))
+        store.updateMeeting(id) { $0.details.notes = "## Action items\n- Marek: send the offer" }
+        model.models.polish = .notDownloaded
+        meetings.setSpeakerName(id, speaker: "s1", name: "Dana")
+        check("notes with an old name are remembered while they cannot be written", store.meeting(id)?.details.notesStale == true && meetings.notesProblem[id] == nil, "")
+        // Said to be ready, but nothing is loaded: writing them fails.
+        model.models.polish = .ready
+        await meetings.refreshStaleNotes()
+        check("they are tried once the model is ready, and a failure is said and tried again later",
+            meetings.notesProblem[id] != nil && store.meeting(id)?.details.notesStale == true && store.meeting(id)?.details.notes?.contains("Marek") == true, meetings.notesProblem[id] ?? "nothing")
+        meetings.delete(id)
+        store.deleteTerms(Set(store.terms.map(\.id)))
     }
 
     // MARK: Words meant for the model

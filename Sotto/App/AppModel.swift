@@ -169,6 +169,7 @@ final class AppModel: ObservableObject {
             }
             settings.markPolishModelDownloaded(id)
             models.polish = .ready
+            Task { await meetings.refreshStaleNotes() }
         } catch {
             models.polish = .failed(error.localizedDescription)
         }

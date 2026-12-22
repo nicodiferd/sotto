@@ -541,10 +541,10 @@ final class MeetingController: ObservableObject {
     private func writeNotesOnce(_ id: String) async {
         guard let meeting = store.meeting(id) else { return }
         notesProblem[id] = nil
-        guard models.polish == .ready else { return }
+        guard models.polish == .ready else { return markNotesStale(id) }
         let material = MeetingNotes.material(
             meeting, store.segments(of: id), terms: store.terms, me: settings.meetingName)
-        guard material.transcript.wordCount >= 20 else { return }
+        guard material.transcript.wordCount >= 20 else { return store.updateMeeting(id) { $0.details.notesStale = nil } }
         let before = working[id]
         working[id] = "Writing notes"
         defer { working[id] = before == "Writing notes" ? nil : before }
@@ -555,9 +555,30 @@ final class MeetingController: ObservableObject {
             store.updateMeeting(id) {
                 $0.details.notes = notes
                 $0.details.notesModel = model
+                $0.details.notesStale = nil
             }
         } catch {
-            notesProblem[id] = error.localizedDescription
+            notesProblem[id] = "Notes could not be written. \(error.localizedDescription)"
+            markNotesStale(id)
+        }
+    }
+
+    /// Remembers that the notes have to be written again once that is possible.
+    private func markNotesStale(_ id: String) {
+        store.updateMeeting(id) { if $0.details.notes != nil { $0.details.notesStale = true } }
+    }
+
+    /// Writes notes again that could not be when a name changed. Runs once
+    /// the polish model is ready.
+    func refreshStaleNotes() async {
+        for id in store.meetings.filter({ $0.details.notesStale == true && $0.status == .done }).map(\.id) {
+            guard working[id] == nil, store.meeting(id)?.details.notesStale == true, models.polish == .ready else { continue }
+            recognizeExport(id)
+            working[id] = "Writing notes"
+            await writeNotes(id)
+            working[id] = nil
+            exportMarkdown(id)
+            backups.scheduleSoon()
         }
     }
 
@@ -620,9 +641,8 @@ final class MeetingController: ObservableObject {
             staleNotes.insert(id)
             return
         }
-        guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil,
-            models.polish == .ready
-        else { return }
+        guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil else { return }
+        guard models.polish == .ready else { return markNotesStale(id) }
         rewriteNotes(id)
     }
 

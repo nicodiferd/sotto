@@ -524,6 +524,11 @@ struct MeetingDetail: View {
                             .help("Write the notes again, for example after naming the speakers")
                         CopyButton(what: "notes") { MeetingsView.plainNotes(text) }
                     }
+                    if !busy, let warning = notesWarning {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundStyle(Theme.warning)
+                    }
                     NotesText(notes: text, match: match)
                 }
             }
@@ -544,8 +549,15 @@ struct MeetingDetail: View {
         }
     }
 
+    /// Notes that are there, but not up to date.
+    private var notesWarning: String? {
+        if let problem = meetings.notesProblem[meeting.id] { return "\(problem) These are the ones from before." }
+        guard meeting.details.notesStale == true else { return nil }
+        return "Something changed since these were written. They are written again once the polish model is ready."
+    }
+
     private var notesHint: String {
-        if let problem = meetings.notesProblem[meeting.id] { return "Notes could not be written. \(problem)" }
+        if let problem = meetings.notesProblem[meeting.id] { return problem }
         if models.polish != .ready { return "Notes are written by the polish model. Load it under Settings, Cleanup." }
         return "A summary, decisions and action items, written on this Mac."
     }

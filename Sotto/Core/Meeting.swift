@@ -78,6 +78,8 @@ struct Meeting: Identifiable, Hashable {
         var done: [DoneTask]?
         /// Speech that could not be transcribed. The recording is kept for it.
         var missed: [Spot]?
+        /// Something changed that the notes do not say yet, for example a name.
+        var notesStale: Bool?
         /// The Markdown copy Sotto last wrote.
         var exported: Export?
     }
