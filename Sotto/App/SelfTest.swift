@@ -10,13 +10,13 @@ import Foundation
 enum SelfTest {
     private static var failures = 0
 
-    private static func check(_ name: String, _ passed: Bool, _ detail: String = "") {
+    static func check(_ name: String, _ passed: Bool, _ detail: String = "") {
         print("\(passed ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : "  [\(detail)]")")
         fflush(stdout)
         if !passed { failures += 1 }
     }
 
-    private static func argument(after flag: String) -> String? {
+    static func argument(after flag: String) -> String? {
         let args = CommandLine.arguments
         guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
         return args[index + 1]
@@ -36,6 +36,7 @@ enum SelfTest {
         surveyChecks()
         await minerChecks()
         meetingChecks(model)
+        await searchChecks(model)
         check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
 
         if let path = argument(after: "--audio") {
@@ -49,6 +50,11 @@ enum SelfTest {
         }
         if CommandLine.arguments.contains("--mine") { await mineRealSources() }
         if CommandLine.arguments.contains("--survey") { await surveyRealMac(model) }
+        if CommandLine.arguments.contains("--search-bench") {
+            SearchBench.run(
+                sizes: (argument(after: "--search-bench") ?? "").split(separator: ",").compactMap { Int($0) })
+        }
+        if let folder = argument(after: "--snapshot") { await searchSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--snapshot") { await snapshots(model, to: URL(fileURLWithPath: folder)) }
         if CommandLine.arguments.contains("--polish") {
             await polishChecks(model)
@@ -513,7 +519,7 @@ enum SelfTest {
     }
 
     /// A finished meeting for the screenshots.
-    private static func sampleMeeting(_ model: AppModel) -> String {
+    static func sampleMeeting(_ model: AppModel) -> String {
         let store = model.store
         let id = UUID().uuidString
         _ = try? store.beginMeeting(id: id, micFile: id + ".mic.sjournal", systemFile: id + ".call.sjournal")
@@ -893,7 +899,7 @@ enum SelfTest {
         print("snapshots: \(folder.path)")
     }
 
-    private static func render(_ view: AnyView, size: NSSize, to url: URL) {
+    static func render(_ view: AnyView, size: NSSize, to url: URL) {
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -6000, y: -6000), size: size),
             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
