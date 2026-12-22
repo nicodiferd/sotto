@@ -93,7 +93,7 @@ Meetings with the wrong number of people in the mixed situation: 5 of 18 to 1 of
 | of which the text itself takes | 4.3 s, 13.8 s | 4.6 s, 15.0 s | 3.9 s, 12.7 s | 4.0 s, 13.6 s |
 | Named words whose name changed later | 0.6% | 1.3% | 2.4% | 0.8% |
 
-- **After the call** there is 0.1 s of voice work left (0.9 s in a Debug build). Following a recording gives the same voices as hearing it whole, frame for frame (`--voice-eval same`), so nothing is lost by reusing it. Hearing a 49 minute call from the start takes 9 s in a Release build and 36 s in Debug. The 86 s above were measured in Debug.
+- **After the call** there is 0.1 s of voice work left (0.9 s in a Debug build). Following a recording gives the same voices as hearing it whole (`--voice-eval same`): identical for 69 of 72 development recordings, and one or two 20 ms frames of rounding apart in the other three, so nothing is lost by reusing it. Hearing a 49 minute call from the start takes 9 s in a Release build and 36 s in Debug. The 86 s above were measured in Debug.
 - **Cost**: about 35 s of work per recorded hour, 1.4% of one processor core, and about 215 MB of memory for the whole test process through a 49 minute call in real time, 323 MB at its highest. The speech model was not loaded in that run.
 - **Model**: the one already used after the call (`fast128`), so no new download. Its answers come every 10 seconds. A line that clearly sounds like one known voice shows it earlier; without that, names take 11 s (median) and never change, with a loose rule 5 s and 4% of the words change.
 
