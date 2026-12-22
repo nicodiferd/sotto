@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import CryptoKit
 import Foundation
 
 /// How loud each side of a running meeting is, from 0 to 1.
@@ -33,6 +34,8 @@ final class MeetingController: ObservableObject {
     @Published private(set) var working: [String: String] = [:]
     /// Why notes could not be written, by meeting id.
     @Published private(set) var notesProblem: [String: String] = [:]
+    /// Why the Markdown copy could not be saved, by meeting id.
+    @Published private(set) var exportProblem: [String: String] = [:]
     /// Shown once when a meeting could not start.
     @Published var startProblem: String?
 
@@ -439,22 +442,76 @@ final class MeetingController: ObservableObject {
     /// Keeps the Markdown copy in the folder chosen in Settings up to date.
     /// It is a plain file by the user's own choice; nothing is written when no
     /// folder is set.
+    ///
+    /// A meeting has one file, also after its title changed, and no file is
+    /// shared. Only a file Sotto wrote for this meeting is ever replaced or
+    /// removed, and only while it is as Sotto left it: once somebody edited
+    /// it, it is theirs, and the meeting gets a new one.
     @discardableResult
     func exportMarkdown(_ id: String) -> URL? {
         let path = settings.meetingExportFolderPath
-        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done,
+        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done, !meeting.unreadable,
             let text = markdown(id)
         else { return nil }
         let folder = URL(fileURLWithPath: path, isDirectory: true)
-        let url = folder.appendingPathComponent(meeting.markdownFileName)
+        let data = Data(text.utf8)
+        let old = meeting.details.exported
+        let oldURL = old.map { URL(fileURLWithPath: $0.folder, isDirectory: true).appendingPathComponent($0.name) }
+        let isOurs = old != nil && !isTaken(old!, by: id) && oldURL.flatMap(Self.digest) == old!.digest
+        // The name it has stays when it still fits the title.
+        let names = meeting.markdownFileNames
+        let kept = old?.folder == path ? names.filter { $0 == old?.name } : []
+        let name = (kept + names).first { name in
+            if isTaken(.init(folder: path, name: name, digest: Data()), by: id) { return false }
+            let url = folder.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: url.path) { return true }
+            return (isOurs && old?.folder == path && old?.name.compare(name, options: .caseInsensitive) == .orderedSame) || Self.digest(url) == Self.digest(data)
+        }
         do {
+            guard let name else { throw SottoError.message("There are too many files with this name.") }
+            let url = folder.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try data.write(to: url, options: .atomic)
+            store.updateMeeting(id) { $0.details.exported = .init(folder: path, name: name, digest: Self.digest(data)) }
+            // Compared as files: another spelling of the same name is the file just written.
+            if isOurs, let oldURL, !Self.isSameFile(oldURL, url) { try? FileManager.default.removeItem(at: oldURL) }
+            exportProblem[id] = nil
             return url
         } catch {
-            notesProblem[id] = "The Markdown copy could not be saved: \(error.localizedDescription)"
+            exportProblem[id] = "The Markdown copy could not be saved. \(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// Sotto up to 0.2 did not note which file it wrote. Called before a
+    /// meeting changes: a file that says exactly what Sotto would write now is its own.
+    func recognizeExport(_ id: String) {
+        let path = settings.meetingExportFolderPath
+        guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done, meeting.details.exported == nil,
+            let text = markdown(id)
+        else { return }
+        let export = Meeting.Export(folder: path, name: meeting.markdownFileName, digest: Self.digest(Data(text.utf8)))
+        guard !isTaken(export, by: id),
+            Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(export.name)) == export.digest
+        else { return }
+        store.updateMeeting(id) { $0.details.exported = export }
+    }
+
+    /// True when another meeting's copy has this name.
+    private func isTaken(_ export: Meeting.Export, by id: String) -> Bool {
+        store.meetings.contains {
+            $0.id != id && $0.details.exported?.folder == export.folder
+                && $0.details.exported?.name.compare(export.name, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
+    private static func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+    private static func digest(_ url: URL) -> Data? { (try? Data(contentsOf: url)).map(digest) }
+
+    private static func isSameFile(_ one: URL, _ two: URL) -> Bool {
+        func number(_ url: URL) -> Int? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? Int }
+        guard let first = number(one), let second = number(two) else { return true }
+        return first == second
     }
 
     /// Writes (or rewrites) the notes from the saved transcript, and again
@@ -494,6 +551,7 @@ final class MeetingController: ObservableObject {
             staleNotes.insert(id)
             return
         }
+        recognizeExport(id)
         working[id] = "Writing notes"
         Task {
             await writeNotes(id)
@@ -508,6 +566,8 @@ final class MeetingController: ObservableObject {
     // MARK: Details
 
     func setTitle(_ id: String, _ title: String) {
+        recognizeExport(id)
+        defer { exportMarkdown(id) }
         store.updateMeeting(id) {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed != $0.title else { return }
@@ -520,6 +580,7 @@ final class MeetingController: ObservableObject {
     /// Takes "Chris, Dana". With one name, that person is the call audio.
     func setPeople(_ id: String, _ text: String) {
         let before = store.meeting(id)?.details.people
+        recognizeExport(id)
         store.updateMeeting(id) {
             let people = Meeting.parsePeople(text)
             guard people != $0.details.people else { return }
@@ -533,6 +594,7 @@ final class MeetingController: ObservableObject {
         corrections[id] = nil
         teachOnlyPerson(id)
         renameInNotes(id)
+        exportMarkdown(id)
     }
 
     /// Notes written before someone was named still say "Them". Once a

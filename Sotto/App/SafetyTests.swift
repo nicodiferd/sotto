@@ -229,7 +229,33 @@ enum SafetyTests {
         meetings.exportMarkdown(id)
         check("an edited file is never written over", text(mine).contains("my own remark") && files().count == 3, "\(files())")
 
-        for meeting in [id, second] { store.deleteMeeting(meeting) }
+        // Sotto up to 0.2 wrote files without noting which.
+        let earlier = finished(model, "the crane is painted green", at: Date(timeIntervalSince1970: 1_796_000_000))
+        let stem = store.meeting(earlier)?.markdownFileName ?? ""
+        try? (meetings.markdown(earlier) ?? "").write(to: folder.appendingPathComponent(stem), atomically: true, encoding: .utf8)
+        meetings.setSpeakerName(earlier, speaker: "s1", name: "Finn")
+        check("a file from before Sotto kept track is replaced too",
+            files().filter { text($0).contains("painted green") }.count == 1 && files().contains { text($0).contains("**Finn**") }, "\(files())")
+        meetings.setTitle(earlier, "crane")
+        meetings.setTitle(earlier, "Crane")
+        check("a new title moves the file, also when only its capitals change",
+            files().filter { text($0).contains("painted green") }.count == 1 && files().contains { text($0).contains("# Crane") } && files().allSatisfy { !$0.hasPrefix("2026-11-30") || $0.count == 19 }, "\(files())")
+        let elsewhere = folder.appendingPathComponent("elsewhere", isDirectory: true)
+        model.settings.meetingExportFolderPath = elsewhere.path
+        meetings.exportMarkdown(earlier)
+        check("choosing another folder moves the file at its next change",
+            !files().contains { text($0).contains("painted green") } && (try? fm.contentsOfDirectory(atPath: elsewhere.path))?.count == 1, "\(files())")
+
+        let blocked = folder.appendingPathComponent("a file, not a folder")
+        try? Data().write(to: blocked)
+        model.settings.meetingExportFolderPath = blocked.path
+        meetings.exportMarkdown(earlier)
+        let told = meetings.exportProblem[earlier] != nil
+        model.settings.meetingExportFolderPath = folder.path
+        meetings.exportMarkdown(earlier)
+        check("a copy that could not be saved is mentioned until it is", told && meetings.exportProblem[earlier] == nil, "")
+
+        for meeting in [id, second, earlier] { store.deleteMeeting(meeting) }
         store.deleteTerms(Set(store.terms.map(\.id)))
         meetings.corrections = [:]
         try? fm.removeItem(at: folder)

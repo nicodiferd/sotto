@@ -462,6 +462,10 @@ struct MeetingDetail: View {
                         }
                     }
                 }
+                if let problem = meetings.exportProblem[meeting.id] {
+                    Label(problem, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.warning)
+                }
                 if !turns.isEmpty {
                     notes
                     if !isSettling { VoicesCard(meeting: meeting).matchAnchor(MatchFocus.anchor("voices")) }

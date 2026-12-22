@@ -283,6 +283,7 @@ extension MeetingController {
 
     /// Runs a change so that it can be undone.
     private func correcting(_ id: String, _ title: String, _ change: () -> Void) {
+        recognizeExport(id)
         guard let meeting = store.meeting(id) else { return }
         let labels = store.segments(of: id).map { ($0.id, (speaker: $0.speaker, echo: $0.echo)) }
         let known = Set(store.terms.map(\.id))
@@ -306,6 +307,7 @@ extension MeetingController {
     func undoCorrection(_ id: String) {
         guard var stack = corrections[id], let last = stack.popLast() else { return }
         corrections[id] = stack.isEmpty ? nil : stack
+        recognizeExport(id)
         store.relabelSegments(id, last.labels)
         store.updateMeeting(id) {
             // Only what is about voices: a title or notes written since stay.
@@ -776,6 +778,7 @@ extension MeetingController {
     @discardableResult
     func separateAgain(_ id: String) async -> Bool {
         guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return false }
+        recognizeExport(id)
         separating.insert(id)
         setWorking(id, "Telling voices apart")
         let done = await separateKept(id)
