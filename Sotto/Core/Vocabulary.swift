@@ -443,6 +443,15 @@ enum English {
         return known
     }
 
+    /// A word with a meaning in lowercase: "will" and "mark", but not "dana",
+    /// which `isEverydayWord` counts because first names are in its lists.
+    nonisolated static func isOrdinary(_ word: String) -> Bool { lowercaseWords.contains(word) }
+
+    nonisolated private static let lowercaseWords: Set<String> = {
+        let text = (try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8)) ?? ""
+        return Set(text.split(whereSeparator: \.isNewline).filter { $0.first?.isLowercase == true }.map { String($0) })
+    }()
+
     /// True when the system spell checker accepts this exact spelling.
     static func isKnownSpelling(_ word: String) -> Bool {
         let miss = NSSpellChecker.shared.checkSpelling(

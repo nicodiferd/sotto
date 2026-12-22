@@ -77,6 +77,7 @@ actor Cleaner {
     /// Downloads the model from Hugging Face on first use, then keeps it loaded.
     func prepare(modelID: String, progress: @escaping @Sendable (Double) -> Void) async throws {
         if loadedModelID == modelID, container != nil { return }
+        answering?.cancel()
         container = nil
         loadedModelID = nil
         let configuration = ModelConfiguration(id: modelID, extraEOSTokens: ["<|im_end|>"])
@@ -92,6 +93,8 @@ actor Cleaner {
     /// An answer being written, which gives way to a dictation.
     private var answering: Task<Void, Error>?
     private var gaveWay = false
+    /// Dictations being cleaned right now.
+    private var cleaning = 0
 
     /// Thrown when a dictation needed the model. Ask again once it is done.
     struct GaveWay: Error {}
@@ -104,6 +107,7 @@ actor Cleaner {
     ) async throws {
         guard let container else { throw SottoError.modelNotReady }
         try Task.checkCancellation()
+        guard cleaning == 0 else { throw GaveWay() }
         let parameters = GenerateParameters(maxTokens: maxTokens, temperature: 0)
         gaveWay = false
         let work = Task {
@@ -132,8 +136,9 @@ actor Cleaner {
                 work.cancel()
             }
         } catch {
-            if gaveWay { throw GaveWay() }
+            // Stopped by the user counts for more than a dictation at the same moment.
             if Task.isCancelled { throw CancellationError() }
+            if gaveWay { throw GaveWay() }
             if error is CancellationError { throw SottoError.message("The model took too long.") }
             throw error
         }
@@ -154,6 +159,8 @@ actor Cleaner {
     ) async throws -> String {
         let instructions = Cleaner.prompt(for: style)
         guard let container else { throw SottoError.modelNotReady }
+        cleaning += 1
+        defer { cleaning -= 1 }
         if let answering {
             gaveWay = true
             answering.cancel()

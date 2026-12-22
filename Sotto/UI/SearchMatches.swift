@@ -87,6 +87,8 @@ struct MatchFocus: Equatable {
     /// The line being shown, and for a long dictation which match in it.
     var line: String
     var part = 0
+    /// Shows whole lines, as the source of an answer, not the words of a search.
+    var isCited = false
     /// Changes on every step, so going to the same place again scrolls again.
     var step = 0
 
@@ -116,13 +118,13 @@ struct MatchFocus: Equatable {
         guard lines.contains(line) else { return AttributedString(text) }
         var result = AttributedString(text, marking: query.highlights(in: text))
         // Without words to mark, the line itself is what was looked for.
-        if query.isEmpty { result.backgroundColor = line == self.line ? Theme.match : Theme.matchLine }
+        if isCited { result.backgroundColor = line == self.line ? Theme.match : Theme.matchLine }
         return result
     }
 
     func anchors(in text: String, line: String) -> [Anchor] {
         guard lines.contains(line) else { return [] }
-        if query.isEmpty { return [Anchor(id: Self.anchor(line), position: 0)] }
+        if isCited { return [Anchor(id: Self.anchor(line), position: 0)] }
         return Self.stops(in: text, query: query).enumerated().map { index, range in
             Anchor(id: Self.anchor(line, index), position: Self.position(range.lowerBound, in: text))
         }
@@ -139,7 +141,7 @@ struct MatchFocus: Equatable {
             let start = AttributedString.Index(shown.lowerBound, within: result),
             let end = AttributedString.Index(shown.upperBound, within: result)
         {
-            result[start..<end].backgroundColor = query.isEmpty ? Theme.match : Theme.matchLine
+            result[start..<end].backgroundColor = isCited ? Theme.match : Theme.matchLine
         }
         for word in words {
             guard let start = AttributedString.Index(word.range.lowerBound, within: result),
@@ -286,7 +288,7 @@ struct FoundDetail: View {
 
     private var match: MatchFocus? {
         guard stops.indices.contains(current) else { return nil }
-        return MatchFocus(query: query, lines: lines, line: stops[current].line, part: stops[current].part, step: step)
+        return MatchFocus(query: query, lines: lines, line: stops[current].line, part: stops[current].part, isCited: !cited.isEmpty, step: step)
     }
 
     var body: some View {
@@ -366,9 +368,12 @@ struct FoundDetail: View {
         if !cited.isEmpty {
             query = SearchQuery()
             lines = Set(cited)
+            // Another source of the same meeting, or new lines in it, leave the reader in place.
+            let isSame = opened?.hit == hit.id
+            let place = isSame && stops.indices.contains(current) ? stops[current].line : hit.line
             stops = cited.map { Stop(line: $0) }
-            current = cited.firstIndex(of: hit.line) ?? 0
-            if opened != request { step += 1 }
+            current = cited.firstIndex(of: place) ?? cited.firstIndex(of: hit.line) ?? 0
+            if !isSame { step += 1 }
             opened = request
             return
         }

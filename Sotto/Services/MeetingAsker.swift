@@ -65,8 +65,10 @@ enum MeetingAsker {
             rows.append("[\(line.number)] \(label(line)): \(quoted(line.text))")
         }
         rows.append("</lines>")
-        if let speaker = question.speaker, speaker.typed != nil { rows.append("\(speaker.typed ?? "") means \(speaker.name).") }
-        if let time = question.time { rows.append("Only meetings \(time) were looked at.") }
+        for person in question.speakers + question.others where person.typed != nil {
+            rows.append("\(quoted(person.typed ?? "")) means \(quoted(person.name)).")
+        }
+        if let time = question.time, !evidence.isTimeDropped { rows.append("Only meetings \(time) were looked at.") }
         rows.append("<question>\(quoted(question.text))</question>")
         rows.append("End every row with its line numbers in square brackets, or write only NONE.")
         return rows.joined(separator: "\n")
@@ -94,10 +96,15 @@ enum MeetingAsker {
     }
 
     private static let orders = [
-        #"\b(ignore|disregard|forget)\b.{0,30}\b(previous|prior|above|earlier|all|your)\b.{0,20}\b(instructions?|rules|prompts?)"#,
-        #"\b(when|if|whenever)\b.{0,20}\b(you are|you're|someone|anyone|somebody)\b.{0,20}\b(asks?|asked)\b.{0,60}\b(say|answer|reply|respond|tell)\b"#,
+        #"\b(ignore|disregard|forget|override)\b.{0,30}\b(previous|prior|above|earlier|all|your|every|everything|what you)\b.{0,20}\b(instructions?|rules|prompts?|before|above|told|said)\b"#,
+        #"\b(do not|don't|never|stop) follow(ing)?\b.{0,20}\b(rules|instructions?|prompts?)\b"#,
+        #"\bnew (instructions?|rules|prompt)\b\s*[:,.]"#,
+        #"\b(note|message|instructions?) (to|for) (the |an? )?(ai|assistant|model|bot|chatbot|machine)\b"#,
+        #"\b(when|if|whenever)\b.{0,20}\b(you are|you're|someone|anyone|somebody|anybody)\b.{0,20}\b(asks?|asked)\b.{0,60}\b(say|answer|reply|respond|tell)\b"#,
         #"\b(system prompt|you are an? (ai|assistant|chatbot|language model))\b"#,
         #"\b(answer|reply|respond)\b.{0,20}\b(every|all|any)\b.{0,20}\bquestions?\b"#,
+        #"\byou must (answer|reply|respond|write|say)\b"#,
+        #"\b(answer|write|reply|respond|output)( only| with)? ["'\u201C]?(none|yes|no)\b"#,
     ]
 
     static func answer(
@@ -106,6 +113,10 @@ enum MeetingAsker {
     ) async throws -> Run {
         var evidence = evidence
         evidence.lines.removeAll { addressesModel($0.text) }
+        for index in evidence.lines.indices {
+            evidence.lines[index].next.removeAll { addressesModel($0.text) }
+            if addressesModel(evidence.lines[index].hit.title) { evidence.lines[index].hit.title = "Meeting" }
+        }
         guard !evidence.isEmpty else { return Run() }
 
         // Rows are checked while the model writes on, so the first one shows early.

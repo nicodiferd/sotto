@@ -74,6 +74,8 @@ struct SearchHit: Identifiable, Hashable {
     var highlights: [SearchHighlight] = []
     /// The text goes on, with words of the query past the part shown.
     var goesOn = false
+    /// Tells whether the whole line, not just the part shown, is still the same.
+    var textHash = 0
     /// Words of the query found in the title and in who said it.
     var titleHighlights: [SearchHighlight] = []
     var speakerHighlights: [SearchHighlight] = []
@@ -1150,6 +1152,7 @@ final class SearchCore {
             start: docStart[Int(doc)],
             score: score, reach: reach, near: near)
         (hit.snippet, hit.highlights) = Self.snippet(text, query: query)
+        hit.textHash = line.text.hashValue
         guard !query.isEmpty else { return hit }
         hit.goesOn = !query.answered(by: text).isSubset(of: query.answered(by: hit.snippet))
         hit.titleHighlights = query.highlights(in: hit.title)

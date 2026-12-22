@@ -33,7 +33,7 @@ struct AnswerList: View {
                 if let tag { proxy.scrollTo(tag) }
             }
         }
-        .onChange(of: answer.phase) { _, _ in announce() }
+        .onChange(of: answer.phase, initial: true) { _, _ in announce() }
     }
 
     /// What is happening, or how to read what is there.
@@ -59,6 +59,9 @@ struct AnswerList: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            if let reason = answer.cutShort {
+                Text("There may be more to it. \(reason)").font(.caption).foregroundStyle(.secondary)
+            }
             if let understood = answer.understood, answer.nothing == nil {
                 Text(understood).font(.caption).foregroundStyle(.secondary)
             }
@@ -77,7 +80,7 @@ struct AnswerList: View {
 
     private var needsAskAgain: Bool {
         if case .withoutModel = answer.phase { return true }
-        return answer.isOutdated || answer.phase == .stopped
+        return answer.isOutdated || answer.phase == .stopped || answer.cutShort != nil
     }
 
     private func working(_ text: String) -> some View {
@@ -161,6 +164,7 @@ private struct SourceRow: View {
         .padding(.leading, 12)
         .listRowSeparator(.hidden)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Source. \(hit.speaker ?? "Notes"), \(hit.title). \(hit.snippet)")
+        .accessibilityLabel(
+            "Source. \(hit.speaker ?? "Notes")\(hit.field == .spoken ? " at \(formatClock(hit.start))" : ""), \(hit.title), \(hit.date.formatted(.dateTime.month(.wide).day().year())). \(hit.snippet)")
     }
 }

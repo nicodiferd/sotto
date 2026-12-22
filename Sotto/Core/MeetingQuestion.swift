@@ -16,12 +16,15 @@ struct MeetingQuestion: Equatable {
 
     var text: String
     var wish = Wish.said
-    /// Only what this person said counts.
-    var speaker: Person?
+    /// Only what these people said counts.
+    var speakers: [Person] = []
+    var speaker: Person? { speakers.first }
     /// Other people the question names.
     var others: [Person] = []
     /// Someone who is not in any meeting: there is nothing to answer.
     var stranger: String?
+    /// Names that are also ordinary words, such as "Will" and "Mark".
+    var ordinaryNames: Set<String> = []
     /// The words that carry the topic, folded.
     var topic: [String] = []
     var from: Date?
@@ -29,75 +32,100 @@ struct MeetingQuestion: Equatable {
     var to: Date?
     /// The time as understood, to show with the answer: "Dec 7 to Dec 13".
     var time: String?
+    /// The time was a bare month or weekday, which may be what the question is
+    /// about ("a launch in March") and not when it was talked about.
+    var isTimeLoose = false
+    /// The same question with those words as its topic.
+    var withoutTime: [String] = []
 
     init(
         _ text: String, people: [Person], now: Date = Date(), calendar: Calendar = .current,
-        isEveryday: (String) -> Bool = { _ in false }
+        isEveryday: (String) -> Bool = { _ in false }, isOrdinary: (String) -> Bool = { _ in false }, isKnown: (String) -> Bool = { _ in false }
     ) {
         self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = SearchText.tokens(text).filter { !$0.joined }
         var words = tokens.map(\.text)
         let utf8 = Array(text.utf8)
-        let capital = tokens.map { token -> Bool in
-            String(decoding: utf8[token.start..<token.end], as: UTF8.self).first?.isUppercase ?? false
-        }
+        func raw(_ index: Int) -> String { String(decoding: utf8[tokens[index].start..<tokens[index].end], as: UTF8.self) }
+        let capital = tokens.indices.map { raw($0).first?.isUppercase ?? false }
         var used = Set<Int>()
 
         if let found = Self.time(words, now: now, calendar: calendar) {
-            (from, to, time) = (found.from, found.to, found.title)
+            (from, to, time, isTimeLoose) = (found.from, found.to, found.title, found.isLoose)
             used.formUnion(found.words)
+            if found.isLoose { withoutTime = found.words.sorted().map { words[$0] }.filter { !Self.idle.contains($0) } }
         }
 
-        // Names, exact first, then the way they sound or are misspelled.
-        var parts: [String: Person] = [:]
-        for person in people {
-            for part in SearchText.tokens(person.name).filter({ !$0.joined }).map(\.text) where part.count >= 2 && parts[part] == nil {
-                parts[part] = person
+        // Names: the longest first, so "Dana Jones" is not Dana Smith.
+        let names = people.map { person in (person: person, parts: SearchText.tokens(person.name).filter { !$0.joined }.map(\.text)) }
+        for part in names.flatMap(\.parts) where isOrdinary(part) { ordinaryNames.insert(part) }
+        let helpers: Set<String> = ["did", "does", "do", "has", "have", "had", "is", "was", "would", "will"]
+        func isSubject(_ index: Int) -> Bool {
+            guard index > 0, helpers.contains(words[index - 1]) else { return false }
+            return words[(index + 1)...].prefix(5).contains { Self.speech.contains($0) || Self.taskWords.contains($0) }
+        }
+        var named: [(range: Range<Int>, people: [Person])] = []
+        var index = 0
+        while index < words.count {
+            defer { index += 1 }
+            guard !used.contains(index), !Self.idle.contains(words[index]) || (capital[index] && index > 0) else { continue }
+            var length = 0
+            var who: [Person] = []
+            for (person, parts) in names where !parts.isEmpty {
+                let matched = words[index...].starts(with: parts) ? parts.count : parts.contains(words[index]) && words[index].count >= 2 ? 1 : 0
+                if matched > length { (length, who) = (matched, [person]) } else if matched == length, matched > 0 { who.append(person) }
             }
-        }
-        func speaks(after index: Int) -> Bool {
-            let before = index > 0 ? words[index - 1] : ""
-            if before == "to", index > 1, words[index - 2] == "according" { return true }
-            // "did Dana say", "Dana said", "has Dana promised", "Dana's opinion".
-            let next = words[(index + 1)...].prefix(3).prefix { !["we", "you", "they", "he", "she"].contains($0) }
-            return next.contains { Self.speech.contains($0) }
-        }
-        var named: [(index: Int, person: Person)] = []
-        for (index, word) in words.enumerated() where !used.contains(index) && !Self.idle.contains(word) {
             // "will" and "mark" are names only when written like one.
-            if let person = parts[word], capital[index] || !isEveryday(word) {
-                if named.last?.person.key != person.key { named.append((index, person)) }
-                used.insert(index)
-                continue
+            if length == 1, ordinaryNames.contains(words[index]), !isSubject(index), !capital[index] || index == 0 { length = 0 }
+            if length == 0, words[index].count >= 4, !isEveryday(words[index]), capital[index] && index > 0 || isSubject(index),
+                let close = Self.closest(words[index], in: names.flatMap(\.parts))
+            {
+                who = names.filter { $0.parts.contains(close) }.map(\.person)
+                for at in who.indices { who[at].typed = raw(index) }
+                length = 1
             }
-            let looksLikeName = capital[index] && index > 0
-            guard word.count >= 4, looksLikeName || !isEveryday(word), looksLikeName || speaks(after: index) else { continue }
-            if let close = Self.closest(word, in: Array(parts.keys)), var person = parts[close] {
-                person.typed = String(decoding: utf8[tokens[index].start..<tokens[index].end], as: UTF8.self)
-                named.append((index, person))
-                used.insert(index)
-            } else if speaks(after: index), looksLikeName, stranger == nil {
-                stranger = String(decoding: utf8[tokens[index].start..<tokens[index].end], as: UTF8.self)
-            }
-        }
-        // "What did I promise" is about the user's own lines.
-        if let index = words.firstIndex(of: "i"), index > 0, speaks(after: index),
-            let me = people.first(where: { $0.key == SearchText.nameKey(SearchItem.me) })
-        {
-            named.append((index, me))
-        }
-        if let first = named.first(where: { speaks(after: $0.index) }) {
-            speaker = first.person
-            others = named.map(\.person).filter { $0.key != first.person.key }
-        } else {
-            others = named.map(\.person)
+            guard length > 0 else { continue }
+            named.append((index..<index + length, who))
+            used.formUnion(index..<index + length)
+            index += length - 1
         }
 
-        if words.contains(where: Self.openWords.contains) || text.lowercased().contains("still need") {
+        // Who said it. "Did Dana say" and "did I ask Dana" name the one after
+        // the verb; "Dana said" and "Dana's opinion" the one before.
+        var chain: [Int] = []
+        let me = people.first { $0.key == SearchText.nameKey(SearchItem.me) }
+        let asksWho = words.contains("who") || words.contains("whose") || words.contains("anyone") || words.contains("anybody")
+        if !asksWho {
+            if let place = words.indices.first(where: { $0 > 0 && helpers.contains(words[$0 - 1]) && ["i", "we", "you", "they", "he", "she", "it"].contains(words[$0]) }) {
+                // "What do I need to know" asks nothing about what I said.
+                if words[place] == "i", let me, words[(place + 1)...].prefix(2).contains(where: Self.ownWords.contains) { speakers = [me] }
+            } else if let first = named.indices.first(where: { isSubject(named[$0].range.lowerBound) }) {
+                chain = [first]
+            } else if let first = named.indices.first(where: { place in
+                let range = named[place].range
+                if range.lowerBound > 1, words[range.lowerBound - 1] == "to", words[range.lowerBound - 2] == "according" { return true }
+                if range.lowerBound > 0, words[range.lowerBound - 1] == "that" { return false }
+                return words[range.upperBound...].prefix(2).contains { Self.speech.contains($0) }
+            }) {
+                chain = [first]
+            }
+            // "Dana and Marek"
+            while let last = chain.last, named.indices.contains(last + 1), named[last + 1].range.lowerBound == named[last].range.upperBound + 1,
+                words[named[last].range.upperBound] == "and" { chain.append(last + 1) }
+        }
+        speakers += chain.flatMap { named[$0].people }
+        others = named.indices.filter { !chain.contains($0) }.flatMap { named[$0].people }
+        // "Did Omar say": a name right where a speaker belongs, that nothing knows.
+        if speakers.isEmpty, let place = words.indices.first(where: {
+            !used.contains($0) && capital[$0] && isSubject($0) && !Self.idle.contains(words[$0]) && words[($0 + 1)...].prefix(2).contains(where: Self.speech.contains)
+        }), !isKnown(words[place]) {
+            stranger = raw(place)
+        }
+
+        let lower = text.lowercased()
+        if words.contains(where: Self.openWords.contains) || lower.contains("still need") {
             wish = .open
-        } else if words.contains(where: Self.taskWords.contains) || text.lowercased().contains("take on")
-            || text.lowercased().contains("taken on")
-        {
+        } else if words.contains(where: Self.taskWords.contains) || lower.contains("take on") || lower.contains("taken on") {
             wish = .tasks
         } else if words.contains(where: Self.decisionWords.contains) {
             wish = .decided
@@ -105,15 +133,19 @@ struct MeetingQuestion: Equatable {
 
         for index in used { words[index] = "" }
         var seen = Set<String>()
-        topic = words.filter {
-            !$0.isEmpty && ($0.count > 1 || $0.first!.isNumber) && !Self.idle.contains($0) && !Self.speech.contains($0)
-                && !Self.openWords.contains($0) && !Self.taskWords.contains($0) && !Self.decisionWords.contains($0)
+        let kept = words.filter { !$0.isEmpty && ($0.count > 1 || $0.first!.isNumber || $0.utf8.count > 1) && !Self.idle.contains($0) }
+        topic = kept.filter {
+            !Self.speech.contains($0) && !Self.openWords.contains($0) && !Self.taskWords.contains($0) && !Self.decisionWords.contains($0)
                 && seen.insert($0).inserted
+        }
+        // "What was the offer?" is about an offer, not about offering.
+        if topic.isEmpty, speakers.isEmpty, others.isEmpty, wish != .open {
+            topic = kept.filter { !Self.saying.contains($0) && !Self.taskWords.contains($0) && !Self.decisionWords.contains($0) }
         }
     }
 
     /// Nothing to look for: "what did they say?"
-    var isEmpty: Bool { topic.isEmpty && speaker == nil && others.isEmpty && from == nil && wish == .said }
+    var isEmpty: Bool { topic.isEmpty && speakers.isEmpty && others.isEmpty && from == nil && wish == .said }
 
     // MARK: Words
 
@@ -123,6 +155,14 @@ struct MeetingQuestion: Equatable {
         "agree", "agreed", "ask", "asked", "like", "liked", "prefer", "preferred", "argue", "argued", "recommend", "recommended",
         "explain", "explained", "answer", "answered", "report", "reported", "commit", "committed", "opinion", "view", "views",
         "need", "needed", "claim", "claimed", "worry", "worried", "talk", "talked", "taken", "take", "took", "respond", "responded",
+    ]
+    /// Only ever about speaking, never a topic.
+    private static let saying: Set<String> = ["say", "said", "says", "saying", "tell", "told", "think", "thinks", "thought", "talk", "talked", "mention", "mentioned"]
+    /// What "I" does when a question is about the user's own lines.
+    private static let ownWords: Set<String> = [
+        "say", "said", "promise", "promised", "tell", "told", "mention", "mentioned", "suggest", "suggested", "propose", "proposed",
+        "ask", "asked", "agree", "agreed", "commit", "committed", "offer", "offered", "decide", "decided", "answer", "answered", "explain",
+        "explained", "take", "taken", "report", "reported",
     ]
     static let openWords: Set<String> = ["open", "undecided", "unresolved", "unanswered", "pending", "outstanding", "unclear"]
     static let taskWords: Set<String> = ["promise", "promised", "tasks", "task", "todo", "todos", "action", "actions", "commit", "committed"]
@@ -169,90 +209,124 @@ struct MeetingQuestion: Equatable {
         "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
     ]
 
+    struct Span {
+        var from: Date?
+        var to: Date?
+        var title: String
+        var words: Set<Int>
+        var isLoose = false
+    }
+
     /// The first time the question names, as whole days in the past.
-    static func time(_ words: [String], now: Date, calendar: Calendar)
-        -> (from: Date, to: Date?, title: String, words: Set<Int>)?
-    {
+    static func time(_ words: [String], now: Date, calendar: Calendar) -> Span? {
         let today = calendar.startOfDay(for: now)
-        func day(_ offset: Int, from start: Date? = nil) -> Date {
-            calendar.date(byAdding: .day, value: offset, to: start ?? today) ?? today
-        }
-        func title(_ from: Date, _ to: Date?) -> String {
-            func short(_ date: Date) -> String { date.formatted(.dateTime.month(.abbreviated).day()) }
+        func add(_ unit: Calendar.Component, _ count: Int, _ date: Date) -> Date { calendar.date(byAdding: unit, value: count, to: date) ?? date }
+        func title(_ from: Date?, _ to: Date?) -> String {
+            func short(_ date: Date) -> String {
+                calendar.component(.year, from: date) == calendar.component(.year, from: now)
+                    ? date.formatted(.dateTime.month(.abbreviated).day()) : date.formatted(.dateTime.month(.abbreviated).day().year())
+            }
+            guard let from else { return "before \(to.map(short) ?? "")" }
             guard let to else { return "since \(short(from))" }
-            let last = day(-1, from: to)
+            let last = add(.day, -1, to)
             return last <= from ? "on \(short(from))" : "\(short(from)) to \(short(last))"
         }
-        func span(_ from: Date, _ to: Date?, _ used: ClosedRange<Int>) -> (Date, Date?, String, Set<Int>) {
-            (from, to, title(from, to), Set(used))
+        /// "Since" and "before" in front of a time open one side of it.
+        func span(_ from: Date, _ to: Date, _ used: ClosedRange<Int>, loose: Bool = false) -> Span {
+            var (from, to, used): (Date?, Date?, Set<Int>) = (from, to, Set(used))
+            if let first = used.min(), first > 0 {
+                switch words[first - 1] {
+                case "since", "after": (to, used) = (nil, used.union([first - 1]))
+                case "before", "until": (from, to, used) = (nil, from, used.union([first - 1]))
+                case "on", "in", "during", "from", "of": used.insert(first - 1)
+                default: break
+                }
+            }
+            return Span(from: from, to: to, title: title(from, to), words: used, isLoose: loose)
         }
-        let week = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? today
-        let month = calendar.dateInterval(of: .month, for: now)?.start ?? today
-        let year = calendar.dateInterval(of: .year, for: now)?.start ?? today
+        func start(_ unit: Calendar.Component) -> Date { calendar.dateInterval(of: unit, for: now)?.start ?? today }
+        /// A bare month or weekday is a time only when something in the past is asked for.
+        let past: Set<String> = [
+            "did", "was", "were", "had", "said", "decided", "happened", "talked", "discussed", "agreed", "mentioned", "asked", "meeting",
+            "meetings", "promised", "decisions", "told", "came",
+        ]
+        let isPast = words.contains(where: past.contains)
 
         for (index, word) in words.enumerated() {
             let before = index > 0 ? words[index - 1] : ""
             let after = index + 1 < words.count ? words[index + 1] : ""
+            let second = index + 2 < words.count ? words[index + 2] : ""
             switch word {
-            case "today": return span(today, day(1), index...index)
-            case "yesterday": return span(day(-1), today, index...index)
+            case "today": return span(today, add(.day, 1, today), index...index)
+            case "yesterday": return span(add(.day, -1, today), today, index...index)
             case "last", "past", "previous", "this":
                 let isThis = word == "this"
-                switch after {
-                case "week":
-                    if word == "past" { return span(day(-6), day(1), index...index + 1) }
-                    let start = isThis ? week : calendar.date(byAdding: .weekOfYear, value: -1, to: week) ?? week
-                    return span(start, calendar.date(byAdding: .weekOfYear, value: 1, to: start), index...index + 1)
-                case "month":
-                    let start = isThis ? month : calendar.date(byAdding: .month, value: -1, to: month) ?? month
-                    return span(start, calendar.date(byAdding: .month, value: 1, to: start), index...index + 1)
-                case "year":
-                    let start = isThis ? year : calendar.date(byAdding: .year, value: -1, to: year) ?? year
-                    return span(start, calendar.date(byAdding: .year, value: 1, to: start), index...index + 1)
-                default: break
+                let units: [String: Calendar.Component] = ["week": .weekOfYear, "month": .month, "year": .year]
+                // "The last week of the trial" is not a time in the calendar.
+                if let unit = units[after], second != "of" {
+                    if word == "past" { return span(add(unit, -1, add(.day, 1, today)), add(.day, 1, today), index...index + 1) }
+                    let from = isThis ? start(unit) : add(unit, -1, start(unit))
+                    return span(from, add(unit, 1, from), index...index + 1)
+                }
+                if after == "quarter" {
+                    let month = calendar.component(.month, from: now)
+                    let quarter = add(.month, -((month - 1) % 3), start(.month))
+                    let from = isThis ? quarter : add(.month, -3, quarter)
+                    return span(from, add(.month, 3, from), index...index + 1)
                 }
                 if let weekday = days.firstIndex(of: after) {
-                    let start = lastDay(weekday, today: today, calendar: calendar)
-                    return span(start, day(1, from: start), index...index + 1)
+                    let day = lastDay(weekday, today: today, calendar: calendar)
+                    return span(day, add(.day, 1, day), index...index + 1)
                 }
                 // "the last three weeks"
-                if !isThis, index + 2 < words.count, let count = Int(after) ?? numbers[after] {
-                    let unit: Calendar.Component?
-                    switch words[index + 2] {
-                    case "days", "day": unit = .day
-                    case "weeks", "week": unit = .weekOfYear
-                    case "months", "month": unit = .month
-                    default: unit = nil
-                    }
-                    if let unit, count < 1_000, let start = calendar.date(byAdding: unit, value: -count, to: today) {
-                        return span(start, day(1), index...index + 2)
-                    }
+                if !isThis, let count = Int(after) ?? numbers[after], let unit = component(second), count < 1_000 {
+                    return span(add(unit, -count, today), add(.day, 1, today), index...index + 2)
                 }
+            case "ago":
+                // "two weeks ago", "a month ago"
+                guard index >= 2, let unit = component(words[index - 1]) else { break }
+                let number = words[index - 2]
+                guard let count = Int(number) ?? numbers[number] ?? (["a", "one"].contains(number) ? 1 : nil), count < 1_000 else { break }
+                let then = add(unit, -count, today)
+                let whole = unit == .day ? DateInterval(start: then, end: add(.day, 1, then)) : calendar.dateInterval(of: unit, for: then)
+                if let whole { return span(whole.start, whole.end, index - 2...index) }
             default: break
             }
-            if let weekday = days.firstIndex(of: word), ["on", "since"].contains(before) {
-                let start = lastDay(weekday, today: today, calendar: calendar)
-                return span(start, before == "since" ? nil : day(1, from: start), index - 1...index)
+            if let weekday = days.firstIndex(of: word), ["on", "since", "before", "after"].contains(before), isPast || before == "since" {
+                let day = lastDay(weekday, today: today, calendar: calendar)
+                return span(day, add(.day, 1, day), index...index, loose: true)
             }
-            // "in October", but not "the launch in March" that is still to come.
-            if let number = months.firstIndex(of: word), ["in", "during", "since", "from", "on", "of"].contains(before) {
-                var parts = calendar.dateComponents([.year], from: now)
-                parts.month = number + 1
-                parts.day = 1
-                if let named = Int(after), named > 1_990, named < 2_200 { parts.year = named }
-                guard var start = calendar.date(from: parts) else { continue }
-                var used = index - 1...index
-                if start > now { start = calendar.date(byAdding: .year, value: -1, to: start) ?? start }
-                // "on November 12"
-                if let number = Int(after), (1...31).contains(number) {
-                    used = index - 1...index + 1
-                    let exact = day(number - 1, from: start)
-                    return span(exact, before == "since" ? nil : day(1, from: exact), used)
+            // "in October", but not "are we launching in March".
+            if let number = months.firstIndex(of: word), ["in", "during", "since", "from", "on", "before", "after"].contains(before) {
+                let dayOfMonth = Int(after.trimmingCharacters(in: .letters)).flatMap { (1...31).contains($0) ? $0 : nil }
+                let year = Int(dayOfMonth == nil ? after : second).flatMap { (1_990...2_200).contains($0) ? $0 : nil }
+                guard isPast || before == "since" || year != nil else { continue }
+                var parts = DateComponents(year: year ?? calendar.component(.year, from: now), month: number + 1, day: dayOfMonth ?? 1)
+                guard var from = calendar.date(from: parts) else { continue }
+                if year == nil, from > now {
+                    parts.year = (parts.year ?? 0) - 1
+                    from = calendar.date(from: parts) ?? from
                 }
-                return span(start, before == "since" ? nil : calendar.date(byAdding: .month, value: 1, to: start), used)
+                var last = index + (dayOfMonth == nil ? 0 : 1) + (year == nil ? 0 : 1)
+                var to = add(dayOfMonth == nil ? .month : .day, 1, from)
+                // "in October and November"
+                if dayOfMonth == nil, year == nil, after == "and", let other = months.firstIndex(of: second), other > number {
+                    to = add(.month, other - number, to)
+                    last = index + 2
+                }
+                return span(from, to, index...last, loose: dayOfMonth == nil && year == nil)
             }
         }
         return nil
+    }
+
+    private static func component(_ word: String) -> Calendar.Component? {
+        switch word {
+        case "day", "days": return .day
+        case "week", "weeks": return .weekOfYear
+        case "month", "months": return .month
+        default: return nil
+        }
     }
 
     private static func lastDay(_ weekday: Int, today: Date, calendar: Calendar) -> Date {

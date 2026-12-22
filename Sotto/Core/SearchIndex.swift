@@ -200,6 +200,16 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Which of these words are anywhere in the index.
+    func known(_ words: [String]) async -> Set<String> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.takeIn()
+                continuation.resume(returning: Set(words.filter(self.core.knows)))
+            }
+        }
+    }
+
     /// The lines a question is answered from.
     func evidence(for question: MeetingQuestion, base: SearchFilter) async -> AskEvidence {
         await withCheckedContinuation { continuation in

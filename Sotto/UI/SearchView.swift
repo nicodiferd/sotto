@@ -100,8 +100,8 @@ struct SearchView: View {
     private var filter: SearchFilter { navigation.searchFilter }
     private var hasWords: Bool { !SearchQuery(text).isEmpty }
     private var isLooking: Bool { hasWords || !filter.isEmpty }
-    /// The answer, as long as its question is still what the field says.
-    private var answer: AskAnswer? { asker.answer.flatMap { $0.question == text ? $0 : nil } }
+    /// The answer, as long as its question and filters are still the ones shown.
+    private var answer: AskAnswer? { asker.answer.flatMap { $0.question == text && $0.filter == filter ? $0 : nil } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -137,6 +137,8 @@ struct SearchView: View {
             navigation.searchRequestsSeen = asked
             typing = true
         }
+        .onChange(of: text) { _, _ in stopIfLeft() }
+        .onChange(of: filter) { _, _ in stopIfLeft() }
         .onChange(of: results.revision) { _, _ in settle() }
         .onChange(of: results.typed) { _, _ in settle() }
         .onChange(of: results.hits.map(\.id)) { _, _ in settle() }
@@ -155,11 +157,11 @@ struct SearchView: View {
                     .font(.title3)
                     .focused($typing)
                     .accessibilityLabel("Search everything")
-                    .accessibilityHint("Up and down arrows move through the results")
+                    .accessibilityHint("Up and down arrows move through the results. Return asks your meetings.")
                     // The arrows walk the results while the field keeps the keyboard.
                     .onKeyPress(.downArrow) { move(1) }
                     .onKeyPress(.upArrow) { move(-1) }
-                    .onKeyPress(.return) {
+                    .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: .down) { _ in
                         // Return also confirms a word in some input methods.
                         if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
                         ask()
@@ -168,6 +170,11 @@ struct SearchView: View {
                     .onKeyPress(.escape) {
                         if answer?.isRunning == true {
                             asker.stop()
+                            return .handled
+                        }
+                        if answer != nil {
+                            // First back to the results, then an empty field.
+                            asker.dismiss()
                             return .handled
                         }
                         guard !text.isEmpty else { return .ignored }
@@ -256,8 +263,13 @@ struct SearchView: View {
         }
     }
 
+    /// A question nobody can see the answer to any more should not keep the model busy.
+    private func stopIfLeft() {
+        if asker.answer?.isRunning == true, answer == nil { asker.stop() }
+    }
+
     private func ask() {
-        guard hasWords else { return }
+        guard hasWords, answer?.isRunning != true else { return }
         asker.ask(text, filter: filter)
     }
 

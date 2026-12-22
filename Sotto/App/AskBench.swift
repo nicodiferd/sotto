@@ -83,7 +83,7 @@ enum AskBench {
     }
 
     static func read(_ text: String, _ core: SearchCore) -> MeetingQuestion {
-        MeetingQuestion(text, people: people(core), now: AskSample.now, isEveryday: English.isEverydayWord)
+        MeetingQuestion(text, people: people(core), now: AskSample.now, isEveryday: English.isEverydayWord, isOrdinary: English.isOrdinary, isKnown: core.knows)
     }
 
     private static func has(_ pattern: String, _ text: String) -> Bool {

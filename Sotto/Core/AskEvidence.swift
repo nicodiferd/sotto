@@ -34,6 +34,9 @@ struct AskEvidence {
     /// The best matches first, to show when there is no answer.
     var closest: [SearchHit] = []
 
+    /// The time in the question was read as its topic, since no meeting was then.
+    var isTimeDropped = false
+
     var isEmpty: Bool { lines.isEmpty }
     func line(_ number: Int) -> Line? { lines.first { $0.number == number } }
 
@@ -44,10 +47,17 @@ struct AskEvidence {
     static let wordLimit = 900
 
     static func find(
-        _ question: MeetingQuestion, in core: SearchCore, finding: Finding = .related, base: SearchFilter = SearchFilter()
+        _ asked: MeetingQuestion, in core: SearchCore, finding: Finding = .related, base: SearchFilter = SearchFilter()
     ) -> AskEvidence {
         var evidence = AskEvidence()
+        var question = asked
         guard !question.isEmpty else { return evidence }
+        // No meeting in "March": then March is what the question is about.
+        if question.isTimeLoose, core.meetings(SearchFilter(from: question.from, to: question.to)).isEmpty {
+            question.topic += question.withoutTime
+            (question.from, question.to, question.time) = (nil, nil, nil)
+            evidence.isTimeDropped = true
+        }
         var filter = base
         filter.kind = nil
         filter.item = nil
@@ -76,10 +86,11 @@ struct AskEvidence {
         // A title is no evidence, but it says what the whole meeting was about.
         let titled = ranked.filter { $0.hit.field == .title && $0.matched.contains { $0 < topicCount } }
         ranked.removeAll { $0.hit.field == .title || $0.hit.field == .people }
-        let mine = base.person ?? question.speaker?.key
+        let mine: Set<String>? = base.person.map { [$0] } ?? (question.speakers.isEmpty ? nil : Set(question.speakers.map(\.key)))
         func isMine(_ line: SearchCore.RankedLine) -> Bool {
-            mine == nil || line.hit.speaker.map { SearchText.nameKey($0) == mine } ?? false
+            mine == nil || line.hit.speaker.map { mine!.contains(SearchText.nameKey($0)) } ?? false
         }
+        func namesMine(_ line: SearchCore.RankedLine) -> Bool { question.speakers.contains { names(line.text, $0) } }
 
         // Whole meetings, read once each.
         var read: [String: [SearchCore.RankedLine]] = [:]
@@ -92,9 +103,17 @@ struct AskEvidence {
         var seeds: [(line: SearchCore.RankedLine, score: Double)] = []
         if wanted.isEmpty {
             // Only a person, a time or "what is open": the newest meetings that fit.
-            for key in core.meetings(filter).prefix(12) {
-                for line in meeting(key) where line.hit.field == .spoken && isMine(line) || line.hit.field == .note && mine == nil {
-                    seeds.append((line, 1))
+            var meetings = 0
+            for key in core.meetings(filter) where meetings < 12 {
+                let fitting = meeting(key).filter { line in
+                    line.hit.field == .spoken ? isMine(line) : line.hit.field == .note && (mine == nil || namesMine(line))
+                }
+                guard !fitting.isEmpty else { continue }
+                meetings += 1
+                for line in fitting {
+                    // "I will" is a promise; small talk is not.
+                    let isPromise = line.hit.field == .note || promises.contains { line.text.lowercased().contains($0) }
+                    seeds.append((line, question.wish == .tasks && isPromise ? 3 : line.text.wordCount > 5 ? 1 : 0.5))
                 }
             }
         } else {
@@ -113,7 +132,7 @@ struct AskEvidence {
                     }
                 }
                 // Notes that name them, such as what they took on.
-                for line in strong where line.hit.field == .note && names(line.text, question.speaker) {
+                for line in strong where line.hit.field == .note && namesMine(line) {
                     seeds.append((line, line.score))
                 }
             }
@@ -146,7 +165,7 @@ struct AskEvidence {
             guard line.hit.field == .spoken || line.hit.field == .note else { return }
             if isFound { found.insert(line.hit.id) }
             guard words < wordLimit, chosen[line.hit.item, default: []].insert(line.hit.line).inserted else { return }
-            words += line.text.wordCount + 4
+            words += min(line.text.wordCount, 150) + 4
         }
 
         var order: [String] = []
@@ -170,7 +189,9 @@ struct AskEvidence {
             }
             var perMeeting: [String: Int] = [:]
             var kept: [SearchCore.RankedLine] = []
-            for seed in seeds.sorted(by: { $0.score > $1.score }).prefix(120) where kept.count < 40 {
+            // Equal ones stay in the order they were found: newest meetings first.
+            let best = seeds.enumerated().sorted { ($0.element.score, $1.offset) > ($1.element.score, $0.offset) }.map(\.element)
+            for seed in best.prefix(400) where kept.count < 40 {
                 // At most ten per meeting, so one long talk does not crowd out the rest.
                 guard perMeeting[seed.line.hit.item, default: 0] < 10 else { continue }
                 perMeeting[seed.line.hit.item, default: 0] += 1
@@ -200,12 +221,12 @@ struct AskEvidence {
                 guard chosen[key]!.contains(line.hit.line) else { continue }
                 evidence.lines.append(
                     Line(
-                        number: evidence.lines.count + 1, hit: line.hit, text: line.text,
+                        number: evidence.lines.count + 1, hit: line.hit, text: cut(line.text),
                         section: line.hit.field == .note ? section : nil,
                         isUnnamed: line.hit.speaker.map { SearchIndex.Person(id: "", name: $0).isPlaceholder } ?? false,
                         isFound: found.contains(line.hit.id),
                         next: places[line.hit.line].map { at in
-                            spoken[(at + 1)...].prefix(2).map { ($0.hit.speaker ?? "", $0.text) }
+                            spoken[(at + 1)...].prefix(2).map { ($0.hit.speaker ?? "", cut($0.text)) }
                         } ?? []))
             }
         }
@@ -214,10 +235,17 @@ struct AskEvidence {
         return evidence
     }
 
-    static func names(_ text: String, _ person: MeetingQuestion.Person?) -> Bool {
-        guard let person else { return false }
+    private static let promises = ["i will", "i'll", "i can", "let me", "i would", "i am going to", "i'm going to", "i take", "on me"]
+
+    static func names(_ text: String, _ person: MeetingQuestion.Person) -> Bool {
         let words = Set(SearchText.tokens(text).map(\.text))
         return SearchText.tokens(person.name).contains { !$0.joined && words.contains($0.text) }
+    }
+
+    /// One endless line would leave no room for any other.
+    private static func cut(_ text: String) -> String {
+        let words = text.split(whereSeparator: \.isWhitespace)
+        return words.count <= 150 ? text : words.prefix(150).joined(separator: " ")
     }
 
     /// Words that mean about the same, from the word list macOS ships.
