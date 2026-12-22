@@ -12,6 +12,8 @@ struct MeetingQuestion: Equatable {
         var name: String
         /// What was typed, when it was spelled another way.
         var typed: String?
+        /// Other names the lines may use for them.
+        var also: [String] = []
     }
 
     var text: String
@@ -60,7 +62,8 @@ struct MeetingQuestion: Equatable {
             if found.isLoose { withoutTime = found.words.sorted().map { words[$0] }.filter { !Self.idle.contains($0) } }
         }
 
-        isLatest = zip(words, words.dropFirst()).contains { ["last", "latest"].contains($0.0) && ["meeting", "call", "sync"].contains($0.1) }
+        // "Who made the last call" is about a decision.
+        isLatest = zip(words, words.dropFirst()).contains { ["last", "latest"].contains($0.0) && ["meeting", "call", "sync"].contains($0.1) } && !words.contains("made")
             || text.lowercased().contains("most recent meeting")
 
         // Names: the longest first, so "Dana Jones" is not Dana Smith.
@@ -148,7 +151,7 @@ struct MeetingQuestion: Equatable {
         .filter { index in
             // People, not "Q3", "CEO" or a street.
             named.contains { $0.range.contains(index) }
-                || (words[index].count >= 3 && words[index].allSatisfy(\.isLetter) && raw(index).dropFirst().contains(where: \.isLowercase) && !isEveryday(words[index]))
+                || (words[index].count >= 3 && words[index].allSatisfy(\.isLetter) && raw(index).dropFirst().contains(where: \.isLowercase) && !isOrdinary(words[index]))
         }
         .map { words[$0] }
         for index in used { words[index] = "" }

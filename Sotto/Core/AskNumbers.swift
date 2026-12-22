@@ -81,8 +81,13 @@ enum AskNumbers {
             let (start, end) = (words[at].start, words[at + length - 1].end)
             let kind = unit(after: at + length, start: start, end: end)
             // "Twelve dollars per year", "forty dollars a month"
-            let next = at + length + (kind != nil && at + length < words.count && units[words[at + length].text] != nil ? 1 : 0)
-            let per = next + 1 < words.count && ["per", "a", "each", "every"].contains(words[next].text) ? units[words[next + 1].text] ?? (words[next].text == "per" ? words[next + 1].text : nil) : nil
+            var next = at + length + (kind != nil && at + length < words.count && units[words[at + length].text] != nil ? 1 : 0)
+            // "Per seat per month": only the time matters, whatever the order.
+            var per: String?
+            while per == nil, next + 1 < words.count, ["per", "a", "each", "every"].contains(words[next].text) {
+                if let time = units[words[next + 1].text], !["percent", "dollar", "euro", "pound"].contains(time) { per = time }
+                next += 2
+            }
             found.append(Amount(value: value, unit: kind, per: per))
             // "Twenty twenty seven" is also a year.
             if all, let before, before.end == at, (19...20).contains(before.value), (10...99).contains(value) {

@@ -277,6 +277,21 @@ extension SelfTest {
             pass("The store opens in May.", [("Dana", "We open the store in May")], "When does the store open?"), !pass("The export is ready.", [("Dana", "I don't think the export is ready")], "Is the export ready?"),
         ]
         check("plain true answers get through", !truths.contains(false), "\(truths.enumerated().filter { !$0.element }.map(\.offset))")
+        let show = "Was the trade show cancelled?"
+        let seat = [("Dana", "The price is twelve dollars per month per seat")]
+        let more: [Bool] = [
+            !pass("Dana cancelled the trade show.", [("Dana", "Should we cancel the trade show?")], show), !pass("Dana said the trade show is cancelled.", [("Dana", "If sales drop we cancel the trade show")], show),
+            !pass("Dana wants to hire Renata.", [("Dana", "I might not hire Renata")], "Do we hire Renata?"), pass("The launch is in April.", [("Dana", "The launch is in April, let me know if you have questions")], launch),
+            pass("The marketing budget is 52,000.", [("Dana", "The marketing budget is fifty two thousand, if I remember correctly")], "What is the marketing budget?"), pass("The launch is in April.", [("Dana", "Can we move on, the launch is in April")], launch),
+            pass("The certificate had expired.", [("Dana", "The certificate had expired and nobody knew whether the reminder went out")], "Why was there an outage?"),
+            !pass("Dana started in January.", [("Dana", "I started in January")], "When does Sarah start?"), pass("The supplier delivered late.", [("Dana", "I can't believe the supplier delivered late again")], "How was the supplier?"),
+            pass("The design is not done.", [("Dana", "I don't believe the design is done")], "Is the design done?"), pass("The price is 12 dollars per seat per month.", seat), !pass("The price is 12 dollars per seat per year.", seat),
+            !pass("The trade show was cancelled.", [("Dana", "We refused to cancel the trade show")], show), !pass("The trade show was cancelled.", [("Dana", "We could cancel the trade show")], show),
+            !pass("The trade show was cancelled.", [("Dana", "When sales drop we cancel the trade show")], show), !pass("On December 9 you approved the budget.", [("Dana", "I approved the budget")], "Who approved the budget?"),
+            !pass("The budget was approved by you.", [("Dana", "I approved the budget")], "Who approved the budget?"), pass("You need two signatures on the contract.", [("Dana", "We need two signatures on the contract")], "What does the contract need?"),
+            !pass("The price went down from twelve dollars to fourteen dollars per seat.", [("Dana", "The price goes from twelve to fourteen dollars per seat")]),
+        ]
+        check("doubt counts for its own part of a line", !more.contains(false), "\(more.enumerated().filter { !$0.element }.map(\.offset))")
         func shown(_ text: String) -> AskStatement { AskStatement(id: 0, text: text, sources: []) }
         check("another month, person or a not is no repetition",
             !AskCheck.repeats(shown("The mobile app launch was in March."), shown("The mobile app launch is in April.")) && !AskCheck.repeats(shown("Marek wants to charge per seat."), shown("Dana wants to charge per seat."))

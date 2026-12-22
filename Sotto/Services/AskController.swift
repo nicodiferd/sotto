@@ -123,7 +123,7 @@ final class AskController: ObservableObject {
         let book = PeopleBook(terms: store.terms, ownName: settings.meetingName)
         for person in people where person.key != SearchText.nameKey(SearchItem.me) {
             guard let known = book.person(named: person.name), !known.isMe, SearchText.nameKey(known.name) != person.key else { continue }
-            people.append(.init(key: person.key, name: known.name))
+            people.append(.init(key: person.key, name: known.name, also: [person.name]))
         }
         let words = SearchText.tokens(text).map(\.text)
         let known = await store.index.known(words)
@@ -223,7 +223,7 @@ final class AskController: ObservableObject {
 
     static func understood(_ question: MeetingQuestion, isTimeDropped: Bool = false) -> String? {
         var parts: [String] = []
-        if !question.speakers.isEmpty { parts.append("Said by " + Self.unique(question.speakers.map(\.name)).joined(separator: " or ")) }
+        if !question.speakers.isEmpty { parts.append("Said by " + Self.names(question.speakers).joined(separator: " or ")) }
         if question.isLatest { parts.append(parts.isEmpty ? "The last meeting" : "the last meeting") }
         if let time = question.time, !isTimeDropped { parts.append(parts.isEmpty ? "Meetings \(time)" : "meetings \(time)") }
         let renamed = question.others.filter { $0.typed != nil && SearchText.fold($0.typed!) != SearchText.fold($0.name) }
@@ -231,13 +231,24 @@ final class AskController: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
-    private static func unique(_ names: [String]) -> [String] { names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+    /// Each person once, by the name they have now.
+    private static func names(_ people: [MeetingQuestion.Person]) -> [String] {
+        var found: [(key: String, name: String)] = []
+        for person in people {
+            if let at = found.firstIndex(where: { $0.key == person.key }) {
+                if !person.also.isEmpty { found[at].name = person.name }
+            } else {
+                found.append((person.key, person.name))
+            }
+        }
+        return found.map(\.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
 
     static func nothing(_ question: MeetingQuestion, isTimeDropped: Bool = false) -> String {
         let time = question.isLatest ? "in the last meeting" : isTimeDropped ? nil : question.time.map { "in meetings \($0)" }
         if !question.speakers.isEmpty {
             let me = SearchText.nameKey(SearchItem.me)
-            let who = unique(question.speakers.map { $0.key == me ? "you" : $0.name }).joined(separator: " or ")
+            let who = names(question.speakers.map { $0.key == me ? .init(key: me, name: "you") : $0 }).joined(separator: " or ")
             return "No line by \(who)\(time.map { " \($0)" } ?? "") answers this."
         }
         if question.isLatest { return "Your last meeting does not answer this." }

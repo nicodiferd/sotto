@@ -79,11 +79,7 @@ enum MeetingAsker {
         for person in question.speakers + question.others where person.typed != nil {
             rows.append("\(quoted(person.typed ?? "")) means \(quoted(person.name)).")
         }
-        // Renamed since: the lines still have the old name.
-        for person in question.speakers + question.others {
-            let label = evidence.lines.lazy.compactMap(\.hit.speaker).first { SearchText.nameKey($0) == person.key }
-            if let label, SearchText.nameKey(person.name) != person.key { rows.append("\(quoted(person.name)) is called \(quoted(label)) in the lines.") }
-        }
+        rows += renamed(question, evidence)
         if let time = question.time, !evidence.isTimeDropped { rows.append("Only meetings \(time) were looked at.") }
         rows.append("<question>\(quoted(question.text))</question>")
         if question.wish == .changed {
@@ -92,6 +88,16 @@ enum MeetingAsker {
         }
         rows.append("End every row with its line numbers in square brackets, or write only NONE.")
         return rows.joined(separator: "\n")
+    }
+
+    /// Renamed since: the lines still have the old name.
+    private static func renamed(_ question: MeetingQuestion, _ evidence: AskEvidence) -> [String] {
+        (question.speakers + question.others).compactMap { person in
+            guard SearchText.nameKey(person.name) != person.key, person.key != SearchText.nameKey(SearchItem.me),
+                let label = evidence.lines.lazy.compactMap(\.hit.speaker).first(where: { SearchText.nameKey($0) == person.key })
+            else { return nil }
+            return "\(quoted(person.name)) is called \(quoted(label)) in the lines."
+        }
     }
 
     private static func day(_ date: Date) -> String {
@@ -205,6 +211,7 @@ enum MeetingAsker {
             <next>
             \(next.joined(separator: "\n"))
             </next>
+            \(renamed(question, evidence).joined(separator: "\n"))
             Question: \(quoted(question.text))
             Statement: \(quoted(statement.text))
             """
