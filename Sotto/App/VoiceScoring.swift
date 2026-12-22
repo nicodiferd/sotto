@@ -9,7 +9,7 @@ extension VoiceEvaluation {
         var call: String?
         /// People the recordings of this situation contain, in addition to the owner.
         static let all = [
-            Situation(name: "call", mic: "headset", call: "call"),
+            Situation(name: "call, headset", mic: "headset", call: "call"),
             Situation(name: "room, table mic", mic: "far-table", call: nil),
             Situation(name: "room, near mics", mic: "near-table", call: nil),
             Situation(name: "mixed", mic: "pair", call: "call-two"),
@@ -274,7 +274,7 @@ extension VoiceEvaluation {
         }
 
         var results: [Result] = []
-        var taught = Set<String>()
+        var met = Set<String>()
         // First every session where people are met, then the ones where they should be recognized.
         for entry in all.filter({ isFirst($0, in: all) }) + all.filter({ !isFirst($0, in: all) }) {
             running = entry
@@ -301,11 +301,13 @@ extension VoiceEvaluation {
                 say("WORDS LOST in \(entry.id)")
             }
 
-            let (result, speakers) = measure(store, id, entry, situation, reference, taught: taught, later: !isFirst(entry, in: all))
+            let (result, speakers) = measure(store, id, entry, situation, reference, met: met, later: !isFirst(entry, in: all))
             // Strangers and known people swap between the two folds.
             let others = entry.people.filter { $0 != entry.owner }
             if isFirst(entry, in: all) {
                 for (index, person) in others.enumerated() where index % 2 == fold {
+                    // Met here, whether or not the method managed to learn the voice.
+                    met.insert(person)
                     guard let key = speakers[person], key != MeetingSegment.me else { continue }
                     if variant == .today {
                         guard let print = store.meeting(id)?.details.voices?[key] else { continue }
@@ -313,7 +315,6 @@ extension VoiceEvaluation {
                     } else {
                         meetings.setSpeakerName(id, speaker: key, name: person)
                     }
-                    if store.terms.contains(where: { $0.text == person }) { taught.insert(person) }
                 }
             }
             results.append(result)
@@ -324,7 +325,7 @@ extension VoiceEvaluation {
     /// Scores a finished meeting. Also returns which speaker key holds most of each person's words.
     private static func measure(
         _ store: Store, _ id: String, _ entry: Entry, _ situation: Situation, _ reference: [SpokenWord],
-        taught: Set<String>, later: Bool
+        met: Set<String>, later: Bool
     ) -> (Result, [String: String]) {
         let meeting = store.meeting(id)!
         let times = store.words(of: id)
@@ -380,7 +381,7 @@ extension VoiceEvaluation {
             let key = speakers[person]
             let shown = key.flatMap { $0 == MeetingSegment.me ? "me" : meeting.details.speakerNames[$0] }
             let asked = key.flatMap { meeting.details.suggestions?[$0]?.name }
-            if taught.contains(person) {
+            if met.contains(person) {
                 if shown == person { result.known.right += 1 } else if shown != nil { result.known.wrong += 1 } else {
                     result.known.none += 1
                     if asked == person { result.known.asked += 1 }

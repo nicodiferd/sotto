@@ -29,7 +29,7 @@ struct VoiceDecider {
         var smallSeconds = 3.0
         /// Up to this much speech, a voice also has to sound like one person
         /// throughout. People talking over each other make short voices that do not.
-        var briefSeconds = 10.0
+        var briefSeconds = 15.0
         var steady: Float = 0.58
     }
 
@@ -482,8 +482,8 @@ struct VoiceDecider {
 enum CadenceMatch {
     /// How much each measure varies for one person, and between people, on
     /// the AMI development meetings.
-    static let within: [Float] = [0.325, 0.180, 0.172, 0.631, 0.262, 0.169, 1.115, 0.245, 0.334]
-    static let between: [Float] = [0.471, 0.207, 0.207, 4.174, 0.205, 0.149, 0.343, 0.231, 0.286]
+    static let within: [Float] = [0.323, 0.197, 0.164, 0.675, 0.216, 0.178, 1.129, 0.232, 0.339]
+    static let between: [Float] = [0.455, 0.194, 0.218, 4.011, 0.222, 0.154, 0.315, 0.260, 0.270]
     static let neutral: Float = 0.5
     static let weight: Float = 0.1
 
