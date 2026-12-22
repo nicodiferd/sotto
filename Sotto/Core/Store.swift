@@ -31,16 +31,18 @@ struct Dictation: Identifiable, Hashable {
 }
 
 /// Encrypted, crash-safe history. Text is sealed before it reaches SQLite and
-/// held decrypted in memory only, which is also what search runs over.
+/// held decrypted in memory only, where `SearchIndex` reads it.
 @MainActor
 final class Store: ObservableObject {
-    @Published private(set) var items: [Dictation] = []
+    @Published private(set) var items: [Dictation] = [] { didSet { refreshIndex() } }
     @Published private(set) var unreadableCount = 0
     /// The personal dictionary, in the order the words were added.
-    @Published private(set) var terms: [VocabularyTerm] = []
+    @Published private(set) var terms: [VocabularyTerm] = [] { didSet { refreshIndex() } }
     /// Recorded meetings, newest first, and what was said in each (see `Meeting.swift`).
-    @Published var meetings: [Meeting] = []
-    @Published var meetingSegments: [String: [MeetingSegment]] = [:]
+    @Published var meetings: [Meeting] = [] { didSet { refreshIndex() } }
+    @Published var meetingSegments: [String: [MeetingSegment]] = [:] { didSet { refreshIndex() } }
+    /// Every word of the above, in memory only (see `SearchIndex.swift`).
+    let index = SearchIndex()
 
     private(set) var db: SQLiteDB
     let vault: Vault
@@ -152,15 +154,13 @@ final class Store: ObservableObject {
         items.first { $0.id == id }
     }
 
-    /// Case-insensitive search over both the original and the corrected text.
+    /// Dictations that have every word of the query, best first. Everything
+    /// when the query is empty. Screens use `index.search`, which never waits.
     func search(_ query: String) -> [Dictation] {
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return items }
-        return items.filter {
-            $0.rawText.localizedCaseInsensitiveContains(needle)
-                || ($0.cleanText?.localizedCaseInsensitiveContains(needle) ?? false)
-                || ($0.targetApp?.localizedCaseInsensitiveContains(needle) ?? false)
-        }
+        guard !SearchQuery(query).isEmpty else { return items }
+        let found = index.searchNow(query, filter: SearchFilter(kind: .dictations), limit: .max).hits
+        let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        return found.compactMap { byID[$0.itemID] }
     }
 
     // MARK: Write

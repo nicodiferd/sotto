@@ -116,6 +116,8 @@ extension Meeting {
         let speaker: String
         let start: Double
         var text: String
+        /// The lines it was joined from, so one of them can be found again.
+        var lines: [MeetingSegment] = []
     }
 
     static func turns(_ segments: [MeetingSegment]) -> [Turn] {
@@ -123,8 +125,9 @@ extension Meeting {
         for segment in segments.spoken {
             if let last = turns.last, last.speaker == segment.speaker, segment.start - last.start < 90 {
                 turns[turns.count - 1].text += " " + segment.text
+                turns[turns.count - 1].lines.append(segment)
             } else {
-                turns.append(Turn(id: segment.id, speaker: segment.speaker, start: segment.start, text: segment.text))
+                turns.append(Turn(id: segment.id, speaker: segment.speaker, start: segment.start, text: segment.text, lines: [segment]))
             }
         }
         return turns
@@ -271,16 +274,14 @@ extension Store {
         meetingSegments[id] ?? []
     }
 
-    /// Case-insensitive search over titles, people, notes and everything said.
+    /// Meetings with every word of the query in the title, people, notes or
+    /// anything said, best first. Everything when the query is empty.
     func searchMeetings(_ query: String) -> [Meeting] {
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return meetings }
-        return meetings.filter { meeting in
-            meeting.title.localizedCaseInsensitiveContains(needle)
-                || meeting.details.people.contains { $0.localizedCaseInsensitiveContains(needle) }
-                || (meeting.details.notes?.localizedCaseInsensitiveContains(needle) ?? false)
-                || segments(of: meeting.id).contains { $0.text.localizedCaseInsensitiveContains(needle) }
-        }
+        guard !SearchQuery(query).isEmpty else { return meetings }
+        var seen = Set<String>()
+        return index.searchNow(query, limit: .max).hits
+            .filter { $0.source == .meeting && seen.insert($0.itemID).inserted }
+            .compactMap { meeting($0.itemID) }
     }
 
     /// Called before any audio is captured, so a row always exists.
