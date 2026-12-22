@@ -12,7 +12,9 @@ settings:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    from: "0.12.4"
+    # The version the numbers in docs/voice-evaluation.md were measured with.
+    # Who said what depends on it: measure again before changing it.
+    exactVersion: "0.18.5"
   MLXSwiftLM:
     url: https://github.com/ml-explore/mlx-swift-lm
     minorVersion: "3.32.3"
