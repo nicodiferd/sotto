@@ -24,7 +24,9 @@ enum SelfTest {
 
     /// `--ask-bench tuning|final|recall`, on its own: it needs the model and minutes.
     private static func askBench(_ model: AppModel, _ set: String) async {
-        let questions = set == "final" ? AskSample.final : set == "fresh" ? AskSample.fresh : AskSample.tuning
+        // "file:<path>" asks questions from a file, written by somebody else.
+        let questions = set.hasPrefix("file:") ? AskSample.questions(from: String(set.dropFirst(5)))
+            : set == "final" ? AskSample.final : set == "fresh" ? AskSample.fresh : AskSample.tuning
         let noise = argument(after: "--ask-noise").map { URL(fileURLWithPath: $0) }
         if set == "recall" {
             let core = SearchCore()

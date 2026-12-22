@@ -308,4 +308,21 @@ enum AskSample {
         .init(kind: .none, text: "Why did Priya cancel the webinar?"),
         .init(kind: .none, text: "How many laptops did Kwame buy?"),
     ]
+
+    private struct Written: Decodable {
+        var question: String
+        var wanted: [String]?
+        var wrong: [String]?
+        var lines: [String]?
+        var kind: String?
+    }
+
+    static func questions(from path: String) -> [Question] {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let all = try? JSONDecoder().decode([Written].self, from: data) else { return [] }
+        return all.map {
+            Question(
+                kind: $0.kind.flatMap(Question.Kind.init) ?? (($0.wanted ?? []).isEmpty ? .none : .said), text: $0.question, wanted: $0.wanted ?? [],
+                wrong: $0.wrong ?? [], lines: $0.lines ?? [])
+        }
+    }
 }

@@ -423,7 +423,7 @@ struct MeetingDetail: View {
                 }
                 if !turns.isEmpty {
                     notes
-                    VoicesCard(meeting: meeting).id(MatchFocus.anchor("voices"))
+                    VoicesCard(meeting: meeting).matchAnchor(MatchFocus.anchor("voices"))
                     transcript(turns)
                 }
                 HStack {
@@ -553,7 +553,7 @@ private struct NotesText: View {
                         Text(shown).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .id(MatchFocus.anchor("note:\(index)"))
+                .matchAnchor(MatchFocus.anchor("note:\(index)"))
             }
         }
         .textSelection(.enabled)

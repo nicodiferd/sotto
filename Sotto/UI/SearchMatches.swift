@@ -92,6 +92,7 @@ struct MatchFocus: Equatable {
     /// Changes on every step, so going to the same place again scrolls again.
     var step = 0
 
+    static let space = "match"
     static func anchor(_ line: String, _ part: Int = 0) -> String { "match/\(line)/\(part)" }
     var anchor: String { Self.anchor(line, part) }
 
@@ -185,7 +186,7 @@ extension View {
                 ForEach(Array(anchors.enumerated()), id: \.offset) { _, anchor in
                     VStack(spacing: 0) {
                         Color.clear.frame(height: max(0, proxy.size.height * anchor.position - 1))
-                        Color.clear.frame(height: 18).id(anchor.id)
+                        Color.clear.frame(height: 18).matchAnchor(anchor.id)
                         Spacer(minLength: 0)
                     }
                 }
@@ -199,7 +200,7 @@ extension View {
     func matchedField(_ line: String, _ match: MatchFocus?) -> some View {
         let isMatch = match?.lines.contains(line) ?? false
         return background(isMatch ? Theme.match : .clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .id(MatchFocus.anchor(line))
+            .matchAnchor(MatchFocus.anchor(line))
     }
 }
 
@@ -219,25 +220,54 @@ struct MatchScroll<Content: View>: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView { content }
+                .coordinateSpace(name: MatchFocus.space)
+                .background(GeometryReader { Color.clear.preference(key: MatchPlaces.self, value: [Self.viewport: $0.size.height]) })
+                .onPreferenceChange(MatchPlaces.self) { places.now = $0 }
                 .task(id: match.map { Place(anchor: $0.anchor, step: $0.step) }) {
                     guard let match else { return }
-                    // A view that just appeared has nothing to scroll yet.
-                    try? await Task.sleep(nanoseconds: 40_000_000)
-                    guard !Task.isCancelled else { return }
-                    // Lines far down a transcript do not exist until they are
-                    // near the screen, so go to their turn first.
-                    if let turn = turns.first(where: { $0.lines.contains { $0.id == match.line } }) {
-                        proxy.scrollTo(turn.id, anchor: .center)
-                        try? await Task.sleep(nanoseconds: 60_000_000)
-                        guard !Task.isCancelled else { return }
+                    let turn = turns.first { $0.lines.contains { $0.id == match.line } }
+                    // A view that just appeared has nothing to scroll yet, and how
+                    // long that takes depends on the Mac. So: go there, look
+                    // whether the line is in sight, and try again when it is not.
+                    for wait in [40, 60, 120, 250, 500, 1_000] as [UInt64] {
+                        try? await Task.sleep(nanoseconds: wait * 1_000_000)
+                        guard !Task.isCancelled, !isInSight(match.anchor) || wait == 40 else { return }
+                        // Lines far down a transcript do not exist until they are
+                        // near the screen, so go to their turn first.
+                        if let turn, places.now[match.anchor] == nil {
+                            proxy.scrollTo(turn.id, anchor: .center)
+                        } else {
+                            proxy.scrollTo(match.anchor, anchor: .center)
+                        }
                     }
-                    proxy.scrollTo(match.anchor, anchor: .center)
-                    // The first layout of a long meeting settles a little later.
-                    try? await Task.sleep(nanoseconds: 180_000_000)
-                    guard !Task.isCancelled else { return }
-                    proxy.scrollTo(match.anchor, anchor: .center)
                 }
         }
+    }
+
+    private static var viewport: String { "viewport" }
+    private final class Places { var now: [String: CGFloat] = [:] }
+    /// Read when it is time to scroll. It must not redraw anything.
+    @State private var places = Places()
+
+    private func isInSight(_ anchor: String) -> Bool {
+        guard let place = places.now[anchor], let height = places.now[Self.viewport] else { return false }
+        return place >= 0 && place <= height
+    }
+}
+
+/// How far down the visible part each match is, and how tall that part is.
+private struct MatchPlaces: PreferenceKey {
+    static var defaultValue: [String: CGFloat] { [:] }
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+extension View {
+    /// A place `MatchScroll` can go to and see that it got there.
+    func matchAnchor(_ id: String) -> some View {
+        self.id(id).background(
+            GeometryReader { Color.clear.preference(key: MatchPlaces.self, value: [id: $0.frame(in: .named(MatchFocus.space)).midY]) })
     }
 }
 

@@ -203,12 +203,19 @@ extension SelfTest {
             String(format: "%d meetings, %d with Dana: page %.0f ms, own page %.0f ms, first lines %.0f ms", snapshot.meetings.count, page?.visits.count ?? 0, dana, mine, lines))
     }
 
+    /// Keeps the main thread busy, as a slow start does.
+    private static func stall(_ microseconds: UInt32) { usleep(microseconds) }
+
     // MARK: Screenshots
 
     /// `--person-snapshot <folder>`: the page in light and dark.
     static func personSnapshots(_ model: AppModel, to folder: URL) async {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = model.store
+        // Not the name of whoever runs this.
+        let ownName = model.settings.meetingName
+        model.settings.meetingName = "Robin"
+        defer { model.settings.meetingName = ownName }
         addPeopleMeetings(store)
         let navigation = DashboardWindow.shared.navigation
         func window(_ view: AnyView, dark: Bool) -> NSWindow {
@@ -220,6 +227,23 @@ extension SelfTest {
             return window
         }
         let book = PeopleBook(terms: store.terms, ownName: model.settings.meetingName)
+        // A page that was never open before goes to its line too, without a push.
+        let fresh = window(AnyView(DashboardWindow.shared.environment(PersonView(person: book.person(named: "Dana Lopez")!))), dark: false)
+        func offsets() -> [CGFloat] {
+            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+            return fresh.contentView.map(all)?.map { $0.contentView.bounds.origin.y } ?? []
+        }
+        var trace: [String] = []
+        // As on a slow Mac: nothing is laid out for a while.
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        stall(600_000)
+        for step in 1...8 {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            trace.append("\(step * 250): \(offsets().map { Int($0) })")
+        }
+        check("a page opens at its line", offsets().contains { $0 > 100 }, trace.joined(separator: " "))
+        fresh.orderOut(nil)
+
         for (name, person, part) in [
             ("person-said", "Dana Lopez", PersonView.Part.said), ("person-meetings", "Dana Lopez", .meetings), ("person-tasks", "Dana Lopez", .tasks),
             ("person-about", "Dana Lopez", .about), ("person-none", "Ilse", .meetings), ("person-you", "Me", .tasks),
