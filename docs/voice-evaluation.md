@@ -59,6 +59,44 @@ Every wrong name under "voice prints" is "Me", from those same four meetings. No
 
 **Cadence** does not take part in the decision. On the development meetings, voice prints told 21 people apart without a single error over 55,000 pairs from different meetings, and cadence was wrong for 14% of pairs, nearly all of its value coming from pitch. Speaking rate, pauses and rhythm vary about as much within one person as between people. Adding it to the prints changed no name on either set, and on its own it named strangers.
 
+### Second run, with a better start
+
+The same 16 test meetings a second time, on 2026-12-22, after three changes tuned on the development meetings: voices at the microphone stay apart before the owner's voice is known, the owner is asked once which one is theirs, and scraps of a voice heard better elsewhere no longer count as a person. The meetings had been seen once by then, so read these next to the first run, not instead of it.
+
+Words on the wrong person:
+
+| Situation | Before, voice known where possible | Now | Before, voice never known | Now |
+|---|---|---|---|---|
+| Call, headset | 2.1% | 2.1% | 2.1% | 2.1% |
+| Call on speakers | 2.4% | 2.3% | 2.3% | 2.3% |
+| Room, table mic | 17.5% | 3.7% | 54.6% | 3.7% |
+| Room, near mics | 16.6% | 3.2% | 54.5% | 3.2% |
+| Mixed | 5.8% | 1.9% | 17.2% | 1.8% |
+| Met on a call, then in a room | 13.8% | 3.0% | 42.5% | 3.0% |
+
+(Development meetings, voice never known: 61.4% to 5.5%, 61.2% to 4.1%, 22.0% to 2.8% and 46.9% to 4.8% for the last four.) No wrong names in any of them, and no stranger named. The question comes up once per owner. Once it is answered, 3 to 8% of the words shown as "Me" are someone else's in a room (table microphone) or mixed meeting.
+
+Meetings with the wrong number of people in the mixed situation: 5 of 18 to 1 of 18 (development), 8 of 16 to 3 of 16 (test). The price: in a long meeting, someone with less than 5 seconds of clear speech is folded into the voice they sound most like, up from 3. AMI has nobody who says that little, so this harm would not show here.
+
+## Live names
+
+`--voice-eval live` plays the development meetings against a clock: the recording is written a second at a time, lines arrive when they would be transcribed, and the time the live work takes counts. Release build, Apple M5 Pro, 18 meetings, the owner known from dictations and every second person met before.
+
+| | Call, headset | On speakers | Room, table mic | Mixed |
+|---|---|---|---|---|
+| Words on the wrong person, live | 3.1% | 3.2% | 5.3% | 3.5% |
+| after the call | 2.6% | 2.9% | 5.1% | 3.2% |
+| Names of people Sotto can know, live: right / none | 97.3% / 1.3% | 97.2% / 1.3% | 89.4% / 7.9% | 96.5% / 2.2% |
+| after the call | 97.7% / 1.0% | 97.4% / 1.1% | 89.8% / 7.7% | 96.8% / 1.6% |
+| Words under a wrong name, live / after | 2.7% / 2.6% | 3.2% / 2.8% | 4.8% / 4.5% | 3.1% / 3.7% |
+| From a word to its name: median, 9 of 10 | 7.8 s, 20.7 s | 9.1 s, 23.0 s | 9.0 s, 19.4 s | 7.8 s, 21.4 s |
+| of which the text itself takes | 4.3 s, 13.8 s | 4.6 s, 15.0 s | 3.9 s, 12.7 s | 4.0 s, 13.6 s |
+| Named words whose name changed later | 0.6% | 1.3% | 2.4% | 0.8% |
+
+- **After the call** there is 0.1 s of voice work left (0.9 s in a Debug build). Following a recording gives the same voices as hearing it whole, frame for frame (`--voice-eval same`), so nothing is lost by reusing it. Hearing a 49 minute call from the start takes 9 s in a Release build and 36 s in Debug. The 86 s above were measured in Debug.
+- **Cost**: about 35 s of work per recorded hour, 1.4% of one processor core, and 206 to 222 MB of memory for the whole test process over 45 minutes, with one short peak of 282 MB. The speech model was not loaded in that run.
+- **Model**: the one already used after the call (`fast128`), so no new download. Its answers come every 10 seconds. A line that clearly sounds like one known voice shows it earlier; without that, names take 11 s (median) and never change, with a loose rule 5 s and 4% of the words change.
+
 ## What is compared
 
 The recordings are the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (CC BY 4.0): real meetings with a headset per person, a microphone on the table and hand-made word timings. The same people meet in sessions a to d. The development set has 18 meetings, the test set 16, with no people in common.
