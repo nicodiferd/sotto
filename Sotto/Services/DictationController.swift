@@ -37,14 +37,15 @@ final class DictationController: ObservableObject {
 
     static let levelCount = 26
 
-    private let store: Store
+    let store: Store
     private let vault: Vault
-    private let settings: AppSettings
+    let settings: AppSettings
     private let models: ModelStatus
     private let transcriber: Transcriber
     private let cleaner: Cleaner
     private let backups: BackupService
     private let permissions: Permissions
+    let voices: SpeakerSeparator
 
     private let recorder = AudioRecorder()
     private let media = MediaPauser()
@@ -75,9 +76,10 @@ final class DictationController: ObservableObject {
 
     init(
         store: Store, vault: Vault, settings: AppSettings, models: ModelStatus, transcriber: Transcriber,
-        cleaner: Cleaner, backups: BackupService, permissions: Permissions
+        cleaner: Cleaner, backups: BackupService, permissions: Permissions, voices: SpeakerSeparator
     ) {
         self.store = store
+        self.voices = voices
         self.vault = vault
         self.settings = settings
         self.models = models
@@ -345,6 +347,7 @@ final class DictationController: ObservableObject {
                 let pasted = await OutputService.deliver(final, autoPaste: settings.autoPaste)
                 store.update(id) { $0.pasted = pasted }
                 if showProgress { flash(.done(pasted ? "Pasted" : "Copied")) }
+                learnOwnVoice(from: samples)
             } else if showProgress {
                 flash(.done("Saved to History"))
             }

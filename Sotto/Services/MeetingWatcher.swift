@@ -16,6 +16,13 @@ enum CallApps {
         ("com.cisco.webexmeetingsapp", "Webex"),
         ("Cisco-Systems.Spark", "Webex"),
         ("net.whatsapp.WhatsApp", "WhatsApp"),
+        ("com.apple.avconferenced", "FaceTime"),
+        ("com.webex.meetingmanager", "Webex"),
+        ("org.whispersystems.signal-desktop", "Signal"),
+        ("ru.keepcoder.Telegram", "Telegram"),
+        ("com.logmein.GoToMeeting", "GoTo"),
+        ("com.logmein.goto", "GoTo"),
+        ("com.ringcentral.glip", "RingCentral"),
         ("com.google.Chrome", "Chrome"),
         ("com.apple.Safari", "Safari"),
         ("com.apple.WebKit", "Safari"),
@@ -23,37 +30,60 @@ enum CallApps {
         ("com.microsoft.edgemac", "Edge"),
         ("org.mozilla.firefox", "Firefox"),
         ("com.brave.Browser", "Brave"),
+        ("company.thebrowser.dia", "Dia"),
+        ("org.chromium.Chromium", "Chromium"),
+        ("com.vivaldi.Vivaldi", "Vivaldi"),
+        ("com.operasoftware.Opera", "Opera"),
+        ("app.zen-browser.zen", "Zen"),
+        ("ai.perplexity.comet", "Comet"),
+        ("com.openai.atlas", "Atlas"),
     ]
+
+    /// In these, an open microphone can also be voice typing or a recorder.
+    static let browsers: Set<String> = [
+        "Chrome", "Safari", "Arc", "Edge", "Firefox", "Brave", "Dia", "Chromium", "Vivaldi", "Opera", "Zen", "Comet",
+        "Atlas",
+    ]
+
+    /// What call apps are doing with sound right now.
+    struct Activity: Equatable {
+        var recording = Set<String>()
+        var playing = Set<String>()
+    }
 
     /// The call app a bundle id belongs to. Helper processes ("...Chrome.helper") count as their app.
     static func name(for bundleID: String) -> String? {
         known.first { bundleID.hasPrefix($0.prefix) }?.name
     }
 
-    /// Call apps that have the microphone open right now. Read-only: this
-    /// asks Core Audio which processes are recording, nothing more.
-    static func usingMicrophone() -> Set<String> {
+    /// Call apps that have the microphone open right now.
+    static func usingMicrophone() -> Set<String> { activity().recording }
+
+    /// Which call apps are recording and which are playing. Read-only: this
+    /// asks Core Audio about processes, never for their sound.
+    static func activity() -> Activity {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
         let system = AudioObjectID(kAudioObjectSystemObject)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return Activity() }
         var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &objects) == noErr else { return [] }
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &objects) == noErr else { return Activity() }
 
-        var apps = Set<String>()
-        for object in objects {
+        func isRunning(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {
             var running: UInt32 = 0
             var runningSize = UInt32(MemoryLayout<UInt32>.size)
             var runningAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioProcessPropertyIsRunningInput,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain)
-            guard AudioObjectGetPropertyData(object, &runningAddress, 0, nil, &runningSize, &running) == noErr,
-                running != 0
-            else { continue }
+                mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            return AudioObjectGetPropertyData(object, &runningAddress, 0, nil, &runningSize, &running) == noErr && running != 0
+        }
+        var found = Activity()
+        for object in objects {
+            let recording = isRunning(object, kAudioProcessPropertyIsRunningInput)
+            let playing = isRunning(object, kAudioProcessPropertyIsRunningOutput)
+            guard recording || playing else { continue }
             var bundle: Unmanaged<CFString>?
             var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
             var bundleAddress = AudioObjectPropertyAddress(
@@ -63,9 +93,10 @@ enum CallApps {
             guard AudioObjectGetPropertyData(object, &bundleAddress, 0, nil, &bundleSize, &bundle) == noErr,
                 let id = bundle?.takeRetainedValue() as String?, let app = name(for: id)
             else { continue }
-            apps.insert(app)
+            if recording { found.recording.insert(app) }
+            if playing { found.playing.insert(app) }
         }
-        return apps
+        return found
     }
 }
 
@@ -81,18 +112,25 @@ struct CallWatch {
 
     /// An app has to hold the microphone this long before it counts as a call.
     static let settle: TimeInterval = 4
+    /// A browser has to hold it longer, and play sound too: voice typing and
+    /// voice search only listen, a call does both.
+    static let browserSettle: TimeInterval = 8
 
     private var since: [String: Date] = [:]
     private var announced = Set<String>()
 
-    mutating func update(using apps: Set<String>, now: Date) -> [Event] {
+    mutating func update(using apps: Set<String>, playing: Set<String> = [], now: Date) -> [Event] {
         var events: [Event] = []
         for app in apps where since[app] == nil { since[app] = now }
         for app in Array(since.keys) where !apps.contains(app) {
             since[app] = nil
             if announced.remove(app) != nil { events.append(.callEnded(app: app)) }
         }
-        for (app, start) in since where !announced.contains(app) && now.timeIntervalSince(start) >= Self.settle {
+        for (app, start) in since where !announced.contains(app) {
+            let browser = CallApps.browsers.contains(app)
+            guard now.timeIntervalSince(start) >= (browser ? Self.browserSettle : Self.settle),
+                !browser || playing.contains(app)
+            else { continue }
             announced.insert(app)
             events.append(.callStarted(app: app))
         }
@@ -197,7 +235,8 @@ final class MeetingWatcher: ObservableObject {
             return
         }
         let now = Date()
-        for event in watch.update(using: CallApps.usingMicrophone(), now: now) {
+        let sound = CallApps.activity()
+        for event in watch.update(using: sound.recording, playing: sound.playing, now: now) {
             switch event {
             case .callStarted(let app):
                 // Sotto's own dictation opens the microphone too; a browser
@@ -247,10 +286,10 @@ final class MeetingWatcher: ObservableObject {
             meetings.stop()
         case .call(let app):
             recordingFor = app
-            meetings.start(title: current.title, people: current.people.joined(separator: ", "))
+            meetings.start(title: current.title, people: current.people.joined(separator: ", "), fromCalendar: true)
             DashboardWindow.shared.show(.meetings)
         case .upcoming:
-            meetings.start(title: current.title, people: current.people.joined(separator: ", "))
+            meetings.start(title: current.title, people: current.people.joined(separator: ", "), fromCalendar: true)
             DashboardWindow.shared.show(.meetings)
         }
     }

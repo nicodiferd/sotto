@@ -44,6 +44,10 @@ enum SelfTest {
     }
 
     static func run(model: AppModel) async -> Int32 {
+        if CommandLine.arguments.contains("--voice-eval") {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await VoiceEvaluation.run(model: model)
+        }
         print("Sotto self test, data folder: \(Paths.root.path)")
         if CommandLine.arguments.contains("--ask-bench"), let set = argument(after: "--ask-bench") {
             await askBench(model, set)
@@ -58,6 +62,8 @@ enum SelfTest {
         vocabularyChecks(model)
         directoryChecks()
         voiceChecks()
+        VoiceTests.run(model) { check($0, $1, $2) }
+        await VoiceTests.again(model) { check($0, $1, $2) }
         meetingWatchChecks()
         surveyChecks()
         await minerChecks()
@@ -645,11 +651,11 @@ enum SelfTest {
             segments.contains { $0.track == .system } && (micAudio.isEmpty || segments.contains { $0.track == .mic }))
         print("speakers: \(Set(segments.map(\.speaker)).sorted())")
         let details = meeting?.details ?? Meeting.Details()
-        let prints = details.voices ?? [:]
+        let prints = Dictionary(uniqueKeysWithValues: (meeting?.voiceKeys ?? []).compactMap { key in meeting?.voiceSamples(key).first.map { (key, $0.print) } })
         print("voices: \(prints.keys.sorted()), named: \(details.speakerNames), recognized: \(details.recognized ?? []), people: \(details.people)")
-        for person in model.store.terms where person.voice != nil {
+        for person in model.store.terms where person.knowsVoice {
             for (key, print) in prints.sorted(by: { $0.key < $1.key }) {
-                Swift.print("  distance \(key) to \(person.text): \(String(format: "%.2f", VoicePrints.distance(print, person.voice ?? [])))")
+                Swift.print("  distance \(key) to \(person.text): \(String(format: "%.2f", VoicePrints.distance(print, person.voiceProfile.samples[0].print)))")
             }
         }
         check("each voice on the call has a print", !prints.isEmpty)
@@ -664,6 +670,12 @@ enum SelfTest {
         if model.models.polish == .ready {
             print("notes:\n\(meeting?.details.notes ?? "(none)")")
             check("notes are written", (meeting?.details.notes ?? "").contains("Summary"))
+        }
+
+        if CommandLine.arguments.contains("--compare-voices") {
+            let before = model.store.segments(of: id)
+            print(await model.meetings.compareMethods(id) ?? "(nothing to compare)")
+            check("comparing methods changes nothing", model.store.segments(of: id) == before && model.store.meeting(id) == meeting)
         }
 
         // Recovering again must not transcribe anything twice.
@@ -874,6 +886,7 @@ enum SelfTest {
             VocabularyTerm(text: "worktree", aliases: ["work tree"], source: .manual, fixCase: true),
         ])
         let meetingID = sampleMeeting(model)
+        await VoiceTests.snapshots(model, to: folder) { render($0, size: $1, to: $2) }
         for tab in [DashboardTab.meetings, .dictionary, .settings, .home] {
             render(AnyView(DashboardWindow.shared.makeRootView(tab: tab)), size: NSSize(width: 940, height: 640),
                 to: folder.appendingPathComponent("\(tab.rawValue).png"))

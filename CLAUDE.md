@@ -11,6 +11,7 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Meetings: `--selftest --meeting <call audio> [--meeting-mic <file>] [--people "Ana, Ben"] [--polish]` runs files through the meeting pipeline. Live system audio capture cannot be self tested: it needs a real call. `Sotto --meetings [--notes|--transcript|--draft-notes]` reads the real history, read-only.
 - Search: `--selftest --search-snapshot <dir>` renders only the search screens; `--search-bench [300,10000,100000]` prints the A/B table (time it in a Release build, Debug is slower).
 - Questions: `--ask-bench tuning` while changing the prompt, retrieval or checks, `--ask-bench final` only for a number you report (never tune on it). Read the statements it prints: a pattern can call a false sentence right.
+- Who said what: `docs/voice-evaluation.md` (`--selftest --voice-eval listen|score --split validation`). Change a threshold in `VoiceDecider.Tuning` only with those numbers in hand, tuned on `validation`, never on `test`. `Sotto --meetings --compare-voices [id]` runs the old and new method on a kept recording, read-only.
 - UI checks: no browser tool. Use `--snapshot` and read the PNGs. Renders are light mode and offscreen; the sidebar material and toolbar do not appear in them.
 - Test speech: `say -v Samantha -o file.aiff "..."` works as `--audio` input.
 
@@ -20,6 +21,8 @@ Private, local voice dictation for macOS (Swift, SwiftUI, XcodeGen). `README.md`
 - Never censor the user's words. `Cleaner.censors` rejects a cleanup that drops or masks swearing; keep it when changing the cleanup prompt. Both cleanup styles (Tidy, Rewrite) share `Cleaner.commonRules`.
 - `raw_text` is never overwritten. Dictionary fixes and cleanup only ever produce `clean_text`.
 - The self test never opens the real Keychain, history or settings (it uses its own defaults suite). `Sotto --learn` does (like a normal launch), and refuses to write if existing history is unreadable.
+- Voice prints are biometric data: sealed on disk, never logged, never in an export. Prints are only compared when `VoiceSample.model` matches; a new embedding model needs a new name. Forgetting or deleting a person also clears their prints in past meetings (`Store.forgetVoices`).
+- A name from words, the calendar or who is left is only ever a `NameSuggestion`. `Store.splitSegments` refuses a cut that changes a word.
 - Meeting audio lives in `meetings/`, not `audio/`: the dictation sweep deletes anything in `audio/` that no dictation row points to.
 - Reading other apps' data (Wispr Flow `flow.sqlite`, `~/.claude`) is read-only. Do not leave copies of it on disk.
 

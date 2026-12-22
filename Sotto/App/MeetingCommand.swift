@@ -9,6 +9,8 @@ import Foundation
 ///     Sotto --meetings --markdown [id]        print notes and transcript as one Markdown document
 ///     Sotto --meetings --draft-notes [id] [--with "Ana, Ben"]
 ///                                             write notes again and print them, saving nothing
+///     Sotto --meetings --compare-voices [id]  who said what by the method up to 0.2 and by voice, side by
+///                                             side, for a meeting whose recording is kept. Saves nothing
 ///
 /// `id` is the start of a meeting id, as shown in the list.
 @MainActor
@@ -29,7 +31,8 @@ enum MeetingCommand {
         let wantsTranscript = args.contains("--transcript")
         let wantsDraft = args.contains("--draft-notes")
         let wantsMarkdown = args.contains("--markdown")
-        guard wantsNotes || wantsTranscript || wantsDraft || wantsMarkdown else {
+        let wantsComparison = args.contains("--compare-voices")
+        guard wantsNotes || wantsTranscript || wantsDraft || wantsMarkdown || wantsComparison else {
             if store.meetings.isEmpty { print("No meetings yet.") }
             for meeting in store.meetings {
                 let segments = store.segments(of: meeting.id)
@@ -43,7 +46,7 @@ enum MeetingCommand {
             return 0
         }
         let prefix = (value(after: "--notes") ?? value(after: "--transcript") ?? value(after: "--draft-notes")
-            ?? value(after: "--markdown") ?? "")
+            ?? value(after: "--markdown") ?? value(after: "--compare-voices") ?? "")
             .uppercased()
         guard let meeting = store.meetings.first(where: { prefix.isEmpty || $0.id.hasPrefix(prefix) }) else {
             print("No meeting matches.")
@@ -52,6 +55,15 @@ enum MeetingCommand {
         guard !meeting.unreadable else {
             print("This meeting cannot be read with the current key.")
             return 1
+        }
+        if wantsComparison {
+            guard let report = await model.meetings.compareMethods(meeting.id) else {
+                print("The recording of this meeting is no longer on this Mac, so there is nothing to listen to.")
+                print("Settings, Meetings, Meeting recordings can keep it for the next ones.")
+                return 1
+            }
+            print(report)
+            return 0
         }
         if wantsMarkdown {
             print(meeting.markdown(store.segments(of: meeting.id), me: model.settings.meetingName))

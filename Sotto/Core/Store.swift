@@ -43,6 +43,12 @@ final class Store: ObservableObject {
     @Published var meetingSegments: [String: [MeetingSegment]] = [:] { didSet { refreshIndex() } }
     /// Every word of the above, in memory only (see `SearchIndex.swift`).
     let index = SearchIndex()
+    /// What the owner's own voice sounds like (see `VoiceStore.swift`).
+    @Published var ownerVoice = OwnerVoice()
+    /// Called when a voice is forgotten, so nothing in memory can bring it back.
+    var onForget: (() -> Void)?
+    /// Goes up each time, so work that started before does not learn the voice again.
+    var forgets = 0
 
     private(set) var db: SQLiteDB
     let vault: Vault
@@ -85,6 +91,7 @@ final class Store: ObservableObject {
             );
             """)
         try db.exec(meetingSchema)
+        try db.exec(voiceSchema)
         for suffix in ["", "-wal", "-shm"] {
             Paths.restrictToOwner(URL(fileURLWithPath: path + suffix))
         }
@@ -103,6 +110,7 @@ final class Store: ObservableObject {
         items = loaded
         unreadableCount = loaded.filter(\.unreadable).count
         terms = try Store.readTerms(db: db, vault: vault)
+        ownerVoice = Store.readOwnerVoice(db: db, vault: vault)
         try reloadMeetings()
     }
 
@@ -216,7 +224,11 @@ final class Store: ObservableObject {
 
     func deleteAll() {
         try? db.exec(
-            "DELETE FROM dictation; DELETE FROM vocabulary; DELETE FROM meeting; DELETE FROM meeting_segment; VACUUM;")
+            """
+            DELETE FROM dictation; DELETE FROM vocabulary; DELETE FROM meeting; DELETE FROM meeting_segment;
+            DELETE FROM segment_words; DELETE FROM owner_voice; VACUUM;
+            """)
+        ownerVoice = OwnerVoice()
         try? FileManager.default.removeItem(at: Paths.meetingAudioDir)
         meetings = []
         meetingSegments = [:]
@@ -257,8 +269,10 @@ final class Store: ObservableObject {
         terms = updated
     }
 
-    func deleteTerms(_ ids: Set<String>) {
+    func deleteTerms(_ ids: Set<String>, forgettingVoices: Bool = true) {
         guard !ids.isEmpty else { return }
+        // A person's voice goes with them, also where a meeting still holds it.
+        if forgettingVoices { forgetVoices(of: ids) }
         do {
             try db.exec("BEGIN IMMEDIATE")
             for id in ids { try db.run("DELETE FROM vocabulary WHERE id = ?", [.text(id)]) }

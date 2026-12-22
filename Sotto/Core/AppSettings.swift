@@ -18,6 +18,20 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// How long meeting audio is kept. Follows the dictation setting unless chosen here.
+    enum MeetingAudioRetention: String, CaseIterable, Identifiable {
+        case sameAsDictations, untilTranscribed, thirtyDays, forever
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .sameAsDictations: return "Same as dictations"
+            case .untilTranscribed: return AudioRetention.untilTranscribed.title
+            case .thirtyDays: return AudioRetention.thirtyDays.title
+            case .forever: return AudioRetention.forever.title
+            }
+        }
+    }
+
     /// How much the cleanup model may change.
     enum CleanupStyle: String, CaseIterable, Identifiable {
         case tidy, rewrite
@@ -75,6 +89,11 @@ final class AppSettings: ObservableObject {
     @Published var audioRetention: AudioRetention {
         didSet { defaults.set(audioRetention.rawValue, forKey: "audioRetention") }
     }
+    @Published var meetingAudioRetention: MeetingAudioRetention {
+        didSet { defaults.set(meetingAudioRetention.rawValue, forKey: "meetingAudioRetention") }
+    }
+    /// Learn what the owner sounds like from their dictations, so meetings know which voice is theirs.
+    @Published var learnOwnVoice: Bool { didSet { defaults.set(learnOwnVoice, forKey: "learnOwnVoice") } }
     @Published var backupsEnabled: Bool { didSet { defaults.set(backupsEnabled, forKey: "backupsEnabled") } }
     @Published var backupFolderPath: String { didSet { defaults.set(backupFolderPath, forKey: "backupFolderPath") } }
     @Published var backupKeepCount: Int { didSet { defaults.set(backupKeepCount, forKey: "backupKeepCount") } }
@@ -128,6 +147,7 @@ final class AppSettings: ObservableObject {
             "vocabularyBoost": true,
             "meetingEchoCancellation": true,
             "meetingPromptEnabled": true,
+            "learnOwnVoice": true,
         ])
         microphoneUID = defaults.string(forKey: "microphoneUID") ?? ""
         modifierChordEnabled = defaults.bool(forKey: "modifierChordEnabled")
@@ -137,6 +157,9 @@ final class AppSettings: ObservableObject {
         cleanupStyle = CleanupStyle(rawValue: defaults.string(forKey: "cleanupStyle") ?? "") ?? .tidy
         polishModelID = defaults.string(forKey: "polishModelID") ?? AppSettings.polishModels[0].id
         audioRetention = AudioRetention(rawValue: defaults.string(forKey: "audioRetention") ?? "") ?? .untilTranscribed
+        meetingAudioRetention =
+            MeetingAudioRetention(rawValue: defaults.string(forKey: "meetingAudioRetention") ?? "") ?? .sameAsDictations
+        learnOwnVoice = defaults.bool(forKey: "learnOwnVoice")
         backupsEnabled = defaults.bool(forKey: "backupsEnabled")
         backupFolderPath = defaults.string(forKey: "backupFolderPath") ?? ""
         backupKeepCount = max(1, defaults.integer(forKey: "backupKeepCount"))
@@ -151,6 +174,16 @@ final class AppSettings: ObservableObject {
         meetingCalendarEnabled = defaults.bool(forKey: "meetingCalendarEnabled")
         meetingName = defaults.string(forKey: "meetingName")
             ?? NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+    }
+
+    /// The retention that applies to meeting audio.
+    var meetingAudio: AudioRetention {
+        switch meetingAudioRetention {
+        case .sameAsDictations: return audioRetention
+        case .untilTranscribed: return .untilTranscribed
+        case .thirtyDays: return .thirtyDays
+        case .forever: return .forever
+        }
     }
 
     var projectsFolder: URL {

@@ -86,18 +86,33 @@ actor Transcriber {
 
     // MARK: Transcription
 
+    /// Text with the time each of its words was said.
+    struct Heard {
+        var text = ""
+        /// One entry per whitespace-separated word of `text`, in seconds from
+        /// the start of the audio that was passed in.
+        var words: [WordTime] = []
+    }
+
     /// Transcribes 16 kHz mono samples. Returns trimmed text, possibly empty.
+    func transcribe(_ samples: [Float], extraPadding: Bool = false) async throws -> String {
+        try await hear(samples, extraPadding: extraPadding).text
+    }
+
+    /// Transcribes 16 kHz mono samples, keeping when each word was said.
     ///
     /// A short clip gets silence on both sides: the model needs at least a
     /// second of audio, and it drops a word that starts on the very first
     /// sample. `extraPadding` adds more, for a second try at a clip that came
     /// back empty.
-    func transcribe(_ samples: [Float], extraPadding: Bool = false) async throws -> String {
+    func hear(_ samples: [Float], extraPadding: Bool = false) async throws -> Heard {
         guard let manager else { throw SottoError.modelNotReady }
         var audio = samples
         let rate = AudioJournal.sampleRate
+        var added = 0
         if extraPadding || audio.count < rate * 2 {
-            let lead = [Float](repeating: 0, count: extraPadding ? rate * 4 / 5 : rate * 3 / 10)
+            added = extraPadding ? rate * 4 / 5 : rate * 3 / 10
+            let lead = [Float](repeating: 0, count: added)
             audio = lead + audio + lead
         }
         if audio.count < rate {
@@ -116,6 +131,13 @@ actor Transcriber {
         {
             text = output.text
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offset = Double(added) / Double(rate)
+        let length = Double(samples.count) / Double(rate)
+        let timed = buildWordTimings(from: result.tokenTimings ?? []).map {
+            (text: $0.word, time: WordTime(
+                start: min(max($0.startTime - offset, 0), length), end: min(max($0.endTime - offset, 0), length)))
+        }
+        return Heard(text: text, words: WordTime.align(text, to: timed, length: length))
     }
 }
