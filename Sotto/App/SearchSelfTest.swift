@@ -8,6 +8,7 @@ extension SelfTest {
         wordChecks()
         findChecks()
         everyWordChecks()
+        choiceChecks()
         await storeSearchChecks(model)
         await responsivenessChecks()
     }
@@ -110,7 +111,8 @@ extension SelfTest {
         }())
         let said = first("dana sign")
         check("who said it counts as a word", said?.line == "b" && said?.reach == .context && said?.speaker == "Dana")
-        check("words on nearby lines find the place", core.search(SearchQuery("paint lighthouse")).hits.first?.reach == .spread)
+        check("words on nearby lines find the place", core.search(SearchQuery("paint lighthouse")).hits.first?.reach == .spread
+                && core.search(SearchQuery("paint lighthouse")).hits.first?.nearby == ["c", "d"])
         check("swearing is found and shown as said", first("fucked")?.snippet == "Somebody fucked up the invoice")
         check("words that are nowhere find nothing", find("xylophone").isEmpty && find("budget xylophone").isEmpty)
         check("only the original has the word, and says so", first("preeya")?.field == .original)
@@ -167,6 +169,36 @@ extension SelfTest {
         check("an index with everything removed is empty", core.isEmpty, "\(core.lineCount) lines, \(core.wordTotal) words")
     }
 
+    /// Which result stays open while the results change around it.
+    private static func choiceChecks() {
+        let core = SearchCore()
+        func put(_ id: String, _ text: String, _ field: SearchItem.Line.Field = .text, age: Double) {
+            core.upsert(
+                SearchItem(
+                    key: "d:" + id, source: .dictation, date: Date(timeIntervalSince1970: 1_000 - age), title: "",
+                    lines: [.init(id: field == .text ? "text" : "original", field: field, text: text)]))
+        }
+        for (age, id) in ["a", "b", "c", "d"].enumerated() { put(id, "ferry number \(id)", age: Double(age)) }
+        var choice = SearchChoice()
+        func ask(_ text: String, exists: Bool = true) -> String? {
+            choice.settle(core.search(SearchQuery(text)), asked: .init(text: text)) { _ in exists }
+            return choice.hit?.itemID
+        }
+        _ = ask("f")
+        put("z", "fer", age: 9)
+        check("the best result is open while typing", ask("fer") == "z" && ask("ferry") == "a")
+        choice.pick(core.search(SearchQuery("ferry")).hits[2])
+        check("a chosen result stays open while typing goes on", ask("ferry n") == "c")
+        put("c", "ferry number c", .original, age: 2)
+        check("an edited result stays open when another version matches", ask("ferry n") == "c" && choice.hit?.line == "original")
+        put("c", "something else", age: 2)
+        check("an edited result stays open when it no longer matches", ask("ferry n") == "c")
+        check("a new question moves on from it", ask("ferry") == "a")
+        choice.pick(core.search(SearchQuery("ferry")).hits[1])
+        core.remove("d:b")
+        check("after a delete the next result opens", ask("ferry", exists: false) == "d")
+    }
+
     // MARK: Staying current with the Store
 
     private static func storeSearchChecks(_ model: AppModel) async {
@@ -212,6 +244,7 @@ extension SelfTest {
         check("a named speaker is searchable, on their lines",
             find("ingrid crane").first?.line == first && find("grease", SearchFilter(person: "kwame")).map(\.line) == [second])
         store.updateMeeting(meeting) { $0.details.speakerNames["s1"] = "Beatriz" }
+        check("a voice named but not listed is a result of its own", find("beatriz").first?.line == "voices")
         check("a renamed speaker is found by the new name only",
             find("beatriz crane").first?.line == first && find("ingrid").isEmpty && find("grease", SearchFilter(person: "ingrid")).isEmpty)
         store.relabelSegments(meeting, [first: ("s2", false)])
@@ -246,9 +279,25 @@ extension SelfTest {
         // Searches as the screens run them.
         let answer = await store.index.search("grease")
         check("a screen's search gets the same answer", answer?.typed == "grease" && answer?.hits.count == 2)
-        let stale = Task { await store.index.search("grease") }
+        let (held, release) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+        let index = store.index
+        DispatchQueue.global().async {
+            index.inspect { _ in
+                held.signal()
+                release.wait()
+            }
+        }
+        await withCheckedContinuation { done in
+            DispatchQueue.global().async {
+                held.wait()
+                done.resume()
+            }
+        }
+        let stale = Task { await index.search("grease") }
+        try? await Task.sleep(nanoseconds: 50_000_000)
         stale.cancel()
-        _ = await stale.value
+        release.signal()
+        check("a search nobody waits for any more is skipped", await stale.value == nil)
         check("History and Meetings use the index",
             store.search("memo echidna").map(\.id) == [dictation] && store.searchMeetings("crane quayside").map(\.id) == [meeting])
 
@@ -382,38 +431,91 @@ extension SelfTest {
         }
         store.saveTerms([VocabularyTerm(text: "Chris", aliases: ["Kris"], kind: .person, note: "runs the latency tests")])
         let navigation = DashboardWindow.shared.navigation
-        func shot(_ name: String, _ text: String, kind: SearchFilter.Kind? = nil, person: String? = nil, between: Bool = false, width: CGFloat = 940) async {
+        /// Results arrive a moment after the view does, so this waits without
+        /// holding up the main actor, then presses `keys` one by one.
+        func shot(_ name: String, _ view: AnyView, width: CGFloat = 940, keys: [NSEvent] = []) async {
+            let window = stage(view, size: NSSize(width: width, height: 640))
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            for key in keys {
+                if !window.performKeyEquivalent(with: key) { window.sendEvent(key) }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            capture(window, to: folder.appendingPathComponent(name))
+            window.orderOut(nil)
+        }
+        func search(
+            _ name: String, _ text: String, kind: SearchFilter.Kind? = nil, person: String? = nil, between: Bool = false,
+            width: CGFloat = 940, keys: [NSEvent] = []
+        ) async {
             navigation.searchText = text
             navigation.searchKind = kind
             navigation.searchPerson = person
             navigation.searchDates.when = between ? .between : .any
-            render(
-                AnyView(DashboardWindow.shared.makeRootView(tab: .search)), size: NSSize(width: width, height: 640),
-                to: folder.appendingPathComponent(name))
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            navigation.openSearch()
+            await shot(name, AnyView(DashboardWindow.shared.makeRootView(tab: .search)), width: width, keys: keys)
         }
-        await shot("search-empty.png", "")
-        await shot("search-everything.png", "latency chris")
-        await shot("search-deep-line.png", "\"harbor crane inspection\"")
-        await shot("search-close-spelling.png", "latancy")
-        await shot("search-directory.png", "runs tests", kind: .directory)
-        await shot("search-dictation.png", "older macbook", kind: .dictations)
-        await shot("search-person.png", "", person: "chris")
-        await shot("search-nothing.png", "xylophone", between: true, width: 780)
+        await search("search-empty.png", "")
+        await search("search-everything.png", "latency chris")
+        await search("search-arrow-down.png", "latency", keys: [key(125), key(125)])
+        await search("search-deep-line.png", "\"harbor crane inspection\"")
+        await search("search-next-match.png", "numbers", kind: .meetings, keys: Array(repeating: key(5, .maskCommand), count: 3))
+        await search("search-close-spelling.png", "latancy")
+        await search("search-directory.png", "runs tests", kind: .directory)
+        await search("search-dictation.png", "older macbook", kind: .dictations)
+        await search("search-person.png", "", person: "chris")
+        await search("search-nothing.png", "xylophone", between: true, width: 780)
+        await scrollChecks(store)
         navigation.searchText = ""
         (navigation.searchKind, navigation.searchPerson, navigation.searchDates) = (nil, nil, SearchDates())
-        for (name, view) in [
-            ("search-history-tab.png", AnyView(HistoryView(query: "book ferry"))),
-            ("search-meetings-tab.png", AnyView(MeetingsView(query: "older macbook"))),
-        ] {
-            render(
-                AnyView(DashboardWindow.shared.environment(view)), size: NSSize(width: 760, height: 640),
-                to: folder.appendingPathComponent(name))
-        }
+        await shot("search-history-tab.png", AnyView(DashboardWindow.shared.environment(HistoryView(query: "book ferry"))), width: 760)
+        await shot("search-meetings-tab.png", AnyView(DashboardWindow.shared.environment(MeetingsView(query: "harbor inspection"))), width: 760)
+        await shot(
+            "search-shortcut.png", AnyView(DashboardWindow.shared.makeRootView(tab: .home)),
+            keys: [key(3, [.maskCommand, .maskShift])])
+        check("the shortcut opens Search from any tab", navigation.tab == .search)
         store.deleteTerms(Set(store.terms.map(\.id)))
         dictations.forEach(store.delete)
         store.deleteMeeting(meeting)
         store.deleteMeeting(long)
+    }
+
+    /// Next match inside one long text has to move the view to it.
+    private static func scrollChecks(_ store: Store) async {
+        let id = UUID().uuidString
+        let filler = String(repeating: "and then we went on about the other things for quite a while ", count: 60)
+        _ = try? store.beginRecording(id: id, targetApp: nil, audioFile: "none")
+        store.update(id) {
+            $0.rawText = "zeppelin first " + filler + "zeppelin second " + filler + "zeppelin third " + filler
+            $0.status = .done
+            $0.audioFile = nil
+        }
+        let navigation = DashboardWindow.shared.navigation
+        (navigation.searchText, navigation.searchKind, navigation.searchPerson) = ("zeppelin", nil, nil)
+        navigation.searchDates.when = .any
+        let window = stage(AnyView(DashboardWindow.shared.makeRootView(tab: .search)), size: NSSize(width: 940, height: 640))
+        func offset() -> CGFloat {
+            func all(_ view: NSView) -> [NSScrollView] { ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all) }
+            let tallest = window.contentView.map(all)?.max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
+            return tallest?.contentView.bounds.origin.y ?? -1
+        }
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        var offsets = [offset()]
+        for _ in 0..<2 {
+            _ = window.performKeyEquivalent(with: key(5, .maskCommand))
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            offsets.append(offset())
+        }
+        window.orderOut(nil)
+        check("next match scrolls to it inside a long text",
+            offsets[0] < 100 && offsets[1] > offsets[0] + 400 && offsets[2] > offsets[1] + 400, "\(offsets)")
+        store.delete(id)
+    }
+
+    /// A key press as the keyboard makes it. Only handed to our own window, never posted.
+    private static func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) -> NSEvent {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+        event.flags = flags
+        return NSEvent(cgEvent: event)!
     }
 
     /// Long enough that the line searched for starts far off the screen.

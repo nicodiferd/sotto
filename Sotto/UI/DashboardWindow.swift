@@ -39,6 +39,9 @@ final class DashboardNavigation: ObservableObject {
     @Published var searchDates = SearchDates()
     /// Goes up each time the search field is asked for.
     @Published var searchRequests = 0
+    var searchRequestsSeen = 0
+    /// The result that is open.
+    @Published var searchChoice = SearchChoice()
 
     var searchFilter: SearchFilter {
         let dates = searchDates.range()
@@ -83,7 +86,7 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
     }
 
     func show(_ tab: DashboardTab? = nil) {
-        if let tab { navigation.tab = tab }
+        if tab == .search { navigation.openSearch() } else if let tab { navigation.tab = tab }
         if window == nil {
             let root = makeRootView()
             let window = NSWindow(
@@ -115,9 +118,20 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
 struct DashboardView: View {
     @EnvironmentObject private var navigation: DashboardNavigation
 
+    /// A click on Search is ready for typing. Arrowing past it in the sidebar
+    /// must not pull the keyboard out of the sidebar.
+    private func choose(_ tab: DashboardTab) {
+        let type = NSApp.currentEvent?.type
+        if tab == .search, type == .leftMouseDown || type == .leftMouseUp {
+            navigation.openSearch()
+        } else {
+            navigation.tab = tab
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
-            List(DashboardTab.allCases, selection: Binding(get: { navigation.tab }, set: { navigation.tab = $0 ?? .home })) {
+            List(DashboardTab.allCases, selection: Binding(get: { navigation.tab }, set: { choose($0 ?? .home) })) {
                 tab in
                 Label(tab.title, systemImage: tab.symbol).tag(tab)
             }

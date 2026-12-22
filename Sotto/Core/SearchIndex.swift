@@ -126,14 +126,16 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
 
     static func source(_ meeting: Meeting, _ segments: [MeetingSegment]) -> SearchItem {
         let spoken = segments.spoken
-        // Names given to speakers count as people on the call.
-        var people = meeting.details.people
+        let people = meeting.details.people
+        // Voices named without being listed as on the call: found, but shown where they are.
+        var voices: [String] = []
         for (_, name) in meeting.details.speakerNames.sorted(by: { $0.key < $1.key })
-        where !name.isEmpty && !people.contains(name) { people.append(name) }
+        where !name.isEmpty && !people.contains(name) && !voices.contains(name) { voices.append(name) }
 
         var lines: [SearchItem.Line] = []
         if !meeting.unreadable { lines.append(.init(id: "title", field: .title, text: meeting.title)) }
         if !people.isEmpty { lines.append(.init(id: "people", field: .people, text: people.joined(separator: ", "))) }
+        if !voices.isEmpty { lines.append(.init(id: "voices", field: .people, text: voices.joined(separator: ", "))) }
         for (index, line) in MeetingNotes.lines(meeting.details.notes ?? "").enumerated() {
             lines.append(.init(id: "note:\(index)", field: .note, text: line.text))
         }
@@ -145,7 +147,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
         return SearchItem(
             key: "m:" + meeting.id, source: .meeting, date: meeting.createdAt, title: meeting.title, lines: lines,
-            speakers: names, context: ([meeting.title] + people).joined(separator: " "))
+            speakers: names, context: ([meeting.title] + people + voices).joined(separator: " "))
     }
 
     static func source(_ term: VocabularyTerm) -> SearchItem {

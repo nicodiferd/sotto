@@ -64,6 +64,8 @@ struct SearchHit: Identifiable, Hashable {
     var reach: Reach
     /// Needed a close spelling. Always listed after exact results.
     var near: Bool
+    /// Other lines with words of the query, when they are spread out.
+    var nearby: [String] = []
     /// The part of the line around the match, ready to show.
     var snippet = ""
     var highlights: [SearchHighlight] = []
@@ -628,6 +630,7 @@ final class SearchCore {
         }
 
         let together = found.count
+        var windows: [UInt32: [UInt32]] = [:]
         for (item, lines) in partial where !satisfied.contains(item) {
             guard let entry = entries[Int(item)] else { continue }
             var inherited: UInt32 = 0
@@ -638,6 +641,7 @@ final class SearchCore {
             guard let window = smallestWindow(lines, full: full, inherited: inherited) else { continue }
             // Words minutes apart only matter when no line has them together.
             if together > 0, window.near || window.span > 30 { continue }
+            windows[window.doc] = window.lines
             found.append(
                 Found(
                     doc: window.doc,
@@ -674,7 +678,10 @@ final class SearchCore {
         results.exact = kept.reduce(0) { $0 + ($1.near ? 0 : 1) }
         kept.sort(by: ranksBefore)
         results.hits = kept.prefix(limit).map { one in
-            hit(one.doc, score: Int(one.score), near: one.near, reach: one.reach, query: query, next: runsOn[one.doc])
+            var hit = hit(
+                one.doc, score: Int(one.score), near: one.near, reach: one.reach, query: query, next: runsOn[one.doc])
+            if one.reach == .spread { hit.nearby = (windows[one.doc] ?? []).compactMap { docs[Int($0)]?.id } }
+            return hit
         }
         return results
     }
@@ -809,7 +816,7 @@ final class SearchCore {
 
     /// The shortest stretch of lines that has every word, and the line in it to show.
     private func smallestWindow(_ lines: [UInt32], full: UInt32, inherited: UInt32)
-        -> (doc: UInt32, span: Double, near: Bool)?
+        -> (doc: UInt32, span: Double, near: Bool, lines: [UInt32])?
     {
         let reachable = lines.reduce(inherited) { $0 | mask[Int($1)] }
         guard reachable == full else { return nil }
@@ -840,7 +847,7 @@ final class SearchCore {
             let (a, b) = (mask[Int($0)].nonzeroBitCount, mask[Int($1)].nonzeroBitCount)
             return a != b ? a < b : points[Int($0)] < points[Int($1)]
         }!
-        return (doc, best.span, window.contains { nearMask[Int($0)] != 0 })
+        return (doc, best.span, window.contains { nearMask[Int($0)] != 0 }, Array(window))
     }
 
     private func bonus(_ field: SearchItem.Line.Field) -> Int32 {

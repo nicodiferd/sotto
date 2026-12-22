@@ -92,16 +92,11 @@ struct MeetingsView: View {
 
     @ViewBuilder private var detail: some View {
         if let id = selection, let meeting = store.meeting(id) {
-            if isSearching, let hit = hits[id] {
-                FoundDetail(hit: hit, text: query) { selection = nil }
-                    .id(meeting.id)
-            } else if meeting.id == meetings.activeID {
-                LiveMeeting(meeting: meeting)
-                    .id(meeting.id)
-            } else {
-                MeetingDetail(meeting: meeting) { selection = nil }
-                    .id(meeting.id)
-            }
+            FoundDetail(
+                source: .meeting, itemID: meeting.id, hit: isSearching ? hits[id] : nil, text: query,
+                filter: SearchFilter(source: .meeting)
+            ) { selection = nil }
+            .id(meeting.id)
         } else {
             ContentUnavailableView(
                 "Select a meeting",
@@ -423,7 +418,7 @@ struct MeetingDetail: View {
                 }
                 if !turns.isEmpty {
                     notes
-                    voices
+                    voices.id(MatchFocus.anchor("voices"))
                     transcript(turns)
                 }
                 HStack {

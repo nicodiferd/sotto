@@ -54,7 +54,7 @@ enum SelfTest {
             SearchBench.run(
                 sizes: (argument(after: "--search-bench") ?? "").split(separator: ",").compactMap { Int($0) })
         }
-        if let folder = argument(after: "--snapshot") { await searchSnapshots(model, to: URL(fileURLWithPath: folder)) }
+        if let folder = argument(after: "--snapshot") ?? argument(after: "--search-snapshot") { await searchSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--snapshot") { await snapshots(model, to: URL(fileURLWithPath: folder)) }
         if CommandLine.arguments.contains("--polish") {
             await polishChecks(model)
@@ -900,9 +900,18 @@ enum SelfTest {
     }
 
     static func render(_ view: AnyView, size: NSSize, to url: URL) {
+        let window = stage(view, size: size)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        capture(window, to: url)
+        window.orderOut(nil)
+    }
+
+    /// Shows a view in a window far off the screen.
+    static func stage(_ view: AnyView, size: NSSize) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -6000, y: -6000), size: size),
             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: view)
         // Fixed size, and light mode: the cached image has no window background.
         host.sizingOptions = []
@@ -913,12 +922,13 @@ enum SelfTest {
         window.setContentSize(size)
         window.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
-        if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        }
-        window.orderOut(nil)
+        return window
+    }
+
+    static func capture(_ window: NSWindow, to url: URL) {
+        guard let host = window.contentView, let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 
     /// Transcribes the test audio with and without listening for `words`.

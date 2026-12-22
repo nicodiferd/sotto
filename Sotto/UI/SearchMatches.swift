@@ -162,7 +162,8 @@ extension View {
     func matchAnchors(_ anchors: [MatchFocus.Anchor]) -> some View {
         overlay {
             GeometryReader { proxy in
-                ForEach(anchors, id: \.id) { anchor in
+                // Not identified by `id`: the whole column would then answer to it.
+                ForEach(Array(anchors.enumerated()), id: \.offset) { _, anchor in
                     VStack(spacing: 0) {
                         Color.clear.frame(height: max(0, proxy.size.height * anchor.position - 1))
                         Color.clear.frame(height: 18).id(anchor.id)
@@ -189,10 +190,17 @@ struct MatchScroll<Content: View>: View {
     var turns: [Meeting.Turn] = []
     @ViewBuilder var content: Content
 
+    /// Only going somewhere scrolls. New matches further down, as in a live
+    /// meeting, leave the reader where they are.
+    private struct Place: Hashable {
+        var anchor: String
+        var step: Int
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView { content }
-                .task(id: match) {
+                .task(id: match.map { Place(anchor: $0.anchor, step: $0.step) }) {
                     guard let match else { return }
                     // Lines far down a transcript do not exist until they are
                     // near the screen, so go to their turn first.
@@ -209,15 +217,18 @@ struct MatchScroll<Content: View>: View {
 
 // MARK: An opened result
 
-/// The dictation, meeting or Directory entry a result came from, opened at the
-/// matching line, with a bar to step through its other matches.
+/// A dictation, meeting or Directory entry, opened at the matching line with a
+/// bar to step through its other matches. Without a hit it is the plain item:
+/// one view for both, so an open sheet survives an edit that changes the match.
 struct FoundDetail: View {
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var meetings: MeetingController
     @EnvironmentObject private var index: SearchIndex
 
-    let hit: SearchHit
-    let text: String
+    let source: SearchItem.Source
+    let itemID: String
+    var hit: SearchHit?
+    var text = ""
     var filter = SearchFilter()
     let onDelete: () -> Void
 
@@ -226,10 +237,16 @@ struct FoundDetail: View {
         var part = 0
     }
 
-    private struct Key: Hashable {
-        var hit: String
+    /// What was opened: a different one goes to its line, a change to the
+    /// index alone does not move the reader.
+    private struct Request: Hashable {
+        var hit: String?
         var text: String
         var filter: SearchFilter
+    }
+
+    private struct Key: Hashable {
+        var request: Request
         var revision: Int
     }
 
@@ -238,8 +255,10 @@ struct FoundDetail: View {
     @State private var step = 0
     @State private var query = SearchQuery()
     @State private var lines = Set<String>()
-    /// The result the current stop was chosen for.
-    @State private var opened: String?
+    /// What the current stop was chosen for.
+    @State private var opened: Request?
+
+    private var request: Request { Request(hit: hit?.id, text: text, filter: filter) }
 
     private var match: MatchFocus? {
         guard stops.indices.contains(current) else { return nil }
@@ -254,7 +273,7 @@ struct FoundDetail: View {
             }
             content
         }
-        .task(id: Key(hit: hit.id, text: text, filter: filter, revision: index.revision)) { await findStops() }
+        .task(id: Key(request: request, revision: index.revision)) { await findStops() }
     }
 
     private var bar: some View {
@@ -280,13 +299,13 @@ struct FoundDetail: View {
     }
 
     @ViewBuilder private var content: some View {
-        switch hit.source {
+        switch source {
         case .dictation:
-            if let item = store.item(hit.itemID) {
+            if let item = store.item(itemID) {
                 DictationDetail(item: item, match: match, onDelete: onDelete)
             }
         case .meeting:
-            if let meeting = store.meeting(hit.itemID) {
+            if let meeting = store.meeting(itemID) {
                 if meeting.id == meetings.activeID {
                     LiveMeeting(meeting: meeting, match: match)
                 } else {
@@ -294,7 +313,7 @@ struct FoundDetail: View {
                 }
             }
         case .entry:
-            if let term = store.terms.first(where: { $0.id == hit.itemID }) {
+            if let term = store.terms.first(where: { $0.id == itemID }) {
                 EntryDetail(term: term, match: match)
             }
         }
@@ -308,6 +327,13 @@ struct FoundDetail: View {
     }
 
     private func findStops() async {
+        let request = request
+        guard let hit else {
+            stops = []
+            lines = []
+            opened = nil
+            return
+        }
         var inside = filter
         inside.item = hit.item
         guard let found = await index.search(text, filter: inside, limit: 5_000), !Task.isCancelled else { return }
@@ -323,21 +349,21 @@ struct FoundDetail: View {
             lines = ["text", "original"]
         } else {
             next = ordered.map { Stop(line: $0.line) }
-            lines = Set(next.map(\.line))
+            lines = Set(found.hits.flatMap { [$0.line] + $0.nearby })
         }
         // Keep the reader's place when the words around it change.
-        let place = opened == hit.id && stops.indices.contains(current) ? stops[current] : Stop(line: hit.line)
+        let place = opened == request && stops.indices.contains(current) ? stops[current] : Stop(line: hit.line)
         query = found.query
         stops = next
         current = next.firstIndex(of: place) ?? next.firstIndex { $0.line == place.line } ?? 0
-        if opened != hit.id { step += 1 }
-        opened = hit.id
+        if opened != request { step += 1 }
+        opened = request
     }
 
     private static func place(_ hit: SearchHit) -> (Int, Double, Int) {
         switch hit.field {
         case .title: return (0, 0, 0)
-        case .people: return (1, 0, 0)
+        case .people: return (1, 0, hit.line == "voices" ? 1 : 0)
         case .note: return (2, 0, Int(hit.line.dropFirst(5)) ?? 0)
         default: return (3, hit.start, 0)
         }

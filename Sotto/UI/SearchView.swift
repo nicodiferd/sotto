@@ -38,6 +38,52 @@ struct SearchDates: Hashable {
     }
 }
 
+/// Which result is open, and what happens to it when the results change.
+struct SearchChoice {
+    struct Question: Hashable {
+        var text = ""
+        var filter = SearchFilter()
+    }
+
+    private(set) var hit: SearchHit?
+    /// Chosen by the user, not opened because it was first.
+    private var picked = false
+    private var position = 0
+    private var asked = Question()
+    private var order: [String] = []
+
+    mutating func pick(_ hit: SearchHit) {
+        self.hit = hit
+        picked = true
+        position = order.firstIndex(of: hit.id) ?? position
+    }
+
+    mutating func settle(_ results: SearchResults, asked question: Question, exists: (SearchHit) -> Bool) {
+        let sameQuestion = question == asked
+        asked = question
+        order = results.hits.map(\.id)
+        defer { position = hit.flatMap { hit in order.firstIndex(of: hit.id) } ?? position }
+        guard let old = hit, sameQuestion || picked else { return first(results) }
+        if let same = results.hits.first(where: { $0.id == old.id }) {
+            hit = same
+        } else if !sameQuestion {
+            first(results)
+        } else if let other = results.hits.first(where: { $0.item == old.item }) {
+            // Edited: the same dictation or meeting, matched by another line.
+            hit = other
+        } else if !exists(old) {
+            // Deleted: the one that took its place in the list.
+            hit = results.hits.isEmpty ? nil : results.hits[min(position, results.hits.count - 1)]
+        }
+        // Edited so that it no longer matches: it stays open until something else is asked.
+    }
+
+    private mutating func first(_ results: SearchResults) {
+        hit = results.hits.first
+        picked = false
+    }
+}
+
 /// One place to search everything: dictations, what was said in meetings, their
 /// notes, titles and people, and the Directory.
 struct SearchView: View {
@@ -46,7 +92,6 @@ struct SearchView: View {
     @EnvironmentObject private var navigation: DashboardNavigation
 
     @State private var results = SearchResults()
-    @State private var selection: String?
     @State private var people: [SearchIndex.Person] = []
     @FocusState private var typing: Bool
 
@@ -54,7 +99,6 @@ struct SearchView: View {
     private var filter: SearchFilter { navigation.searchFilter }
     private var hasWords: Bool { !SearchQuery(text).isEmpty }
     private var isAsking: Bool { hasWords || !filter.isEmpty }
-    private var chosen: SearchHit? { results.hits.first { $0.id == selection } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -78,13 +122,21 @@ struct SearchView: View {
         }
         .navigationTitle("Search")
         .searches(text, filter, into: $results)
-        .task(id: index.revision) { people = await index.people().filter { !$0.isPlaceholder } }
-        .onAppear { typing = true }
-        .onChange(of: navigation.searchRequests) { _, _ in typing = true }
-        .onChange(of: results.hits.map(\.id)) { _, ids in
-            // Keep the chosen result while typing narrows the list around it.
-            if selection.map({ !ids.contains($0) }) ?? true { selection = ids.first }
+        .task(id: index.revision) {
+            people = await index.people().filter { !$0.isPlaceholder }
+            // Renamed or deleted: a filter for nobody would only hide things.
+            if let person = navigation.searchPerson, index.isReady, !people.contains(where: { $0.id == person }) {
+                navigation.searchPerson = nil
+            }
         }
+        .onChange(of: navigation.searchRequests, initial: true) { _, asked in
+            guard asked != navigation.searchRequestsSeen else { return }
+            navigation.searchRequestsSeen = asked
+            typing = true
+        }
+        .onChange(of: results.revision) { _, _ in settle() }
+        .onChange(of: results.typed) { _, _ in settle() }
+        .onChange(of: results.hits.map(\.id)) { _, _ in settle() }
     }
 
     // MARK: Field and filters
@@ -142,7 +194,7 @@ struct SearchView: View {
                     Text("Anyone").tag(String?.none)
                     if !people.isEmpty { Divider() }
                     ForEach(people) { Text($0.name).tag(String?.some($0.id)) }
-                    // Someone just renamed is still chosen until the list catches up.
+                    // Still listed until the people are loaded.
                     if let person = navigation.searchPerson, !people.contains(where: { $0.id == person }) {
                         Text(person.capitalized).tag(String?.some(person))
                     }
@@ -168,10 +220,34 @@ struct SearchView: View {
         .padding(.vertical, 14)
     }
 
+    private var choice: SearchChoice { navigation.searchChoice }
+    private var selection: Binding<String?> {
+        Binding(
+            get: { choice.hit?.id },
+            set: { id in
+                if let hit = results.hits.first(where: { $0.id == id }) { navigation.searchChoice.pick(hit) }
+            })
+    }
+
+    private func settle() {
+        navigation.searchChoice.settle(results, asked: .init(text: results.typed, filter: filter)) { hit in
+            switch hit.source {
+            case .dictation: return store.item(hit.itemID) != nil
+            case .meeting: return store.meeting(hit.itemID) != nil
+            case .entry: return store.terms.contains { $0.id == hit.itemID }
+            }
+        }
+    }
+
     private func move(_ by: Int) -> KeyPress.Result {
         guard !results.hits.isEmpty else { return .ignored }
-        let at = results.hits.firstIndex { $0.id == selection }
-        selection = results.hits[min(max((at ?? -1) + by, 0), results.hits.count - 1)].id
+        let at = results.hits.firstIndex { $0.id == choice.hit?.id }
+        let next = min(max((at ?? -1) + by, 0), results.hits.count - 1)
+        let hit = results.hits[next]
+        navigation.searchChoice.pick(hit)
+        // The keyboard stays in the field, so VoiceOver is told what was reached.
+        AccessibilityNotification.Announcement(
+            "\(next + 1) of \(results.hits.count). \(hit.speaker ?? hit.title). \(hit.snippet)").post()
         return .handled
     }
 
@@ -199,7 +275,7 @@ struct SearchView: View {
             let exact = results.hits.filter { !$0.near }
             let near = results.hits.filter(\.near)
             ScrollViewReader { proxy in
-                List(selection: $selection) {
+                List(selection: selection) {
                     if !exact.isEmpty {
                         Section(count) { ForEach(exact) { ResultRow(hit: $0).tag($0.id) } }
                     }
@@ -209,7 +285,7 @@ struct SearchView: View {
                 }
                 .listStyle(.inset)
                 .accessibilityLabel("Results")
-                .onChange(of: selection) { _, id in
+                .onChange(of: choice.hit?.id) { _, id in
                     if let id { proxy.scrollTo(id) }
                 }
             }
@@ -224,8 +300,9 @@ struct SearchView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let hit = chosen {
-            FoundDetail(hit: hit, text: text, filter: filter) { selection = nil }
+        if let hit = choice.hit {
+            // The results decide what is shown next once the item is gone.
+            FoundDetail(source: hit.source, itemID: hit.itemID, hit: hit, text: text, filter: filter) {}
                 .id(hit.item)
         } else {
             Color.clear

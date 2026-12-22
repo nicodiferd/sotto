@@ -56,13 +56,11 @@ struct HistoryView: View {
 
     @ViewBuilder private var detail: some View {
         if let id = selection, let item = store.item(id) {
-            if isSearching, let hit = hits[id] {
-                FoundDetail(hit: hit, text: query) { selection = nil }
-                    .id(item.id)
-            } else {
-                DictationDetail(item: item) { selection = nil }
-                    .id(item.id)
-            }
+            FoundDetail(
+                source: .dictation, itemID: item.id, hit: isSearching ? hits[id] : nil, text: query,
+                filter: SearchFilter(source: .dictation)
+            ) { selection = nil }
+            .id(item.id)
         } else {
             ContentUnavailableView(
                 "Select a dictation",
