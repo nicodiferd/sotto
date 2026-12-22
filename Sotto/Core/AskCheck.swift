@@ -259,7 +259,7 @@ enum AskCheck {
         // Months, weekdays and numbers count here too: "April, not March".
         let own = negated(piece, asked: true)
         let their = lines.map { negated($0.text, asked: false) }
-        for word in words where !isUnsettled && (telling.contains(word) || dateWord(word) != nil || AskNumbers.isNumberWord(word)) {
+        for word in words where !isUnsettled && !own.contrast.contains(word) && (telling.contains(word) || dateWord(word) != nil || AskNumbers.isNumberWord(word)) {
             func isSame(_ other: String) -> Bool { dateWord(word) != nil || AskNumbers.isNumberWord(word) ? word == other : alike(word, other) }
             // "I do not think it is ready" is about all of it.
             if own.about.isEmpty, own.all.isEmpty, their.contains(where: { $0.all.contains(where: isSame) }), !their.contains(where: { said in
@@ -459,8 +459,9 @@ enum AskCheck {
     /// The words of a text, the ones a "not", "no" or "nobody" is about, which
     /// is the first telling word after it, and the ones in "I do not think ...",
     /// which is about all that follows. Questions are left out unless `asked`.
-    private static func negated(_ text: String, asked: Bool) -> (words: [String], about: Set<String>, all: Set<String>) {
+    private static func negated(_ text: String, asked: Bool) -> (words: [String], about: Set<String>, all: Set<String>, contrast: Set<String>) {
         var words: [String] = []
+        var contrast = Set<String>()
         var about = Set<String>()
         var all = Set<String>()
         func isTelling(_ word: String) -> Bool {
@@ -474,8 +475,7 @@ enum AskCheck {
                     let after = tokens[(index + 1)...].filter { !$0.joined }.map(\.text)
                     // "The harbor instead of the mill", "the harbor rather than the mill"
                     let isInstead = (token.text == "instead" && after.first == "of") || (token.text == "rather" && after.first == "than")
-                    // In a statement that is only a contrast: "per seat, rather than a flat fee".
-                    guard negations.contains(token.text) || (isInstead && !asked) else { continue }
+                    guard negations.contains(token.text) || isInstead else { continue }
                     // "No, I think ..." answers something else.
                     if index == 0, token.text == "no", let next = after.first,
                         ["i", "we", "it", "that", "the", "you", "they", "he", "she"].contains(next) { continue }
@@ -486,13 +486,15 @@ enum AskCheck {
                     for word in after.prefix(6) {
                         if joints.contains(word) { break }
                         guard isTelling(word) else { continue }
-                        about.insert(word)
+                        // In a statement this is only a contrast: "per seat, rather than
+                        // a flat fee" is fine whatever was said about the flat fee.
+                        if isInstead, asked { contrast.insert(word) } else { about.insert(word) }
                         break
                     }
                 }
             }
         }
-        return (words, about, all)
+        return (words, about, all, contrast)
     }
 
     /// Sentences, with whether each is a question, a condition or a maybe.
