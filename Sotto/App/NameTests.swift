@@ -791,6 +791,38 @@ enum NameTests {
                 && bench.details(lumped).markedMine?.count == 1, "\(bench.name(lumped, 0)), \(bench.name(lumped, 25)), \(bench.name(lumped, 40))")
         bench.finish()
 
+        // The same with a scrap that is too short to judge: it stays a question.
+        let scrap = VoicePrints.normalized(zip(Self.mine, Self.cho).map { $0 * 0.6 + $1 * 0.8 })
+        let doubtful = bench.meeting([
+            ("s1", .mic, 0, 18, "I would start with the plan and then the shed"), ("s1", .mic, 25, 26.2, "since the storm"),
+            ("s2", .mic, 40, 60, "the guest has a lot more to say about all of this and goes on"),
+        ], ["s1": Self.mine, "s2": ben])
+        meetings.mergeVoices(doubtful, "s1", into: MeetingSegment.me)
+        bench.hear(mic: [(0, Self.mine, [0..<19]), (1, ben, [40..<59]), (2, scrap, [25..<26.2])])
+        await meetings.separateAgain(doubtful)
+        let short = store.segments(of: doubtful).first { $0.start == 25 }?.id ?? ""
+        check("a doubtful line in a voice I confirmed is not made sure",
+            bench.details(doubtful).unsure == [short] && bench.details(doubtful).markedMine?.contains(short) == false, "\(bench.details(doubtful).unsure?.count ?? 0)")
+        bench.finish()
+
+        // Whoever was first taken for the user has a name, and one line in it is the user's.
+        let taken = bench.meeting([
+            (MeetingSegment.me, .mic, 0, 18, "Carl talks at the microphone for a good while"), (MeetingSegment.me, .mic, 25, 43, "and this line is mine and nobody else's"),
+            (MeetingSegment.me, .mic, 45, 58, "then Carl goes on about the shed again"),
+        ], [MeetingSegment.me: ben])
+        meetings.setSpeakerName(taken, speaker: MeetingSegment.me, name: "Carl")
+        let mineLine = store.segments(of: taken)[1].id
+        meetings.moveLines(taken, [mineLine], to: nil, name: "me")
+        bench.hear(mic: [(0, ben, [0..<59])])
+        await meetings.separateAgain(taken)
+        check("a line I picked stays mine when somebody else has the microphone", bench.name(taken, 25) == "Me" && bench.name(taken, 0) == "Carl" && bench.name(taken, 45) == "Carl",
+            "\(bench.name(taken, 0)), \(bench.name(taken, 25)), \(bench.name(taken, 45))")
+        meetings.setSpeakerName(taken, speaker: MeetingSegment.me, name: "Dana")
+        check("saying it was somebody else after all takes the pick back", bench.details(taken).pickedMine == nil, "\(bench.details(taken).pickedMine ?? [])")
+        meetings.undoCorrection(taken)
+        check("and undo brings it back", bench.details(taken).pickedMine == [mineLine], "")
+        bench.finish()
+
         // Named without ever having had a print.
         let quiet = bench.meeting([first, second], ["s2": ben])
         meetings.setSpeakerName(quiet, speaker: "s1", name: "Carl")

@@ -483,6 +483,8 @@ extension MeetingController {
         store.updateMeeting(id) {
             let left = ($0.details.markedMine ?? []).filter { !lines.contains($0) }
             $0.details.markedMine = left.isEmpty ? nil : left
+            let picked = ($0.details.pickedMine ?? []).filter { !lines.contains($0) }
+            $0.details.pickedMine = picked.isEmpty ? nil : picked
         }
     }
 
@@ -1091,19 +1093,18 @@ extension MeetingController {
             }
         }
         // Single lines the user said are theirs stay theirs, whatever voice they went to.
-        if (store.meeting(id)?.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
+        if !claimed.isEmpty {
+            // Somebody else has the user's place: they keep their lines, under a key of their own.
+            if !(store.meeting(id)?.details.speakerNames[MeetingSegment.me] ?? "").isEmpty { moveVoice(id, MeetingSegment.me, to: freshKey(id)) }
             let strays = store.segments(of: id).filter { claimed.contains($0.id) && $0.speaker != MeetingSegment.me }
             store.relabelSegments(id, Dictionary(strays.map { ($0.id, (MeetingSegment.me, $0.echo)) }, uniquingKeysWith: { first, _ in first }))
+            setUnsure(id) { $0.subtracting(claimed) }
         }
-        // The other marked lines that went to somebody else are not the user's any more.
+        // Of the other marked lines, those that went to somebody else or are in doubt are no longer the user's word.
         let still = Set(store.segments(of: id).filter { $0.speaker == MeetingSegment.me }.map(\.id))
         store.updateMeeting(id) {
-            let left = mine.intersection(still)
+            let left = mine.intersection(still).subtracting($0.details.unsure ?? [])
             $0.details.markedMine = left.isEmpty ? nil : left.sorted()
-            if ($0.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
-                let unsure = ($0.details.unsure ?? []).filter { !left.contains($0) }
-                $0.details.unsure = unsure.isEmpty ? nil : unsure
-            }
         }
         askAboutLostNames(id, votes.mapValues { olds in
             Dictionary(olds.compactMap { old, words in given(old).map { ($0, words) } }, uniquingKeysWith: +)
