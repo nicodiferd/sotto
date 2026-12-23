@@ -387,7 +387,7 @@ struct SpeakerLabel: View {
                         }
                     } }
                 } label: {
-                    Text(meeting.name(for: turn.speaker))
+                    Text(shortName)
                         .font(.subheadline.weight(.semibold))
                         .accessibilityLabel("Said by \(meeting.name(for: turn.speaker)). Change who said this")
                 }
@@ -444,6 +444,12 @@ struct SpeakerLabel: View {
         default:
             EmptyView()
         }
+    }
+
+    /// A menu does not shrink with the window, so a very long name is cut here.
+    private var shortName: String {
+        let name = meeting.name(for: turn.speaker)
+        return name.count > 34 ? name.prefix(32).trimmingCharacters(in: .whitespaces) + "\u{2026}" : name
     }
 
     private var hasPage: Bool { !SearchIndex.Person(id: "", name: meeting.name(for: turn.speaker)).isPlaceholder }

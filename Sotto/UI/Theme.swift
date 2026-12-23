@@ -106,6 +106,8 @@ enum MenuBarIcon {
 
 extension Date {
     var relativeDescription: String {
+        // The formatter says "in 0 seconds" for something that just happened.
+        if abs(timeIntervalSinceNow) < 5 { return "just now" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: self, relativeTo: Date())

@@ -156,6 +156,9 @@ struct DashboardView: View {
             List(DashboardTab.allCases, selection: Binding(get: { navigation.tab }, set: { choose($0 ?? .home) })) {
                 tab in
                 Label(tab.title, systemImage: tab.symbol).tag(tab)
+                    // The whole row, not only the words.
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                     // The tab that is already chosen: back to it from a page.
                     .simultaneousGesture(TapGesture().onEnded { if navigation.tab == tab { navigation.pages = [] } })
             }

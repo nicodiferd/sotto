@@ -9,7 +9,9 @@ struct AnswerList: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            List(selection: $asker.chosen) {
+            // The list lets go of its selection when a page opens on top of it.
+            // The source that was open is still wanted on the way back.
+            List(selection: Binding(get: { asker.chosen }, set: { if let tag = $0 { asker.chosen = tag } })) {
                 Section {
                     status
                     ForEach(answer.statements) { statement in
@@ -168,5 +170,6 @@ private struct SourceRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             "Source. \(hit.speaker ?? "Notes")\(hit.field == .spoken ? " at \(formatClock(hit.start))" : ""), \(hit.title), \(hit.date.formatted(.dateTime.month(.wide).day().year())). \(hit.snippet)")
+        .opensPage(of: hit)
     }
 }

@@ -11,6 +11,7 @@ import SwiftUI
 ///     choose 3 > Same Person As > Priya
 ///     person dana lopez         the "Said by" filter; nothing for anyone
 ///     when Last 7 days          the date filter
+///     press Delete All Data…   a button by its name, also one that opens a sheet
 ///     size 780x520, dark, light
 ///     voiceover                 role, label and value of everything in the window
 @MainActor
@@ -58,6 +59,12 @@ enum PracticeDriver {
         case "dark", "light":
             NSApp.appearance = NSAppearance(named: word == "dark" ? .darkAqua : .aqua)
             return "\(word)"
+        case "press":
+            // Buttons that open a sheet. Those that open a file dialog would come to the front.
+            guard !["Markdown", "JSON"].contains(where: rest.contains) else { return "opens a file dialog" }
+            guard let button = windows.reversed().lazy.compactMap({ find(rest, in: $0) }).first else { return "no such button" }
+            button.perform(NSSelectorFromString("accessibilityPerformPress"))
+            return "pressed \(rest)"
         case "voiceover":
             return windows.map { read($0, "") }.joined(separator: "\n")
         default:
@@ -109,16 +116,37 @@ enum PracticeDriver {
         return "chose \(title)"
     }
 
+    /// Not everything on the screen says that it is an accessibility element, so it is asked one question at a time.
+    private static func ask(_ element: NSObject, _ question: String) -> Any? {
+        let selector = NSSelectorFromString(question)
+        return element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+    }
+
+    private static func children(_ element: NSObject) -> [NSObject] { (ask(element, "accessibilityChildren") as? [Any] ?? []).compactMap { $0 as? NSObject } }
+
+    private static func find(_ name: String, in element: NSObject) -> NSObject? {
+        if ask(element, "accessibilityRole") as? String == "AXButton",
+            [ask(element, "accessibilityLabel") as? String, ask(element, "accessibilityTitle") as? String].contains(name)
+        {
+            return element
+        }
+        for child in children(element) {
+            if let found = find(name, in: child) { return found }
+        }
+        return nil
+    }
+
     // MARK: VoiceOver
 
-    private static func read(_ element: Any, _ indent: String) -> String {
-        guard let object = element as? NSAccessibilityProtocol, indent.count < 60 else { return "" }
-        let children = (object.accessibilityChildren() ?? []).map { read($0, indent + " ") }.joined()
+    private static func read(_ element: NSObject, _ indent: String) -> String {
+        guard indent.count < 60 else { return "" }
+        let below = children(element).map { read($0, indent + " ") }.joined()
         let parts = [
-            object.accessibilityLabel(), object.accessibilityTitle(), object.accessibilityValue().map { "= \($0)" }, object.accessibilityHelp().map { "help \($0)" },
+            ask(element, "accessibilityLabel") as? String, ask(element, "accessibilityTitle") as? String,
+            ask(element, "accessibilityValue").map { "= \($0)" }, (ask(element, "accessibilityHelp") as? String).map { "help \($0)" },
         ].compactMap { $0 }.filter { !$0.isEmpty && $0 != "= " }
-        let role = object.accessibilityRole()?.rawValue.replacingOccurrences(of: "AX", with: "") ?? "?"
-        if parts.isEmpty, !["Button", "MenuButton", "PopUpButton", "Image", "TextField", "CheckBox"].contains(role) { return children }
-        return indent + role + ": " + parts.joined(separator: " | ") + "\n" + children
+        let role = (ask(element, "accessibilityRole") as? String ?? "?").replacingOccurrences(of: "AX", with: "")
+        if parts.isEmpty, !["Button", "MenuButton", "PopUpButton", "Image", "TextField", "CheckBox"].contains(role) { return below }
+        return indent + role + ": " + parts.joined(separator: " | ") + "\n" + below
     }
 }

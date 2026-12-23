@@ -42,7 +42,7 @@ struct PersonView: View {
                 Divider()
                 HSplitView {
                     list(page)
-                        .frame(minWidth: 300, idealWidth: 380, maxWidth: 520, maxHeight: .infinity)
+                        .frame(minWidth: 280, idealWidth: 340, maxWidth: 380, maxHeight: .infinity)
                     detail
                         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                 }

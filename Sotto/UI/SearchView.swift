@@ -110,7 +110,7 @@ struct SearchView: View {
             if isLooking {
                 HSplitView {
                     list
-                        .frame(minWidth: 280, idealWidth: 340, maxWidth: 460, maxHeight: .infinity)
+                        .frame(minWidth: 260, idealWidth: 340, maxWidth: 380, maxHeight: .infinity)
                     detail
                         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -268,7 +268,6 @@ struct SearchView: View {
             .labelsHidden()
             // A menu is as wide as its longest name, and there are long names.
             .frame(width: 170)
-            .accessibilityLabel("Said by")
         }
     }
 
@@ -422,11 +421,31 @@ struct PersonName: View {
             Button { navigation.openPerson(named: name) } label: { Text(text) }
                 .buttonStyle(.plain)
                 .help("Open \(name)\u{2019}s page (\u{2318}I)")
-                .accessibilityHint("Opens the page of \(name)")
+                // Part of a row that reads as one: as a button it would take over
+                // the row, and choosing a line would open the page instead.
+                .accessibilityRepresentation { Text(text) }
         } else {
             Text(text)
         }
     }
+}
+
+private struct PageAction: ViewModifier {
+    @EnvironmentObject private var navigation: DashboardNavigation
+    let hit: SearchHit
+
+    func body(content: Content) -> some View {
+        if let name = hit.personName {
+            content.accessibilityAction(named: name == "Me" ? "Open Your Page" : "Open \(name)\u{2019}s Page") { navigation.openPerson(named: name) }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// The way to a speaker's page for a row that reads as one element.
+    func opensPage(of hit: SearchHit) -> some View { modifier(PageAction(hit: hit)) }
 }
 
 extension SearchHit {
@@ -469,6 +488,7 @@ struct ResultRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+        .opensPage(of: hit)
     }
 
     private var symbol: String {

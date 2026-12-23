@@ -480,16 +480,16 @@ struct MeetingDetail: View {
                     if !isSettling { VoicesCard(meeting: meeting).matchAnchor(MatchFocus.anchor("voices")) }
                     transcript(turns)
                 }
-                HStack {
-                    if !turns.isEmpty {
-                        CopyButton(what: "meeting for an AI assistant", title: "Copy for AI") {
-                            meetings.markdown(meeting.id) ?? ""
-                        }
-                        .help("Copies the notes and the full named transcript as Markdown, ready to paste into an assistant")
-                        Button("Save as Markdown…") { saveMarkdown() }.fixedSize()
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        if !turns.isEmpty { exports }
+                        Spacer(minLength: 8)
+                        delete
                     }
-                    Spacer()
-                    Button("Delete", role: .destructive) { confirmDelete = true }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack { exports }
+                        delete
+                    }
                 }
             }
             .padding(20)
@@ -524,6 +524,7 @@ struct MeetingDetail: View {
                 VStack(alignment: .leading, spacing: 10) {
                     BlockTitle(title: "Notes", caption: "Written on this Mac") {
                         Button("Write Again") { meetings.rewriteNotes(meeting.id) }
+                            .fixedSize()
                             .disabled(busy || models.polish != .ready)
                             .help("Write the notes again, for example after naming the speakers")
                         CopyButton(what: "notes") { MeetingsView.plainNotes(text) }
@@ -567,6 +568,19 @@ struct MeetingDetail: View {
     }
 
     // MARK: Transcript
+
+    @ViewBuilder private var exports: some View {
+        CopyButton(what: "meeting for an AI assistant", title: "Copy for AI") {
+            meetings.markdown(meeting.id) ?? ""
+        }
+        .fixedSize()
+        .help("Copies the notes and the full named transcript as Markdown, ready to paste into an assistant")
+        Button("Save as Markdown…") { saveMarkdown() }.fixedSize()
+    }
+
+    private var delete: some View {
+        Button("Delete", role: .destructive) { confirmDelete = true }.fixedSize()
+    }
 
     private func transcript(_ turns: [Meeting.Turn]) -> some View {
         Card {
