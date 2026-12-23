@@ -106,6 +106,7 @@ enum SelfTest {
             SearchBench.run(
                 sizes: (argument(after: "--search-bench") ?? "").split(separator: ",").compactMap { Int($0) })
         }
+        if let folder = argument(after: "--practice-snapshot") { await practiceSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if CommandLine.arguments.contains("--ask-live") { await askLiveChecks(model) }
         if let folder = argument(after: "--person-snapshot") { await personSnapshots(model, to: URL(fileURLWithPath: folder)) }
         if let folder = argument(after: "--ask-snapshot") { await askSnapshots(model, to: URL(fileURLWithPath: folder)) }

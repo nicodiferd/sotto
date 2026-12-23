@@ -24,17 +24,19 @@ struct VoicesCard: View {
         let total = max(1, words.values.reduce(0, +))
         Card {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline) {
                         Text("Voices").font(.headline).accessibilityAddTraits(.isHeader)
-                        Text(caption).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 12)
+                        UndoCorrection(meeting: meeting)
+                        if meetings.canSeparateAgain(meeting) {
+                            Button("Tell Apart Again") { confirmAgain = true }
+                                .fixedSize()
+                                .help("Listens to the saved recording again")
+                        }
                     }
-                    Spacer(minLength: 12)
-                    UndoCorrection(meeting: meeting)
-                    if meetings.canSeparateAgain(meeting) {
-                        Button("Tell Apart Again") { confirmAgain = true }
-                            .help("Listens to the saved recording again")
-                    }
+                    // Its own line, or two buttons leave it a few letters wide.
+                    Text(caption).font(.caption).foregroundStyle(.secondary)
                 }
                 let choices = meetings.voicesToChoose(meeting)
                 if !choices.isEmpty {

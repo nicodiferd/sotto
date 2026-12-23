@@ -230,59 +230,71 @@ struct LiveMeeting: View {
         let shown = meetings.shown(meeting)
         let name: (Meeting.Turn) -> Void = { naming = LiveNaming($0, in: shown, usual: meetings.usualPeople(for: meeting)) }
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                MeetingHeading(meeting: meeting, match: match)
-                LiveNamesNote(live: shown.live)
-                controls
-                callAudioHelp
-                if let live = shown.live, !live.askMe.isEmpty {
-                    WhichIsYours(
-                        meeting: shown.meeting, choices: live.askMe, likely: nil,
-                        sample: { live.sample(of: $0)?.text },
-                        choose: { voice in
-                            // The answer is about the line that was quoted.
-                            meetings.liveIsMe(live.voices[voice] ?? [], clicked: live.sample(of: voice).flatMap { live.lineVoices[$0.id] })
-                        }, none: { meetings.liveNoneIsMe() })
-                        .padding(14)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                }
+            // In a small window with a warning and a question the top scrolls,
+            // so that what is being said stays in sight.
+            ViewThatFits(in: .vertical) {
+                top(shown)
+                ScrollView { top(shown) }
             }
-            .padding(20)
-            // The transcript gives way, never the question or a warning.
             .layoutPriority(1)
 
             Divider()
 
             // A search result points at lines as they are saved, so those are shown uncut.
             let turns = Meeting.turns(match == nil ? shown.segments : meetings.wholeLines(meeting, shown.segments))
-            if turns.isEmpty {
-                ContentUnavailableView(
-                    "Listening",
-                    systemImage: "waveform",
-                    description: Text("Each sentence appears here a moment after it is said."))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                if let match {
-                    MatchScroll(match: match, turns: turns) {
-                        TranscriptLines(meeting: shown.meeting, turns: turns, match: match, live: shown.live != nil, name: name)
-                            .padding(20)
-                    }
+            Group {
+                if turns.isEmpty {
+                    ContentUnavailableView(
+                        "Listening",
+                        systemImage: "waveform",
+                        description: Text("Each sentence appears here a moment after it is said."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            TranscriptLines(meeting: shown.meeting, turns: turns, live: shown.live != nil, name: name)
+                    if let match {
+                        MatchScroll(match: match, turns: turns) {
+                            TranscriptLines(meeting: shown.meeting, turns: turns, match: match, live: shown.live != nil, name: name)
                                 .padding(20)
-                            Color.clear.frame(height: 1).id("end")
                         }
-                        .onChange(of: turns.last) { _, _ in
-                            proxy.scrollTo("end", anchor: .bottom)
+                    } else {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                TranscriptLines(meeting: shown.meeting, turns: turns, live: shown.live != nil, name: name)
+                                    .padding(20)
+                                Color.clear.frame(height: 1).id("end")
+                            }
+                            .onChange(of: turns.last) { _, _ in
+                                proxy.scrollTo("end", anchor: .bottom)
+                            }
+                            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
                         }
-                        .onAppear { proxy.scrollTo("end", anchor: .bottom) }
                     }
                 }
             }
+            .frame(minHeight: 130)
         }
         .sheet(item: $naming) { LiveNameForm(naming: $0) }
+    }
+
+    private func top(_ shown: (meeting: Meeting, segments: [MeetingSegment], live: LiveNamer.View?)) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MeetingHeading(meeting: meeting, match: match)
+            LiveNamesNote(live: shown.live)
+            controls
+            callAudioHelp
+            if let live = shown.live, !live.askMe.isEmpty {
+                WhichIsYours(
+                    meeting: shown.meeting, choices: live.askMe, likely: nil,
+                    sample: { live.sample(of: $0)?.text },
+                    choose: { voice in
+                        // The answer is about the line that was quoted.
+                        meetings.liveIsMe(live.voices[voice] ?? [], clicked: live.sample(of: voice).flatMap { live.lineVoices[$0.id] })
+                    }, none: { meetings.liveNoneIsMe() })
+                    .padding(14)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var controls: some View {
