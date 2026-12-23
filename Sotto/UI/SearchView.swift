@@ -211,32 +211,23 @@ struct SearchView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(typing ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.separator), lineWidth: 1))
 
-            HStack(spacing: 12) {
-                Picker("Show", selection: $navigation.searchKind) {
-                    Text("All").tag(SearchFilter.Kind?.none)
-                    ForEach(SearchFilter.Kind.allCases) { Text($0.title).tag(SearchFilter.Kind?.some($0)) }
+            // Next to each other where there is room, else one below the other:
+            // the filters never make the window wider.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    kindFilter
+                    Spacer(minLength: 0)
+                    personFilter
+                    dateFilter
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityLabel("Kind of result")
-                Spacer(minLength: 0)
-                Picker("Said by", selection: $navigation.searchPerson) {
-                    Text("Anyone").tag(String?.none)
-                    if !people.isEmpty { Divider() }
-                    ForEach(people) { Text($0.name).tag(String?.some($0.id)) }
-                    // Still listed until the people are loaded.
-                    if let person = navigation.searchPerson, !people.contains(where: { $0.id == person }) {
-                        Text(person.capitalized).tag(String?.some(person))
+                VStack(alignment: .leading, spacing: 8) {
+                    kindFilter
+                    HStack(spacing: 12) {
+                        personFilter
+                        dateFilter
+                        Spacer(minLength: 0)
                     }
                 }
-                .fixedSize()
-                Picker("When", selection: $navigation.searchDates.when) {
-                    ForEach(SearchDates.When.allCases) { Text($0.title).tag($0) }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityLabel("When it was said")
             }
             if navigation.searchDates.when == .between {
                 HStack(spacing: 12) {
@@ -249,6 +240,45 @@ struct SearchView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    private var kindFilter: some View {
+        Picker("Show", selection: $navigation.searchKind) {
+            Text("All").tag(SearchFilter.Kind?.none)
+            ForEach(SearchFilter.Kind.allCases) { Text($0.title).tag(SearchFilter.Kind?.some($0)) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityLabel("Kind of result")
+    }
+
+    private var personFilter: some View {
+        HStack(spacing: 8) {
+            Text("Said by").accessibilityHidden(true)
+            Picker("Said by", selection: $navigation.searchPerson) {
+                Text("Anyone").tag(String?.none)
+                if !people.isEmpty { Divider() }
+                ForEach(people) { Text($0.name).tag(String?.some($0.id)) }
+                // Still listed until the people are loaded.
+                if let person = navigation.searchPerson, !people.contains(where: { $0.id == person }) {
+                    Text(person.capitalized).tag(String?.some(person))
+                }
+            }
+            .labelsHidden()
+            // A menu is as wide as its longest name, and there are long names.
+            .frame(width: 170)
+            .accessibilityLabel("Said by")
+        }
+    }
+
+    private var dateFilter: some View {
+        Picker("When", selection: $navigation.searchDates.when) {
+            ForEach(SearchDates.When.allCases) { Text($0.title).tag($0) }
+        }
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityLabel("When it was said")
     }
 
     private var choice: SearchChoice { navigation.searchChoice }

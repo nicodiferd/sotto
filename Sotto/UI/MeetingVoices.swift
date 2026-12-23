@@ -30,14 +30,7 @@ struct VoicesCard: View {
                         Text(caption).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 12)
-                    if let last = meetings.corrections[meeting.id]?.last {
-                        Button {
-                            meetings.undoCorrection(meeting.id)
-                        } label: {
-                            Label("Undo", systemImage: "arrow.uturn.backward")
-                        }
-                        .help("Takes back \u{201C}\(last.title)\u{201D} and what it taught Sotto")
-                    }
+                    UndoCorrection(meeting: meeting)
                     if meetings.canSeparateAgain(meeting) {
                         Button("Tell Apart Again") { confirmAgain = true }
                             .help("Listens to the saved recording again")
@@ -68,7 +61,7 @@ struct VoicesCard: View {
         .confirmationDialog("Tell the voices apart again?", isPresented: $confirmAgain) {
             Button("Tell Apart Again") { Task { await meetings.separateAgain(meeting.id) } }
         } message: {
-            Text("Sotto listens to the saved recording again. Names you gave are kept where the same voice is found again. Single lines you moved or confirmed are decided again. This cannot be undone.")
+            Text("Sotto listens to the saved recording again. Names you gave are kept where the same voice is found again. Single lines you moved to somebody else or confirmed are decided again, lines you said are yours stay yours. This cannot be undone.")
         }
     }
 
@@ -205,12 +198,13 @@ private struct VoiceRow: View {
                         Button("Remove Name") { meetings.setSpeakerName(meeting.id, speaker: speaker, name: "") }
                     }
                 } label: {
+                    // On the label itself: macOS leaves out a label set on the menu.
                     Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
+                        .accessibilityLabel("More for \(meeting.name(for: speaker))")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("More for \(meeting.name(for: speaker))")
             }
             if !statusBeside { NameStatus(meeting: meeting, speaker: speaker) }
             if needsHelp {
@@ -300,6 +294,24 @@ private struct NameStatus: View {
     }
 }
 
+/// Takes back the last correction. Shown wherever corrections are made.
+struct UndoCorrection: View {
+    @EnvironmentObject private var meetings: MeetingController
+    let meeting: Meeting
+
+    var body: some View {
+        if let last = meetings.corrections[meeting.id]?.last {
+            Button {
+                meetings.undoCorrection(meeting.id)
+            } label: {
+                Label("Undo", systemImage: "arrow.uturn.backward")
+            }
+            .help("Takes back \u{201C}\(last.title)\u{201D} and what it taught Sotto")
+            .accessibilityLabel("Undo \(last.title)")
+        }
+    }
+}
+
 private struct EarlierRow: View {
     @EnvironmentObject private var meetings: MeetingController
     let offer: EarlierOffer
@@ -377,14 +389,15 @@ struct SpeakerLabel: View {
                 } label: {
                     Text(meeting.name(for: turn.speaker))
                         .font(.subheadline.weight(.semibold))
+                        .accessibilityLabel("Said by \(meeting.name(for: turn.speaker)). Change who said this")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .tint(turn.speaker == MeetingSegment.me ? Theme.accent : Color.primary)
                 .help("Change who said this")
-                .accessibilityLabel("Said by \(meeting.name(for: turn.speaker)). Change who said this")
-                .popover(item: $naming, arrowEdge: .bottom) { target in namePopover(target) }
+                // Above the name, so the words it is about stay in sight.
+                .popover(item: $naming, arrowEdge: .top) { target in namePopover(target) }
                 sureness
             }
         } else {

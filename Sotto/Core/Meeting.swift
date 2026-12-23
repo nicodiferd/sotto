@@ -67,6 +67,9 @@ struct Meeting: Identifiable, Hashable {
         var addedPeople: [String]?
         /// Segments the user said are their own.
         var markedMine: [String]?
+        /// Those among them the user picked line by line, not with a whole voice.
+        /// They stay theirs whatever voice they turn out to belong to.
+        var pickedMine: [String]?
         /// Voices at the microphone the user is asked to pick theirs from.
         /// Empty once they said none of them is.
         var askMe: [String]?

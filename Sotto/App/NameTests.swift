@@ -777,6 +777,20 @@ enum NameTests {
         check("a line I said is mine does not go back to somebody else", bench.name(mineToo, 25) == "Me" && bench.name(mineToo, 0) == "Dana", "\(bench.name(mineToo, 0)), \(bench.name(mineToo, 25))")
         bench.finish()
 
+        // A whole voice the user said is theirs, with a line in it that never was.
+        let lumped = bench.meeting([
+            ("s1", .mic, 0, 18, "I would start with the plan and then the shed"), ("s1", .mic, 25, 33, "that line was the guest"),
+            ("s2", .mic, 40, 60, "the guest has a lot more to say about all of this and goes on"),
+            ("s2", .mic, 65, 85, "and on and on until everybody has heard about the shed twice"),
+        ], ["s1": mine, "s2": ben])
+        meetings.mergeVoices(lumped, "s1", into: MeetingSegment.me)
+        bench.hear(mic: [(0, mine, [0..<19]), (1, ben, [25..<34, 40..<61, 65..<86])], seconds: 90)
+        await meetings.separateAgain(lumped)
+        check("a line that was never mine can leave a voice I confirmed",
+            bench.name(lumped, 0) == "Me" && bench.name(lumped, 25) == bench.name(lumped, 40) && bench.name(lumped, 40) != "Me"
+                && bench.details(lumped).markedMine?.count == 1, "\(bench.name(lumped, 0)), \(bench.name(lumped, 25)), \(bench.name(lumped, 40))")
+        bench.finish()
+
         // Named without ever having had a print.
         let quiet = bench.meeting([first, second], ["s2": ben])
         meetings.setSpeakerName(quiet, speaker: "s1", name: "Carl")

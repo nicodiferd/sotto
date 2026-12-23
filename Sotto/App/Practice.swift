@@ -69,6 +69,7 @@ enum Practice {
         source.setEventHandler { NSApp.terminate(nil) }
         source.resume()
         quitSignal = source
+        PracticeDriver.start()
         DashboardWindow.shared.show(behind: true)
         if has("--meeting") {
             DashboardWindow.shared.navigation.tab = .meetings
@@ -107,6 +108,8 @@ enum PracticeData {
             VocabularyTerm(text: "Seedbook", kind: .software),
             VocabularyTerm(text: "pergola", kind: .term),
         ])
+        // Their dates were set afterwards: in order, like after a launch.
+        try? store.reload()
     }
 
     private static func add(

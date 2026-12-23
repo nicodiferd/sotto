@@ -162,11 +162,12 @@ struct DashboardView: View {
             .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 6) {
-                    Image(systemName: "lock.fill")
-                    Text("Everything stays on this Mac")
+                    Image(systemName: Practice.isOn ? "theatermasks.fill" : "lock.fill").accessibilityHidden(true)
+                    // The copy looks like the real one and may be open next to it.
+                    Text(Practice.isOn ? "Practice copy, made-up data" : "Everything stays on this Mac")
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Practice.isOn ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary))
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

@@ -436,7 +436,7 @@ final class MeetingController: ObservableObject {
         forgetMissed(id, done)
         separating.remove(id)
         working[id] = nil
-        store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true, isGone: isGone) }
+        store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true, isGone: isGone, again: true) }
         sweepAudio()
         // Also when somebody was renamed in the meantime.
         if hasMore || staleNotes.remove(id) != nil {
@@ -447,9 +447,9 @@ final class MeetingController: ObservableObject {
     }
 
     /// What to say about a meeting whose transcript is not complete.
-    private static func problem(_ meeting: Meeting, hasText: Bool, isGone: Bool = false) -> String? {
+    private static func problem(_ meeting: Meeting, hasText: Bool, isGone: Bool = false, again: Bool = false) -> String? {
         let what = hasText ? "Part of this meeting" : "This meeting"
-        if meeting.details.missed != nil { return "\(what) could not be transcribed. Its recording is kept so you can try again." }
+        if meeting.details.missed != nil { return "\(what) \(again ? "still " : "")could not be transcribed. Its recording is kept so you can try again." }
         if isGone { return "\(what) could not be transcribed, and its recording is no longer there." }
         return hasText ? nil : "No speech was heard"
     }

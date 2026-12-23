@@ -22,7 +22,7 @@ struct MeetingsView: View {
     var body: some View {
         HSplitView {
             sidebar
-                .frame(minWidth: 260, idealWidth: 300, maxWidth: 400)
+                .frame(minWidth: 220, idealWidth: 280, maxWidth: 320)
             detail
                 .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -247,6 +247,8 @@ struct LiveMeeting: View {
                 }
             }
             .padding(20)
+            // The transcript gives way, never the question or a warning.
+            .layoutPriority(1)
 
             Divider()
 
@@ -289,6 +291,7 @@ struct LiveMeeting: View {
                     .foregroundStyle(Theme.recording)
                     .frame(minWidth: 76, alignment: .leading)
                     .accessibilityLabel("Recording time")
+                    .accessibilityValue(Text(started, style: .timer))
             }
             VStack(alignment: .leading, spacing: 6) {
                 LevelBars(levels: meetings.levels)
@@ -300,6 +303,7 @@ struct LiveMeeting: View {
             } label: {
                 Label("Stop Meeting", systemImage: "stop.fill")
             }
+            .fixedSize()
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .tint(Theme.recording)
@@ -482,7 +486,7 @@ struct MeetingDetail: View {
                             meetings.markdown(meeting.id) ?? ""
                         }
                         .help("Copies the notes and the full named transcript as Markdown, ready to paste into an assistant")
-                        Button("Save as Markdown…") { saveMarkdown() }
+                        Button("Save as Markdown…") { saveMarkdown() }.fixedSize()
                     }
                     Spacer()
                     Button("Delete", role: .destructive) { confirmDelete = true }
@@ -568,6 +572,7 @@ struct MeetingDetail: View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
                 BlockTitle(title: "Transcript", caption: "Exactly what the speech model heard. Click a name to change who said it.") {
+                    if !isSettling { UndoCorrection(meeting: meeting) }
                     CopyButton(what: "transcript") { meeting.transcript(segments, timestamps: true) }
                 }
                 TranscriptLines(meeting: meetings.shown(meeting).meeting, turns: turns, match: match, editable: meetings.canCorrect(meeting), live: isSettling)

@@ -374,6 +374,7 @@ extension MeetingController {
             $0.details.lostVoices = last.details.lostVoices
             $0.details.meByVoice = last.details.meByVoice
             $0.details.markedMine = last.details.markedMine
+            $0.details.pickedMine = last.details.pickedMine
             $0.details.unsure = last.details.unsure
             $0.details.askMe = last.details.askMe
             $0.details.noneIsMe = last.details.noneIsMe
@@ -567,6 +568,9 @@ extension MeetingController {
                 var mine = Set($0.details.markedMine ?? [])
                 if isMine { mine.formUnion(lines) } else { mine.subtract(lines) }
                 $0.details.markedMine = mine.isEmpty ? nil : mine.sorted()
+                var picked = Set($0.details.pickedMine ?? [])
+                if isMine { picked.formUnion(lines) } else { picked.subtract(lines) }
+                $0.details.pickedMine = picked.isEmpty ? nil : picked.sorted()
                 let unsure = $0.details.unsure?.filter { !doubted.contains($0) } ?? []
                 $0.details.unsure = unsure.isEmpty ? nil : unsure
             }
@@ -987,10 +991,14 @@ extension MeetingController {
         let marked = Set(now.details.markedMine ?? [])
         var before: [String: String] = [:]
         var mine = Set<String>()
+        // A voice confirmed as theirs may hold somebody else's lines, and those must be able to leave.
+        let picked = marked.intersection(now.details.pickedMine ?? [])
+        var claimed = Set<String>()
         for segment in store.segments(of: id) {
             for piece in outcome.splits[segment.id]?.map(\.segment.id) ?? [segment.id] {
                 before[piece] = segment.speaker
                 if marked.contains(segment.id) { mine.insert(piece) }
+                if picked.contains(segment.id) { claimed.insert(piece) }
             }
         }
         // Someone whose print is gone was forgotten: that holds for what is heard now.
@@ -1012,7 +1020,10 @@ extension MeetingController {
             $0.details.lostVoices = nil
         }
         apply(outcome, to: id, forgotten: forgotten, owner: ownerGone)
-        store.updateMeeting(id) { $0.details.markedMine = mine.isEmpty ? nil : mine.sorted() }
+        store.updateMeeting(id) {
+            $0.details.markedMine = mine.isEmpty ? nil : mine.sorted()
+            $0.details.pickedMine = claimed.isEmpty ? nil : claimed.sorted()
+        }
 
         // What the user said about a voice goes to the voice that now says most of the same words.
         var votes: [String: [String: Int]] = [:]
@@ -1081,9 +1092,18 @@ extension MeetingController {
         }
         // Single lines the user said are theirs stay theirs, whatever voice they went to.
         if (store.meeting(id)?.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
-            let strays = store.segments(of: id).filter { mine.contains($0.id) && $0.speaker != MeetingSegment.me }
+            let strays = store.segments(of: id).filter { claimed.contains($0.id) && $0.speaker != MeetingSegment.me }
             store.relabelSegments(id, Dictionary(strays.map { ($0.id, (MeetingSegment.me, $0.echo)) }, uniquingKeysWith: { first, _ in first }))
-            setUnsure(id) { $0.subtracting(mine) }
+        }
+        // The other marked lines that went to somebody else are not the user's any more.
+        let still = Set(store.segments(of: id).filter { $0.speaker == MeetingSegment.me }.map(\.id))
+        store.updateMeeting(id) {
+            let left = mine.intersection(still)
+            $0.details.markedMine = left.isEmpty ? nil : left.sorted()
+            if ($0.details.speakerNames[MeetingSegment.me] ?? "").isEmpty {
+                let unsure = ($0.details.unsure ?? []).filter { !left.contains($0) }
+                $0.details.unsure = unsure.isEmpty ? nil : unsure
+            }
         }
         askAboutLostNames(id, votes.mapValues { olds in
             Dictionary(olds.compactMap { old, words in given(old).map { ($0, words) } }, uniquingKeysWith: +)
