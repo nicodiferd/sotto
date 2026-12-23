@@ -190,6 +190,7 @@ struct DictionaryView: View {
                     query.isEmpty
                         ? "Add a word above, or let Sotto find the ones you use in your Wispr Flow history, past dictations, Claude Code prompts and project folders."
                         : "Nothing in your directory matches \u{201C}\(query)\u{201D}."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Table(terms, selection: $selection) {
                 TableColumn("Word") { term in

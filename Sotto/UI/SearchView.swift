@@ -358,6 +358,7 @@ struct SearchView: View {
                 } actions: {
                     if hasWords { Button("Ask Your Meetings", action: ask) }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Color.clear
             }

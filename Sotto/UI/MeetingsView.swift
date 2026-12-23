@@ -22,7 +22,7 @@ struct MeetingsView: View {
     var body: some View {
         HSplitView {
             sidebar
-                .frame(minWidth: 220, idealWidth: 280, maxWidth: 320)
+                .frame(minWidth: 220, idealWidth: 280, maxWidth: 320, maxHeight: .infinity)
             detail
                 .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -78,6 +78,7 @@ struct MeetingsView: View {
                         query.isEmpty
                             ? "Start a meeting when a call begins. Sotto writes down both sides on this Mac."
                             : "No meeting matches \u{201C}\(query)\u{201D}."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(results, selection: $selection) { meeting in
                     MeetingRow(
@@ -259,6 +260,7 @@ struct LiveMeeting: View {
                     "Listening",
                     systemImage: "waveform",
                     description: Text("Each sentence appears here a moment after it is said."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if let match {
                     MatchScroll(match: match, turns: turns) {

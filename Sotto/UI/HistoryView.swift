@@ -22,7 +22,7 @@ struct HistoryView: View {
     var body: some View {
         HSplitView {
             list
-                .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
+                .frame(minWidth: 260, idealWidth: 320, maxWidth: 420, maxHeight: .infinity)
             detail
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -45,6 +45,7 @@ struct HistoryView: View {
                         query.isEmpty
                             ? "Press \(Hotkeys.dictateDescription) and speak. Everything you dictate is kept here."
                             : "Nothing in your history matches \u{201C}\(query)\u{201D}."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(results, selection: $selection) { item in
                     HistoryRow(item: item, hit: isSearching ? hits[item.id] : nil).tag(item.id)
