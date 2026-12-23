@@ -230,6 +230,11 @@ struct LiveMeeting: View {
         let shown = meetings.shown(meeting)
         let name: (Meeting.Turn) -> Void = { naming = LiveNaming($0, in: shown, usual: meetings.usualPeople(for: meeting)) }
         VStack(alignment: .leading, spacing: 0) {
+            // Outside of what can switch below: a half typed title stays.
+            MeetingHeading(meeting: meeting, match: match)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .top], 20)
+                .layoutPriority(1)
             // In a small window with a warning and a question the top scrolls,
             // so that what is being said stays in sight.
             ViewThatFits(in: .vertical) {
@@ -277,7 +282,6 @@ struct LiveMeeting: View {
 
     private func top(_ shown: (meeting: Meeting, segments: [MeetingSegment], live: LiveNamer.View?)) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            MeetingHeading(meeting: meeting, match: match)
             LiveNamesNote(live: shown.live)
             controls
             callAudioHelp
@@ -293,7 +297,8 @@ struct LiveMeeting: View {
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
         }
-        .padding(20)
+        .padding([.horizontal, .bottom], 20)
+        .padding(.top, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
