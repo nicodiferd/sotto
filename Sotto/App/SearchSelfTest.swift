@@ -70,17 +70,17 @@ extension SelfTest {
                 ], speakers: ["me": "Me"], context: "Mail"))
         core.upsert(
             SearchItem(
-                key: "t:1", source: .entry, date: day, title: "Zedi",
+                key: "t:1", source: .entry, date: day, title: "Kedi",
                 lines: [
-                    .init(id: "entry", field: .entry, text: "Zedi"), .init(id: "aliases", field: .aliases, text: "Zeti, set ee"),
+                    .init(id: "entry", field: .entry, text: "Kedi"), .init(id: "aliases", field: .aliases, text: "Keti, ket ee"),
                     .init(id: "note", field: .about, text: "the savings app"),
                 ]))
         core.upsert(
             SearchItem(
                 key: "d:2", source: .dictation, date: day, title: "Notes",
-                lines: [.init(id: "text", field: .text, text: "Open zeti and check the set ee page", speaker: "me")],
+                lines: [.init(id: "text", field: .text, text: "Open keti and check the ket ee page", speaker: "me")],
                 speakers: ["me": "Me"]))
-        core.setSpellings([["Zedi", "Zeti", "set ee"]])
+        core.setSpellings([["Kedi", "Keti", "ket ee"]])
         func find(_ text: String, _ filter: SearchFilter = SearchFilter()) -> [String] {
             core.search(SearchQuery(text), filter: filter).hits.map(\.id)
         }
@@ -98,12 +98,12 @@ extension SelfTest {
         check("a misspelled word is found and marked", misspelled?.line == "d" && misspelled?.near == true)
         let alike = first("Danna permit")
         check("a sound-alike name is found and marked", alike?.line == "note:0" && alike?.near == true)
-        let known = core.search(SearchQuery("zedi")).hits
+        let known = core.search(SearchQuery("kedi")).hits
         check("misheard spellings from the Directory are found below exact ones",
             known.first?.item == "t:1" && known.first?.near == false && known.contains { $0.item == "d:2" && $0.near },
             "\(known.map(\.id))")
         check("exact results always come before close ones", {
-            for query in ["dana", "budget", "crane", "zedi", "line", "the"] {
+            for query in ["dana", "budget", "crane", "kedi", "line", "the"] {
                 let near = core.search(SearchQuery(query)).hits.map(\.near)
                 if near != near.sorted(by: { !$0 && $1 }) { return false }
             }
@@ -120,7 +120,7 @@ extension SelfTest {
         check("filter by who said it", find("budget", SearchFilter(person: "dana")) == ["m:1/b"])
         check("filter by kind",
             find("crane", SearchFilter(kind: .notes)) == ["m:1/note:0"] && find("crane", SearchFilter(kind: .meetings)) == ["m:1/a"]
-                && find("zedi", SearchFilter(kind: .directory)) == ["t:1/entry"] && find("closes", SearchFilter(kind: .dictations)) == ["d:1/text"])
+                && find("kedi", SearchFilter(kind: .directory)) == ["t:1/entry"] && find("closes", SearchFilter(kind: .dictations)) == ["d:1/text"])
         check("filter by date",
             find("closes", SearchFilter(from: day + 3_600)) == ["d:1/text"] && find("crane", SearchFilter(from: day + 3_600)).isEmpty
                 && find("closes", SearchFilter(to: day + 3_600)).isEmpty)
@@ -428,6 +428,9 @@ extension SelfTest {
                 dictation.rawText = item.lines[0].text
                 dictation.status = .done
                 snapshot.items.append(dictation)
+            case .todo: break
+            case .quickNote:
+                snapshot.notes.append(QuickNote(id: id, createdAt: item.date, updatedAt: item.date, text: item.lines[0].text))
             case .meeting:
                 var meeting = Meeting(id: id, createdAt: item.date)
                 meeting.details.title = item.title

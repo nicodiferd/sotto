@@ -106,7 +106,7 @@ extension SelfTest {
         guessing.ask("When does the paint arrive?")
         await guessing.finish()
         let guess = guessing.answer?.statements.first
-        check("an answer that rests on a guessed name is uncertain", guess?.isUnnamed == true && guess?.caution?.contains("may be Pim") == true, guess?.caution ?? "none")
+        check("an answer that rests on a guessed name is uncertain", guess?.isUnnamed == true && guess?.caution?.contains("Maybe Pim") == true, guess?.caution ?? "none")
         let naming = AskController(
             store: store, models: status, settings: model.settings, model: OneLine(row: "Pim said the paint arrives on Tuesday", about: "paint arrives"),
             dictation: model.controller)

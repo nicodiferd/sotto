@@ -18,11 +18,12 @@ extension MeetingController {
 
         // The old method labelled whole stretches, so the pieces the new one
         // cut are put back together first. The same audio always gives the same stretches.
+        let cutting = SpeechSegmenter.Cutting(meeting.details.cutting)
         var stretchOf: [String: MeetingSegment] = [:]
         for (track, samples) in [(MeetingSegment.Track.mic, mic), (.system, call)] {
             guard let samples else { continue }
             let chunks = await Task.detached { () -> [Range<Double>] in
-                var segmenter = SpeechSegmenter()
+                var segmenter = SpeechSegmenter(cutting)
                 var chunks = segmenter.feed(samples)
                 if let last = segmenter.flush() { chunks.append(last) }
                 return chunks.map { $0.start..<$0.end }

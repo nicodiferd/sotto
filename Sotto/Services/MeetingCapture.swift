@@ -1,26 +1,42 @@
+import AppKit
 import AVFoundation
+
+/// Whoever takes the sound of one side: a meeting that records it, or
+/// captions that only keep a moment of it in memory.
+protocol SoundTaker: AnyObject {
+    /// 16 kHz mono samples that were just captured. Called on any queue.
+    func append(_ samples: [Float])
+    /// Nothing was captured for a while, and time went on.
+    func passed()
+    func finish()
+}
 
 /// One side of a meeting: the audio is flushed to its encrypted journal about
 /// once a second, and cut into stretches of speech for transcription.
-final class MeetingTrack {
+final class MeetingTrack: SoundTaker {
     let track: MeetingSegment.Track
 
     /// A stretch of speech is ready to transcribe. Called on the track's queue.
     var onChunk: ((SpeechSegmenter.Chunk) -> Void)?
     /// Loudness from 0 to 1, about ten times a second. Called on the main queue.
     var onLevel: ((Float) -> Void)?
+    /// A copy for the captions: the samples, how many there are with them, and
+    /// whether they only fill a hole. Set before the capture starts, called on
+    /// the track's queue: it only puts them aside.
+    var onSound: ((_ samples: [Float], _ end: Int, _ isHole: Bool) -> Void)?
 
     private let queue: DispatchQueue
     private let writer: AudioJournalWriter
     private let started: Date
-    private var segmenter = SpeechSegmenter()
+    private var segmenter: SpeechSegmenter
     private var pending: [Float] = []
     private var written = 0
     private var peak: Float = 0
     private var lastLevel = Date.distantPast
     private var closed = false
 
-    init(track: MeetingSegment.Track, writer: AudioJournalWriter, started: Date) {
+    init(track: MeetingSegment.Track, writer: AudioJournalWriter, started: Date, cutting: SpeechSegmenter.Cutting = .long) {
+        segmenter = SpeechSegmenter(cutting)
         self.track = track
         self.writer = writer
         self.started = started
@@ -29,16 +45,12 @@ final class MeetingTrack {
 
     /// Takes 16 kHz mono samples that were just captured.
     func append(_ samples: [Float]) {
-        let now = Date()
+        let now = SoundClock.now()
         queue.async { [self] in
             guard !closed, !samples.isEmpty else { return }
             // A device change leaves a hole. Fill it with silence so both
             // sides of the call stay on the same clock.
-            let expected = Int(now.timeIntervalSince(started) * Double(AudioJournal.sampleRate)) - samples.count
-            let gap = expected - written
-            if gap > AudioJournal.sampleRate / 2 {
-                consume([Float](repeating: 0, count: min(gap, AudioJournal.sampleRate * 600)))
-            }
+            fill(to: now, less: samples.count, over: AudioJournal.sampleRate / 2)
             consume(samples)
 
             var loudest: Float = 0
@@ -54,7 +66,22 @@ final class MeetingTrack {
         }
     }
 
-    private func consume(_ samples: [Float]) {
+    /// So that a hole is there while it lasts: the last words before it are cut
+    /// and transcribed, and whoever follows the recording is not held up.
+    func passed() {
+        let now = SoundClock.now()
+        queue.async { [self] in
+            // Half a second stays open for sound that is on its way.
+            if !closed { fill(to: now, less: AudioJournal.sampleRate / 2, over: AudioJournal.sampleRate / 2) }
+        }
+    }
+
+    private func fill(to now: Date, less: Int, over: Int) {
+        let gap = Int(now.timeIntervalSince(started) * Double(AudioJournal.sampleRate)) - less - written
+        if gap > over { consume([Float](repeating: 0, count: min(gap, AudioJournal.sampleRate * 600)), isHole: true) }
+    }
+
+    private func consume(_ samples: [Float], isHole: Bool = false) {
         written += samples.count
         pending.append(contentsOf: samples)
         if pending.count >= AudioJournal.sampleRate {
@@ -62,6 +89,7 @@ final class MeetingTrack {
             pending.removeAll(keepingCapacity: true)
         }
         for chunk in segmenter.feed(samples) { onChunk?(chunk) }
+        onSound?(samples, written, isHole)
     }
 
     /// Flushes the last second and the stretch of speech in progress.
@@ -77,170 +105,202 @@ final class MeetingTrack {
     }
 }
 
-/// Starts something again until it works, for example a microphone while a
-/// headset is being switched. Used on the main queue.
-final class KeepTrying {
-    private let start: () throws -> Void
-    private let every: TimeInterval
-    private var round = 0
-    /// False when a try failed, true once one worked after that.
-    var onChange: ((Bool) -> Void)?
-    private var isDown = false
+/// What listens to the Mac and the microphone, until it is stopped.
+protocol SoundCapture: AnyObject {
+    func start() throws
+    func stop()
+    /// Lets go of what listens to the Mac, which runs on and gives its sound to
+    /// whoever had it. For the next capture.
+    func release() -> SoundKeeper?
+}
 
-    init(every: TimeInterval = 1, start: @escaping () throws -> Void) {
-        self.every = every
-        self.start = start
+extension SoundCapture {
+    func release() -> SoundKeeper? { nil }
+}
+
+/// Captures both sides of a call: the microphone, and what the Mac is playing.
+final class MeetingCapture: SoundCapture {
+    /// The self test has sources without a sound.
+    struct Sources {
+        var microphone: () -> SoundKeeper
+        var mac: () -> SoundKeeper
+
+        static func real(_ settings: AppSettings) -> Sources {
+            Sources(microphone: { CallMicrophone.keeper(settings) }, mac: { SystemAudioTap.keeper() })
+        }
     }
 
-    func go() {
-        round += 1
-        attempt(round)
+    /// Nil when only the sound of the Mac is wanted.
+    private let mic: SoundTaker?
+    private let system: SoundTaker
+    private let microphone: SoundKeeper?
+    /// The sound of the Mac. One that runs already comes from the capture before.
+    private var mac: SoundKeeper?
+    private let isTakenOver: Bool
+    private let previous: SoundTaker?
+    private var wake: NSObjectProtocol?
+
+    var onMicrophone: ((SoundState) -> Void)? { didSet { microphone?.onState = onMicrophone } }
+    var onMac: ((SoundState) -> Void)? { didSet { mac?.onState = onMac } }
+
+    /// `running` listens to the Mac already, and gives its sound to `previous`.
+    init(mic: SoundTaker?, system: SoundTaker, sources: Sources, running: SoundKeeper? = nil, previous: SoundTaker? = nil) {
+        (self.mic, self.system, self.previous) = (mic, system, previous)
+        microphone = mic == nil ? nil : sources.microphone()
+        mac = running ?? sources.mac()
+        isTakenOver = running != nil
     }
 
-    func stop() { round += 1 }
+    /// Throws only when the microphone has to work and does not. A sound of
+    /// the Mac that was taken over then goes on to whoever had it.
+    func start() throws { try start(needsMicrophone: true) }
 
-    private func attempt(_ number: Int) {
-        guard number == round else { return }
-        do {
-            try start()
-            if isDown {
-                isDown = false
-                onChange?(true)
-            }
-        } catch {
-            if !isDown {
-                isDown = true
-                onChange?(false)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + every) { [weak self] in self?.attempt(number) }
+    func start(needsMicrophone: Bool) throws {
+        if isTakenOver { mac?.give(to: system) }
+        microphone?.give(to: mic)
+        do { try microphone?.start(mustWork: needsMicrophone) } catch {
+            if isTakenOver { mac?.give(to: previous) }
+            throw error
+        }
+        if !isTakenOver {
+            mac?.give(to: system)
+            try mac?.start()
+        }
+        wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.microphone?.lookAgain()
+            self?.mac?.lookAgain()
+        }
+    }
+
+    deinit { if let wake { NSWorkspace.shared.notificationCenter.removeObserver(wake) } }
+
+    func release() -> SoundKeeper? {
+        defer { mac = nil }
+        mac?.onState = nil
+        return mac
+    }
+
+    /// The sound of the Mac goes on to `next`, right behind the last sample of
+    /// this recording: none is lost, none comes twice.
+    func handOver(to next: SoundTaker) -> SoundKeeper? {
+        microphone?.stop()
+        mic?.finish()
+        mac?.give(to: next) { system.finish() }
+        return release()
+    }
+
+    func stop() {
+        if let wake { NSWorkspace.shared.notificationCenter.removeObserver(wake) }
+        wake = nil
+        microphone?.stop()
+        mic?.finish()
+        if let mac {
+            mac.stop()
+            system.finish()
         }
     }
 }
 
-/// Records both sides of a call: the microphone, and what the Mac is playing.
-final class MeetingCapture {
-    let mic: MeetingTrack
-    let system: MeetingTrack
+/// The microphone of a meeting, or of captions. Used on the main queue.
+final class CallMicrophone: SoundSource {
+    var onSamples: (([Float]) -> Void)?
+    var onNotice: (() -> Void)?
 
+    static func keeper(_ settings: AppSettings) -> SoundKeeper {
+        SoundKeeper(CallMicrophone(settings), queue: .main, patience: .microphone)
+    }
+
+    private let settings: AppSettings
     private var engine: AVAudioEngine?
-    private var converter: AVAudioConverter?
-    private var configurationObserver: NSObjectProtocol?
-    private let tap = SystemAudioTap()
-    private lazy var restart: KeepTrying = {
-        let restart = KeepTrying { [weak self] in try self?.startMicrophone() }
-        restart.onChange = { [weak self] works in self?.onMicrophone?(works) }
-        return restart
-    }()
-    /// False while the microphone is gone and Sotto keeps trying to start it, true when it is back.
-    var onMicrophone: ((Bool) -> Void)?
-    /// Set when the call audio could not be captured. The microphone still records.
-    private(set) var systemError: String?
+    private var observer: NSObjectProtocol?
+    private var hasChanged = false
+    /// The uid of the one that is open, and those that gave nothing in this recording.
+    private var current = ""
+    private var failed: Set<String> = []
+    private var tries: [String: Int] = [:]
 
-    private let target = AVAudioFormat(
-        commonFormat: .pcmFormatFloat32, sampleRate: Double(AudioJournal.sampleRate), channels: 1,
-        interleaved: false)!
+    init(_ settings: AppSettings) { self.settings = settings }
 
-    /// Device uid of the microphone to use; empty means the system default.
-    private let microphone: String
-    /// Take what the speakers are playing out of the microphone, so a call
-    /// on speakers does not put the other side's words in the user's mouth.
-    private let cancelEcho: Bool
-    /// False when echo removal was asked for and macOS could not provide it.
-    private(set) var echoRemovalActive = false
-
-    init(mic: MeetingTrack, system: MeetingTrack, microphone: String = "", cancelEcho: Bool = false) {
-        self.mic = mic
-        self.system = system
-        self.microphone = microphone
-        self.cancelEcho = cancelEcho
+    var isStale: Bool { hasChanged }
+    func gaveNothing(wasOpen: Bool) {
+        // One that does not open may be a headset that is being switched: once more.
+        tries[current, default: 0] += wasOpen ? 2 : 1
+        if !current.isEmpty, tries[current, default: 0] >= 2 { failed.insert(current) }
     }
 
-    func start() throws {
-        try startMicrophone()
-        tap.onSamples = { [system] samples in system.append(samples) }
-        do {
-            try tap.start()
-        } catch {
-            systemError = error.localizedDescription
+    func open(_ way: Int) throws {
+        hasChanged = false
+        // As in a dictation: the wanted one, and when it gives nothing the next. None left: from the beginning.
+        let (uid, wantsNoEcho) = MainActor.assumeIsolated { () -> (String, Bool) in
+            if let next = Microphones.next(settings, leavingOut: &failed) { return (next, settings.meetingEchoCancellation) }
+            (failed, tries) = ([], [:])
+            return (Microphones.wanted(settings), settings.meetingEchoCancellation)
         }
-    }
-
-    func stop() {
-        restart.stop()
-        stopMicrophone()
-        tap.stop()
-        mic.finish()
-        system.finish()
-    }
-
-    // MARK: Microphone
-
-    private func startMicrophone() throws {
+        current = Microphones.actual(uid)
         let engine = AVAudioEngine()
-        AudioDevices.select(uid: microphone, on: engine)
+        AudioDevices.select(uid: uid, on: engine)
         let input = engine.inputNode
-        echoRemovalActive = false
-        if cancelEcho {
-            // Apple's voice processing, the same echo removal call apps use.
-            // Other sound is left at full volume. If it cannot be turned on,
-            // the meeting is recorded without it rather than not at all.
+        var isCancelling = false
+        if wantsNoEcho {
+            // Take what the speakers play out of the microphone, so that a call
+            // on speakers does not put the other side's words in the user's
+            // mouth: Apple's voice processing, the same echo removal call apps
+            // use. Other sound is left at full volume. If it cannot be turned
+            // on, the meeting is recorded without it rather than not at all.
             if (try? input.setVoiceProcessingEnabled(true)) != nil {
                 input.voiceProcessingOtherAudioDuckingConfiguration = .init(
                     enableAdvancedDucking: false, duckingLevel: .min)
-                echoRemovalActive = true
+                isCancelling = true
             }
         }
         var format = input.outputFormat(forBus: 0)
-        if echoRemovalActive, format.sampleRate <= 0 || format.channelCount == 0 {
+        if isCancelling, format.sampleRate <= 0 || format.channelCount == 0 {
             try? input.setVoiceProcessingEnabled(false)
-            echoRemovalActive = false
+            isCancelling = false
             format = input.outputFormat(forBus: 0)
         }
         // Voice processing can hand over several channels; the voice is the first.
-        firstChannelOnly = echoRemovalActive && format.channelCount > 1
-        let source = firstChannelOnly
+        let firstOnly = isCancelling && format.channelCount > 1
+        let source = firstOnly
             ? AVAudioFormat(
                 commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false)
             : format
-        guard format.sampleRate > 0, format.channelCount > 0, let source,
-            let converter = AVAudioConverter(from: source, to: target)
-        else {
+        guard format.sampleRate > 0, format.channelCount > 0, let source, let converter = To16k(source) else {
             throw SottoError.noInputDevice
         }
-        self.converter = converter
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            self?.handle(buffer)
+        let give = onSamples
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            guard let buffer = firstOnly ? Self.firstChannel(of: buffer) : buffer else { return }
+            give?(converter.convert(buffer))
         }
         engine.prepare()
         do {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
-            self.converter = nil
             throw error
         }
         self.engine = engine
         // Plugging in a headset mid call stops the engine; start again on the new microphone.
-        configurationObserver = NotificationCenter.default.addObserver(
+        observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
             guard let self, self.engine != nil else { return }
-            self.stopMicrophone()
-            self.restart.go()
+            self.hasChanged = true
+            self.onNotice?()
         }
     }
 
-    private func stopMicrophone() {
-        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
-        configurationObserver = nil
+    func close() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         guard let engine else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         self.engine = nil
-        converter = nil
+        // Its own notice may be what got us here.
+        HeldAWhile.hold(engine)
     }
-
-    private var firstChannelOnly = false
 
     /// A one channel copy of the first channel, or nil when the buffer is not float audio.
     private static func firstChannel(of buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -256,27 +316,5 @@ final class MeetingCapture {
         for frame in 0..<Int(buffer.frameLength) { destination[0][frame] = channels[0][frame * stride] }
         copy.frameLength = buffer.frameLength
         return copy
-    }
-
-    private func handle(_ original: AVAudioPCMBuffer) {
-        guard let converter else { return }
-        guard let buffer = firstChannelOnly ? Self.firstChannel(of: original) : original else { return }
-        let ratio = target.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-
-        var consumed = false
-        var conversionError: NSError?
-        converter.convert(to: output, error: &conversionError) { _, status in
-            if consumed {
-                status.pointee = .noDataNow
-                return nil
-            }
-            consumed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard conversionError == nil, let channel = output.floatChannelData, output.frameLength > 0 else { return }
-        mic.append(Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength))))
     }
 }

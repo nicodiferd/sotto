@@ -7,8 +7,12 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.4.2"
+    CURRENT_PROJECT_VERSION: "9"
+# The exact versions of all of these, and of what they need, are in
+# Sotto.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved. That file
+# is in the repository, and a release takes nothing else. To take newer ones: delete it,
+# build, run the self test and the benchmarks, and commit the new one.
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
@@ -40,9 +44,11 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
+        # Told to a Sotto that is open already: this one looks for others by itself (OnlyOne.swift).
+        SottoKnowsOthers: true
         LSApplicationCategoryType: public.app-category.productivity
-        NSMicrophoneUsageDescription: Sotto records your voice only while you dictate or while a meeting you started is running, and transcribes it on this Mac.
-        NSAudioCaptureUsageDescription: Sotto records the other side of a call only while a meeting you started is running, and transcribes it on this Mac.
+        NSMicrophoneUsageDescription: Sotto uses your microphone only while you dictate, or while a meeting or captions you started are running, and turns it into text on this Mac.
+        NSAudioCaptureUsageDescription: Sotto listens to what this Mac plays only while a meeting or captions you started are running, and turns it into text on this Mac.
         NSCalendarsFullAccessUsageDescription: Sotto reads your calendar on this Mac to fill in a meeting's title and attendees, and to offer recording when one is about to start.
         NSAppleEventsUsageDescription: Sotto pauses Spotify or Music while you dictate and resumes it when you stop talking.
         NSHumanReadableCopyright: ""

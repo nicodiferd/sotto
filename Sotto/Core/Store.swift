@@ -11,10 +11,18 @@ struct Dictation: Identifiable, Hashable {
     var createdAt: Date
     var duration: Double = 0
     var status: Status = .recording
-    /// Verbatim speech model output. Never overwritten by cleanup.
+    /// Verbatim speech model output. Never overwritten by anything later.
     var rawText: String = ""
+    /// The same with the dictionary words that won on the sound, when any did.
+    /// Everything that corrects the text starts from here.
+    var swappedText: String?
     /// Corrected text, when cleanup ran and passed its checks.
     var cleanText: String?
+    /// What Sotto delivered, kept once the owner corrects it. The corrected
+    /// text is then `cleanText`. Nil for a dictation nobody corrected.
+    var sentText: String?
+    /// The text an edit by voice replaced, when this dictation was one (see `PillStore.swift`).
+    var replacedText: String?
     var wordCount: Int = 0
     var targetApp: String?
     var sttModel: String?
@@ -38,15 +46,33 @@ final class Store: ObservableObject {
     @Published private(set) var unreadableCount = 0
     /// The personal dictionary, in the order the words were added.
     @Published private(set) var terms: [VocabularyTerm] = [] { didSet { refreshIndex() } }
+    /// What happened to each dictation, by its id (see `DictationRun.swift`).
+    var runs: [String: DictationRun] = [:]
+    /// Words the owner corrected where they dictated (see `WordFix.swift`).
+    @Published var fixes: [WordFix] = []
+    /// See `CorrectionStore.swift`, newest first.
+    var corrections: [(id: String, correction: SavedCorrection)] = []
     /// Recorded meetings, newest first, and what was said in each (see `Meeting.swift`).
     @Published var meetings: [Meeting] = [] { didSet { refreshIndex() } }
     @Published var meetingSegments: [String: [MeetingSegment]] = [:] { didSet { refreshIndex() } }
+    /// What the user typed in each meeting, and its notes line by line (see `MeetingSide.swift`).
+    @Published var meetingSides: [String: MeetingSide] = [:]
+    /// Quick notes, newest first (see `PillStore.swift`).
+    @Published var quickNoteList: [QuickNote] = [] { didSet { refreshIndex() } }
+    /// Things to do, in no order (see `TodoStore.swift`). The list on screen is `TodoList`.
+    @Published var todos: [Todo] = [] { didSet { refreshIndex() } }
+    /// The last quick note that was deleted, while that can be undone.
+    var removedNote: QuickNote?
     /// Every word of the above, in memory only (see `SearchIndex.swift`).
     let index = SearchIndex()
     /// What the owner's own voice sounds like (see `VoiceStore.swift`).
     @Published var ownerVoice = OwnerVoice()
+    /// Uses of words, proposals, snippets and the like (see `PersonalStore.swift`).
+    private(set) lazy var personal = PersonalStore(self)
     /// Called when a voice is forgotten, so nothing in memory can bring it back.
     var onForget: (() -> Void)?
+    /// Called with the meeting when a task of it was ticked off or opened again.
+    var onTick: (String) -> Void = { _ in }
     /// Goes up each time, so work that started before does not learn the voice again.
     var forgets = 0
     /// Whose voice was forgotten since the app started, by name key, until
@@ -58,16 +84,29 @@ final class Store: ObservableObject {
     let vault: Vault
     private let path: String
 
-    init(vault: Vault, url: URL) throws {
+    /// Writes the copy of a history that an older Sotto left, before anything
+    /// is added to it (see `StoreUpgrade.swift`).
+    let copyFirst: CopyFirst?
+    /// Why that copy could not be written. Until it is, the tables of the
+    /// history stay as they are, and what only this version knows is kept in memory.
+    @Published var copyProblem: String?
+    /// Some 0.4 had written to this history before it was opened now.
+    private(set) var wasUsedBy4 = false
+
+    init(vault: Vault, url: URL, copyFirst: CopyFirst? = nil) throws {
         self.vault = vault
         self.path = url.path
-        self.db = try Store.open(path: url.path)
+        self.copyFirst = copyFirst
+        wasUsedBy4 = Store.isUsedBy4(path: url.path)
+        (db, copyProblem) = try Store.open(path: url.path, copyFirst: copyFirst)
         Paths.restrictToOwner(url)
         try reload()
     }
 
-    private static func open(path: String) throws -> SQLiteDB {
+    private static func open(path: String, copyFirst: CopyFirst?) throws -> (SQLiteDB, String?) {
         let db = try SQLiteDB(path: path)
+        // Before the first write of any kind.
+        let problem = keepOlder(db, path: path, copyFirst: copyFirst)
         // WAL plus FULL means a committed write survives a crash or power loss.
         try db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")
         try db.exec("""
@@ -94,12 +133,11 @@ final class Store: ObservableObject {
                 data_enc BLOB NOT NULL
             );
             """)
-        try db.exec(meetingSchema)
-        try db.exec(voiceSchema)
+        for schema in [meetingSchema, voiceSchema] + newSchemas { try addTables(schema, to: db, inMemory: problem != nil) }
         for suffix in ["", "-wal", "-shm"] {
             Paths.restrictToOwner(URL(fileURLWithPath: path + suffix))
         }
-        return db
+        return (db, problem)
     }
 
     private static let columns = """
@@ -109,13 +147,51 @@ final class Store: ObservableObject {
 
     // MARK: Read
 
+    /// After another Sotto was open on the same history. An older one works
+    /// from the list of its own start: it may have deleted what was finished
+    /// here since, or closed the meeting that is being recorded.
+    func reload(keeping active: String?, since: Date) {
+        let before = items
+        let meeting = active.flatMap { self.meeting($0) }
+        guard (try? reload()) != nil else { return }
+        let there = Set(items.map(\.id))
+        // Only what was in the works then: anything else was deleted on purpose.
+        for item in before where !there.contains(item.id) && item.createdAt > since.addingTimeInterval(-900) && item.status == .done && !item.unreadable && !item.deliveredText.isEmpty {
+            guard (try? persist(item)) != nil else { continue }
+            if item.swappedText != nil { try? persistSwapped(item) }
+            items = (items + [item]).sorted { $0.createdAt > $1.createdAt }
+        }
+        guard let meeting else { return }
+        updateMeeting(meeting.id) {
+            ($0.status, $0.error, $0.recovered) = (meeting.status, meeting.error, meeting.recovered)
+            ($0.micFile, $0.systemFile, $0.details) = (meeting.micFile, meeting.systemFile, meeting.details)
+        }
+    }
+
     func reload() throws {
-        let loaded = try Store.read(db: db, vault: vault)
+        var loaded = try Store.read(db: db, vault: vault)
+        let side = Store.readSide(db: db, vault: vault)
+        let sent = Store.readSent(db: db, vault: vault)
+        for index in loaded.indices {
+            loaded[index].swappedText = side.swapped[loaded[index].id].flatMap { openSwapped($0, of: loaded[index]) }
+            loaded[index].sentText = sent[loaded[index].id]
+        }
+        quickNoteList = readQuickNotes()
+        todos = Store.readTodos(db: db, vault: vault)
+        let replaced = readReplaced()
+        if !replaced.isEmpty {
+            for index in loaded.indices { loaded[index].replacedText = replaced[loaded[index].id] }
+        }
+        runs = side.runs
+        fixes = Store.readFixes(db: db, vault: vault)
+        corrections = Store.readCorrections(db: db, vault: vault)
         items = loaded
         unreadableCount = loaded.filter(\.unreadable).count
-        terms = try Store.readTerms(db: db, vault: vault)
+        terms = try Store.readTerms(db: db, vault: vault).filter { !removed.ids.contains($0.id) }
+        personal.reload()
         ownerVoice = Store.readOwnerVoice(db: db, vault: vault)
         try reloadMeetings()
+        try reloadMeetingSides()
     }
 
     /// Dictionary rows that cannot be decrypted with the current key are
@@ -188,18 +264,33 @@ final class Store: ObservableObject {
         return item
     }
 
-    /// Applies a change and commits it to disk before returning.
-    func update(_ id: String, _ mutate: (inout Dictation) -> Void) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        var item = items[index]
-        guard !item.unreadable else { return }
+    /// Applies a change and commits it to disk before returning. False when it
+    /// could not be saved: then the dictation is as it was, here and on disk.
+    @discardableResult
+    func update(_ id: String, _ mutate: (inout Dictation) -> Void) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        let before = items[index]
+        var item = before
+        guard !item.unreadable else { return false }
         mutate(&item)
         do {
+            if item.sentText != before.sentText { try persistSent(item.sentText, of: id) }
+            if item.replacedText != before.replacedText { try persistReplaced(item.replacedText, of: id) }
             try persist(item)
-            items[index] = item
         } catch {
             NSLog("Sotto: could not save a dictation update (%@)", String(describing: type(of: error)))
+            return false
         }
+        // After the original, which matters more. One without the other is told apart when it is read.
+        if item.swappedText != before.swappedText || (item.swappedText != nil && item.rawText != before.rawText) {
+            do {
+                try persistSwapped(item)
+            } catch {
+                NSLog("Sotto: could not save swapped words (%@)", String(describing: type(of: error)))
+            }
+        }
+        items[index] = item
+        return true
     }
 
     private func persist(_ item: Dictation) throws {
@@ -223,6 +314,7 @@ final class Store: ObservableObject {
         }
         try? db.run("DELETE FROM dictation WHERE id = ?", [.text(id)])
         items.removeAll { $0.id == id }
+        runs[id] = nil
         unreadableCount = items.filter(\.unreadable).count
     }
 
@@ -230,13 +322,24 @@ final class Store: ObservableObject {
         try? db.exec(
             """
             DELETE FROM dictation; DELETE FROM vocabulary; DELETE FROM meeting; DELETE FROM meeting_segment;
-            DELETE FROM segment_words; DELETE FROM owner_voice; VACUUM;
+            DELETE FROM segment_words; DELETE FROM owner_voice; DELETE FROM dictation_side; DELETE FROM meeting_side;
+            DELETE FROM word_fix; DELETE FROM dictation_sent; DELETE FROM todo; DELETE FROM todo_start;
+            DELETE FROM personal; DELETE FROM dictation_correction; DELETE FROM dictation_kept; VACUUM;
             """)
+        deletePillData()
+        quickNoteList = []
         ownerVoice = OwnerVoice()
+        personal.clear()
+        removed = Removed()
         try? FileManager.default.removeItem(at: Paths.meetingAudioDir)
         meetings = []
         meetingSegments = [:]
+        meetingSides = [:]
+        todos = []
         items = []
+        runs = [:]
+        fixes = []
+        corrections = []
         unreadableCount = 0
         terms = []
     }
@@ -247,6 +350,8 @@ final class Store: ObservableObject {
     /// included, is sealed as one blob.
     func saveTerms(_ changed: [VocabularyTerm]) {
         guard !changed.isEmpty else { return }
+        // Somebody deleted a moment ago comes back as a new entry: the old one is really gone first.
+        if removed.terms.contains(where: { old in changed.contains { $0.key == old.key && $0.id != old.id } }) { finishRemoving() }
         do {
             try db.exec("BEGIN IMMEDIATE")
             for term in changed {
@@ -262,6 +367,8 @@ final class Store: ObservableObject {
             NSLog("Sotto: could not save dictionary words (%@)", String(describing: type(of: error)))
             return
         }
+        let known = Set(terms.map(\.id))
+        personal.remember(added: changed.filter { !known.contains($0.id) })
         var updated = terms
         for term in changed {
             if let index = updated.firstIndex(where: { $0.id == term.id }) {
@@ -286,7 +393,22 @@ final class Store: ObservableObject {
             return
         }
         terms.removeAll { ids.contains($0.id) }
+        personal.forgetUses(of: ids)
     }
+
+    /// Writes what was deleted over in the file too, not only in the log beside it.
+    func sweep() { _ = try? db.query("PRAGMA wal_checkpoint(TRUNCATE)") { $0.int(0) } }
+
+    /// Only out of sight: the rows stay on disk.
+    func dropTerms(_ ids: Set<String>) { terms.removeAll { ids.contains($0.id) } }
+
+    func bringBack(_ gone: [VocabularyTerm]) {
+        let here = Set(terms.map(\.id))
+        terms = (terms + gone.filter { !here.contains($0.id) }).sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Entries that were deleted and can still be brought back (see `StoreUndo.swift`).
+    @Published var removed = Removed()
 
     // MARK: Backup and restore
 
@@ -295,6 +417,32 @@ final class Store: ObservableObject {
         let escaped = url.path.replacingOccurrences(of: "'", with: "''")
         try db.exec("VACUUM INTO '\(escaped)'")
         Paths.restrictToOwner(url)
+    }
+
+    /// The same from a connection of its own, for a copy made off the main
+    /// thread: the window never waits for it, and writes go on meanwhile.
+    nonisolated static func snapshot(of path: String, to url: URL) throws {
+        let reader = try SQLiteDB(path: path, readOnly: true)
+        defer { reader.close() }
+        let escaped = url.path.replacingOccurrences(of: "'", with: "''")
+        try reader.exec("VACUUM INTO '\(escaped)'")
+        Paths.restrictToOwner(url)
+    }
+
+    var databasePath: String { path }
+
+    /// Puts back the row of a recording that a restored history does not
+    /// know, without its text, so that the sweep does not take the sound away.
+    func adopt(_ old: Dictation, error: String) {
+        guard item(old.id) == nil, let file = old.audioFile else { return }
+        var item = Dictation(id: old.id, createdAt: old.createdAt)
+        item.duration = old.duration
+        item.status = .failed
+        item.error = error
+        item.targetApp = old.targetApp
+        item.audioFile = file
+        guard (try? persist(item)) != nil else { return }
+        items = (items + [item]).sorted { $0.createdAt > $1.createdAt }
     }
 
     /// Checks that a snapshot is a Sotto database this key can read.
@@ -312,6 +460,7 @@ final class Store: ObservableObject {
     /// current state first so a restore can itself be undone.
     func restore(from url: URL) throws {
         _ = try validateSnapshot(url)
+        finishRemoving()
         let fm = FileManager.default
         // Stage the copy first, so a failed copy leaves the live database untouched.
         let staged = path + ".restore"
@@ -329,7 +478,7 @@ final class Store: ObservableObject {
             // Put the original back and keep running on it.
             if !fm.fileExists(atPath: path) { try? fm.moveItem(atPath: live, toPath: path) }
             try? fm.removeItem(atPath: staged)
-            db = try Store.open(path: path)
+            (db, copyProblem) = try Store.open(path: path, copyFirst: copyFirst)
             try reload()
             throw error
         }
@@ -337,7 +486,7 @@ final class Store: ObservableObject {
             try? fm.removeItem(atPath: leftover)
         }
         Paths.restrictToOwner(URL(fileURLWithPath: path))
-        db = try Store.open(path: path)
+        (db, copyProblem) = try Store.open(path: path, copyFirst: copyFirst)
         try reload()
     }
 

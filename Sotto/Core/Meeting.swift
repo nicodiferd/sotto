@@ -93,8 +93,21 @@ struct Meeting: Identifiable, Hashable {
         var unsure: [String]?
         /// Action items the user ticked off.
         var done: [DoneTask]?
+        /// What the speech model heard, by line, where a dictionary word won
+        /// on the sound and the line says that instead. A line that is cut
+        /// later leaves the whole original with its first piece.
+        var heardAs: [String: String]?
+        /// How the recording was cut into stretches (`SpeechSegmenter.Cutting`).
+        /// Nil up to 0.3. Recovery has to cut in the same way.
+        var cutting: Int?
         /// Speech that could not be transcribed. The recording is kept for it.
         var missed: [Spot]?
+        /// Very quiet speech the model was hardly sure of. It is not written down
+        /// and no recording is kept for it, but the page says how much there was.
+        var unclear: [Spot]?
+        /// Lines at the microphone that were a dictation, not a part of the
+        /// meeting. Kept, and left out of everything until the user brings them back.
+        var dictated: [String]?
         /// Something changed that the notes do not say yet, for example a name.
         var notesStale: Bool?
         /// The Markdown copy Sotto last wrote.
@@ -163,7 +176,8 @@ struct Meeting: Identifiable, Hashable {
     }
 }
 
-/// One stretch of speech, exactly as the speech model heard it.
+/// One stretch of speech, as the speech model heard it, with the dictionary
+/// words that won on the sound (the original is in `Meeting.Details.heardAs`).
 struct MeetingSegment: Identifiable, Hashable {
     enum Track: Int {
         /// The user's microphone.
@@ -213,6 +227,8 @@ extension Meeting {
     /// they never count as something that person said. Everything that shows,
     /// searches or shares a transcript goes through here.
     func marked(_ segments: [MeetingSegment]) -> [MeetingSegment] {
+        var segments = segments
+        if let dictated = details.dictated, !dictated.isEmpty { segments.removeAll { dictated.contains($0.id) } }
         guard let unsure = details.unsure.map(Set.init), !unsure.isEmpty else { return segments }
         return segments.map { line in
             guard unsure.contains(line.id), !line.speaker.hasSuffix(MeetingSegment.maybe) else { return line }
@@ -220,6 +236,16 @@ extension Meeting {
             line.speaker += MeetingSegment.maybe
             return line
         }
+    }
+
+    /// The lines of the transcript that were marked in the captions. Those are
+    /// cut elsewhere, so each mark goes to the line it shares most time with.
+    static func marked(_ marks: [Spot]?, in segments: [MeetingSegment]) -> Set<String> {
+        guard let marks, !marks.isEmpty else { return [] }
+        return Set(marks.compactMap { mark in
+            segments.filter { $0.track.rawValue == mark.track && $0.start < mark.end + 1.5 && $0.end > mark.start - 1.5 }
+                .max { min($0.end, mark.end) - max($0.start, mark.start) < min($1.end, mark.end) - max($1.start, mark.start) }?.id
+        })
     }
 
     static func turns(_ segments: [MeetingSegment]) -> [Turn] {
@@ -249,7 +275,8 @@ extension Meeting {
     /// The whole meeting as one Markdown document: what an AI assistant, a
     /// notes app or a colleague needs to pick it up. `me` is what the user is
     /// called ("Me" when empty).
-    func markdown(_ segments: [MeetingSegment], me: String = "") -> String {
+    /// `maybes` are tasks of the notes nobody was heard to take on: they stand apart.
+    func markdown(_ segments: [MeetingSegment], me: String = "", maybes: Set<String> = []) -> String {
         let own = me.trimmingCharacters(in: .whitespaces)
         func label(_ speaker: String) -> String {
             speaker == MeetingSegment.me && !own.isEmpty && details.speakerNames[speaker] == nil
@@ -268,7 +295,10 @@ extension Meeting {
         if let notes = details.notes, !notes.isEmpty {
             lines += ["", "## Notes", ""]
             // The notes' own headings sit one level below.
-            lines += notes.components(separatedBy: "\n").map { $0.hasPrefix("## ") ? "#" + $0 : $0 }
+            let (sure, maybe) = MeetingNotes.apart(notes, maybes)
+            lines += sure.components(separatedBy: "\n").map { $0.hasPrefix("## ") ? "#" + $0 : $0 }
+            // For an assistant that reads this, too.
+            if !maybe.isEmpty { lines += ["", "### Maybe", "Not confirmed: nobody was clearly heard to take these on.", ""] + maybe }
         }
         lines += ["", "## Transcript", ""]
         lines += turns.map { "**\(label($0.speaker))** [\(formatClock($0.start))]: \($0.text)" }
@@ -443,9 +473,14 @@ extension Store {
         mutate(&meeting)
         guard meeting != meetings[index] else { return }
         do {
+            try db.exec("BEGIN IMMEDIATE")
             try persist(meeting)
+            let side = try keepBeside(meeting)
+            try db.exec("COMMIT")
             meetings[index] = meeting
+            if let side { meetingSides[id] = side }
         } catch {
+            try? db.exec("ROLLBACK")
             NSLog("Sotto: could not save a meeting update (%@)", String(describing: type(of: error)))
         }
     }
@@ -477,6 +512,7 @@ extension Store {
             }
             $0.details.done = done.isEmpty ? nil : done
         }
+        onTick(task.meetingID)
     }
 
     /// Commits one piece of the transcript. Returns false when it could not be saved.
@@ -543,5 +579,29 @@ extension Store {
         try? db.run("DELETE FROM meeting WHERE id = ?", [.text(id)])
         meetings.removeAll { $0.id == id }
         meetingSegments[id] = nil
+        try? db.run("DELETE FROM meeting_side WHERE meeting_id = ?", [.text(id)])
+        meetingSides[id] = nil
+        if todos.contains(where: { $0.meetingID == id }) { todos.removeAll { $0.meetingID == id } }
+    }
+}
+
+extension Meeting {
+    /// Seconds of speech that was too quiet to transcribe. Both sides at the same time count once.
+    var unclearSeconds: Double {
+        var (sum, until) = (0.0, 0.0)
+        for spot in (details.unclear ?? []).sorted(by: { $0.start < $1.start }) {
+            sum += max(0, spot.end - max(spot.start, until))
+            until = max(until, spot.end)
+        }
+        return sum
+    }
+
+    /// One line for the page, from ten seconds up.
+    var unclearLine: String? {
+        let seconds = unclearSeconds
+        guard seconds >= 10 else { return nil }
+        let minutes = Int((seconds / 60).rounded())
+        let amount = seconds < 55 ? "\(Int((seconds / 10).rounded()) * 10) seconds were" : minutes == 1 ? "a minute was" : "\(minutes) minutes were"
+        return "About \(amount) too quiet to transcribe."
     }
 }

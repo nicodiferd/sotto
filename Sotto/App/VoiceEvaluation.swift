@@ -74,15 +74,26 @@ enum VoiceEvaluation {
         try JSONDecoder().decode([SpokenWord].self, from: Data(contentsOf: folder(entry).appendingPathComponent("words.json")))
     }
 
+    /// `--speech v3 --cutting long` are the transcripts of 0.3, which the numbers
+    /// up to there were measured with. Without them, 0.4's.
+    private static let cutting: SpeechSegmenter.Cutting = argument(after: "--cutting") == "long" ? .long : argument(after: "--cutting") == "close" ? .close : .short
+    private static let isUltra = argument(after: "--speech") != "v3"
+
+    static func wordsFile(_ entry: Entry, _ file: String) -> URL {
+        let kind = !isUltra && cutting == .long ? "" : ".\(isUltra ? "ultra" : "v3").\(cutting)"
+        return root.appendingPathComponent("cache/\(entry.id)/\(file)\(kind).words.json")
+    }
+
     static func heard(_ entry: Entry, _ file: String, samples: [Float], model: AppModel) async throws -> [HeardChunk] {
-        let cache = root.appendingPathComponent("cache/\(entry.id)/\(file).words.json")
+        let cache = wordsFile(entry, file)
         if let data = try? Data(contentsOf: cache) { return try JSONDecoder().decode([HeardChunk].self, from: data) }
-        var segmenter = SpeechSegmenter()
+        var segmenter = SpeechSegmenter(cutting)
         var chunks: [HeardChunk] = []
         var stretches = segmenter.feed(samples)
         if let last = segmenter.flush() { stretches.append(last) }
         for stretch in stretches {
-            guard let heard = try? await model.transcriber.hear(stretch.samples), !heard.text.isEmpty else { continue }
+            guard let heard = try? await model.transcriber.hear(stretch.samples), !heard.text.isEmpty,
+                !(stretch.isQuiet && heard.isGuess) else { continue }
             chunks.append(HeardChunk(start: stretch.start, end: stretch.end, text: heard.text, words: heard.words))
         }
         try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -93,6 +104,7 @@ enum VoiceEvaluation {
     static func run(model: AppModel) async -> Int32 {
         // Transcripts are reused; only hearing the recordings needs the speech model.
         let step = argument(after: "--voice-eval") ?? ""
+        model.settings.setOn(.ultraModel, isUltra)
         if !["live", "same"].contains(step) { await model.loadSpeechModel() }
         guard ["live", "same"].contains(step) || model.models.speech == .ready else {
             say("The speech model is not ready.")

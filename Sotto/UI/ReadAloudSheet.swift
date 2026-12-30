@@ -16,16 +16,16 @@ struct ReadAloudSheet: View {
         """
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Teach Sotto your voice").font(.title2.weight(.semibold))
                 Text("Read this aloud the way you normally talk. The recording is not saved, only numbers that describe your voice, encrypted on this Mac.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(Self.text)
-                .font(.title3)
-                .lineSpacing(5)
+                .font(.title2)
+                .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
             status
             HStack {
@@ -46,7 +46,7 @@ struct ReadAloudSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 520)
+        .frame(width: 560)
         .onDisappear { reading.cancel() }
     }
 
@@ -54,24 +54,28 @@ struct ReadAloudSheet: View {
         switch reading.phase {
         case .ready:
             Text("About 20 seconds. Best in a quiet room, with the microphone you use for calls.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.quiet)
         case .recording:
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "mic.fill").foregroundStyle(Theme.recording).accessibilityHidden(true)
                 ProgressView(value: min(1, reading.seconds / VoiceReading.enough))
-                Text("\(Int(reading.seconds)) s").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(Int(reading.seconds)) sec").monospacedDigit().foregroundStyle(Theme.quiet)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Recording, \(Int(reading.seconds)) seconds")
         case .listening:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Listening to your voice").foregroundStyle(.secondary)
+                Text("Listening to your voice").foregroundStyle(Theme.quiet)
             }
         case .done:
-            Label("Sotto knows your voice now.", systemImage: "checkmark.circle").foregroundStyle(Theme.success)
+            Label {
+                Text("Sotto knows your voice now.")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
+            }
         case .problem(let text):
-            Label(text, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.warning)
+            WarningLabel(text)
         }
     }
 }
@@ -111,7 +115,7 @@ final class VoiceReading: ObservableObject {
             guard !closed, phase != .recording else { return }
             let recorder = AudioRecorder()
             do {
-                try recorder.start(writer: nil, microphone: model.settings.microphoneUID)
+                try recorder.start(writer: nil, microphone: Microphones.wanted(model.settings))
             } catch {
                 phase = .problem(error.localizedDescription)
                 return
@@ -130,7 +134,7 @@ final class VoiceReading: ObservableObject {
                 guard let self, let model, self.phase == .recording else { return }
                 self.seconds = Date().timeIntervalSince(started)
                 // Nobody needs a minute for this; the microphone does not stay open.
-                if self.seconds > 60 { self.finish(model) }
+                if self.seconds > 60 || OnlyOne.isAside { self.finish(model) }
             }
         }
     }

@@ -89,6 +89,8 @@ final class AudioJournalWriter {
     private let name: String
     private var index = 0
     private var closed = false
+    /// Where the last whole chunk ends.
+    private var end = UInt64(AudioJournal.magic.count)
 
     init(url: URL, vault: Vault) throws {
         self.vault = vault
@@ -103,7 +105,9 @@ final class AudioJournalWriter {
         try handle.synchronize()
     }
 
-    /// Encrypts one chunk and forces it to disk before returning.
+    /// Encrypts one chunk and forces it to disk before returning. When that
+    /// fails, on a full disk, nothing of it stays: half a chunk would hide
+    /// everything that is written after it.
     func append(_ samples: [Float]) throws {
         guard !closed, !samples.isEmpty else { return }
         var pcm = Data(capacity: samples.count * 2)
@@ -117,10 +121,21 @@ final class AudioJournalWriter {
         var record = Data()
         withUnsafeBytes(of: &length) { record.append(contentsOf: $0) }
         record.append(blob)
-        try handle.write(contentsOf: record)
-        try handle.synchronize()
+        do {
+            try writeRecord?(record) ?? handle.write(contentsOf: record)
+            try handle.synchronize()
+        } catch {
+            try? handle.truncate(atOffset: end)
+            _ = try? handle.seek(toOffset: end)
+            throw error
+        }
+        end += UInt64(record.count)
         index += 1
     }
+
+    /// The self test makes the disk full with it.
+    var writeRecord: ((Data) throws -> Void)?
+    func writeForTest(_ data: Data) throws { try handle.write(contentsOf: data) }
 
     func close() {
         guard !closed else { return }

@@ -70,9 +70,10 @@ extension SearchHit {
             case .meeting: return "On nearby lines"
             case .dictation: return "In both versions"
             case .entry: return "Across the entry"
+            case .quickNote, .todo: return "On nearby lines"
             }
         }
-        if field == .original { return "As first heard" }
+        if field == .original { return line == "replaced" ? "Replaced by an edit" : "As first heard" }
         if goesOn { return "Other words further on" }
         return nil
     }
@@ -196,11 +197,22 @@ extension View {
         }
     }
 
-    /// An editable field cannot mark single words, so the whole field is tinted.
-    func matchedField(_ line: String, _ match: MatchFocus?) -> some View {
+    /// An editable field cannot mark single words, so all of them get the tint:
+    /// as wide as the words, not as the field. Set the font after this.
+    func matchedField(_ line: String, _ match: MatchFocus?, words: String) -> some View {
         let isMatch = match?.lines.contains(line) ?? false
-        return background(isMatch ? Theme.match : .clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .matchAnchor(MatchFocus.anchor(line))
+        return background(alignment: .topLeading) {
+            if isMatch, !words.isEmpty {
+                Text(words)
+                    .lineLimit(2)
+                    .foregroundStyle(.clear)
+                    .padding(.horizontal, 4)
+                    .background(Theme.match, in: RoundedRectangle(cornerRadius: Theme.markRadius, style: .continuous))
+                    .padding(.horizontal, -4)
+                    .accessibilityHidden(true)
+            }
+        }
+        .matchAnchor(MatchFocus.anchor(line))
     }
 }
 
@@ -328,40 +340,37 @@ struct FoundDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             // One cited line needs no counter and nowhere to step to.
-            if stops.count > 1 || (cited.isEmpty && !stops.isEmpty) {
-                bar
-                Divider()
-            }
+            if stops.count > 1 || (cited.isEmpty && !stops.isEmpty) { bar }
             content
         }
         .task(id: Key(request: request, revision: index.revision)) { await findStops() }
     }
 
     private var bar: some View {
-        HStack(spacing: 8) {
+        PaneBar {
             Text(place)
                 .font(.callout.monospacedDigit())
-                .foregroundStyle(.secondary)
-            Spacer()
-            ControlGroup {
-                Button { go(-1) } label: { Label("Previous Match", systemImage: "chevron.up") }
-                    .keyboardShortcut("g", modifiers: [.command, .shift])
-                    .help("Previous match (\u{21E7}\u{2318}G)")
-                Button { go(1) } label: { Label("Next Match", systemImage: "chevron.down") }
-                    .keyboardShortcut("g", modifiers: .command)
-                    .help("Next match (\u{2318}G)")
+                .foregroundStyle(Theme.quiet)
+            Spacer(minLength: 12)
+            // With one match there is nowhere to step to.
+            if stops.count > 1 {
+                ControlGroup {
+                    Button { go(-1) } label: { Label("Previous Match", systemImage: "chevron.up") }
+                        .keyboardShortcut("g", modifiers: [.command, .shift])
+                        .help("Previous match (\u{21E7}\u{2318}G)")
+                    Button { go(1) } label: { Label("Next Match", systemImage: "chevron.down") }
+                        .keyboardShortcut("g", modifiers: .command)
+                        .help("Next match (\u{2318}G)")
+                }
+                .labelStyle(.iconOnly)
+                .fixedSize()
             }
-            .labelStyle(.iconOnly)
-            .fixedSize()
-            .disabled(stops.count < 2)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
     }
 
     private var place: String {
-        let name = cited.isEmpty ? "match" : "line"
-        return stops.count == 1 ? "1 \(name)" : "\(name.capitalized) \(current + 1) of \(stops.count)"
+        if !cited.isEmpty { return stops.count == 1 ? "1 line" : "Line \(current + 1) of \(stops.count)" }
+        return stops.count == 1 ? "1 match" : "\(current + 1) of \(stops.count)"
     }
 
     @ViewBuilder private var content: some View {
@@ -382,6 +391,12 @@ struct FoundDetail: View {
             if let term = store.terms.first(where: { $0.id == itemID }) {
                 EntryDetail(term: term, match: match)
             }
+        case .quickNote:
+            if let note = store.quickNoteList.first(where: { $0.id == itemID }) {
+                QuickNoteDetail(note: note, match: match, onDelete: onDelete)
+            }
+        case .todo:
+            TodoDetail(id: itemID)
         }
     }
 
@@ -419,12 +434,12 @@ struct FoundDetail: View {
         let ordered = found.hits.sorted { Self.place($0) < Self.place($1) }
         var next: [Stop] = []
         if hit.source == .dictation, let item = store.item(hit.itemID) {
-            for (line, text) in [("text", item.deliveredText), ("original", item.cleanText == nil ? "" : item.rawText)] {
+            for (line, text) in [("text", item.deliveredText), ("original", item.cleanText == nil ? "" : item.rawText), ("replaced", item.replacedText ?? "")] {
                 let parts = MatchFocus.stops(in: text, query: found.query).indices
                 // The original repeats the corrected text: it only counts for words that are not in there.
-                if line == "text" || next.isEmpty || hit.line == "original" { next += parts.map { Stop(line: line, part: $0) } }
+                if line == "text" || next.isEmpty || hit.line == "original" || hit.line == line { next += parts.map { Stop(line: line, part: $0) } }
             }
-            lines = ["text", "original"]
+            lines = ["text", "original", "replaced"]
         } else {
             next = ordered.map { Stop(line: $0.line) }
             lines = Set(found.hits.flatMap { [$0.line] + $0.nearby })
@@ -449,6 +464,59 @@ struct FoundDetail: View {
 }
 
 /// A Directory entry as a search result: everything about it, and a way to change it.
+/// A quick note as a search result: its text with the words found, and what can be done with it.
+struct QuickNoteDetail: View {
+    @EnvironmentObject private var store: Store
+    let note: QuickNote
+    var match: MatchFocus?
+    var onDelete: () -> Void = {}
+    @State private var confirmDelete = false
+
+    var body: some View {
+        MatchScroll(match: match) {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(MeetingsView.dayAndTime(note.updatedAt))
+                            .font(.title2.weight(.semibold))
+                        Text("Quick note, \(counted(note.text.wordCount, "word"))")
+                            .font(.callout)
+                            .foregroundStyle(Theme.quiet)
+                    }
+                    Spacer(minLength: 12)
+                    CopyButton(what: "this note") { note.text }
+                    MoreMenu("this note") {
+                        Button("Copy for AI") { OutputService.copy(QuickNoteBook.forAI(note)) }
+                        Divider()
+                        Button("Delete\u{2026}", role: .destructive) { confirmDelete = true }
+                    }
+                }
+                Card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(note.paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                            Text(match?.highlighted(paragraph, line: "p\(index)") ?? AttributedString(paragraph))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("p\(index)")
+                        }
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: Theme.pageWidth + 40, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .confirmationDialog("Delete this note?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                store.deleteQuickNote(note.id)
+                onDelete()
+            }
+        } message: {
+            Text("Removed from this Mac. Older backups still hold it.")
+        }
+    }
+}
+
 private struct EntryDetail: View {
     @EnvironmentObject private var navigation: DashboardNavigation
     let term: VocabularyTerm
@@ -457,29 +525,30 @@ private struct EntryDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(match?.highlighted(term.text, line: "entry") ?? AttributedString(term.text))
                         .font(.title2.weight(.semibold))
                         .textSelection(.enabled)
                     Text(term.enabled ? "\(term.kind.title) in your Directory" : "\(term.kind.title) in your Directory, turned off")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.quiet)
                 }
                 Card {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         row("Note", term.note, line: "note")
                         row("Misheard as", term.aliases.joined(separator: ", "), line: "aliases")
                         row("Word pack", term.pack, line: "pack")
                         row("From", term.source.title, line: "")
                     }
                 }
-                HStack {
+                HStack(spacing: 8) {
                     if term.kind == .person { Button("Open Page") { navigation.openPerson(named: term.text) } }
                     Button("Edit\u{2026}") { editing = true }
                 }
             }
             .padding(20)
+            .frame(maxWidth: Theme.pageWidth + 40, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .sheet(isPresented: $editing) { TermEditor(term: term) }
@@ -488,7 +557,7 @@ private struct EntryDetail: View {
     @ViewBuilder private func row(_ name: String, _ text: String, line: String) -> some View {
         if !text.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(name).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                Text(name).foregroundStyle(Theme.quiet).frame(width: 90, alignment: .leading)
                 Text(match?.highlighted(text, line: line) ?? AttributedString(text))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

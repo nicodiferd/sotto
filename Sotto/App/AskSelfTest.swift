@@ -458,8 +458,8 @@ extension SelfTest {
         check("an answer starts over after a dictation", patient.answer?.statements.count == 1 && patient.answer?.phase == .done)
         let busy = AskController(store: store, models: status, settings: model.settings, model: Shy(inner: script, refusals: .max), dictation: model.controller)
         busy.ask("What is the marketing budget?", now: AskSample.now)
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        let waited = busy.answer?.phase == .waiting
+        // However long a busy Mac takes to get there: it waits, and only then it is stopped.
+        let waited = await DictationTests.wait(30) { busy.answer?.phase == .waiting }
         busy.stop()
         await busy.finish()
         check("a waiting question stays stopped", waited && busy.answer?.phase == .stopped)
@@ -539,11 +539,11 @@ extension SelfTest {
         while box.pieces < 20, box.error == nil { try? await Task.sleep(nanoseconds: 10_000_000) }
         let alone = "um so i was thinking we should uh move the meeting to friday"
         var started = Date()
-        let cleaned = try? await cleaner.clean(alone)
+        let cleaned = try? await cleaner.clean(CleanupRequest(text: alone)).get()
         let during = Date().timeIntervalSince(started)
         await writing.value
         started = Date()
-        _ = try? await cleaner.clean(alone)
+        _ = await cleaner.clean(CleanupRequest(text: alone))
         let after = Date().timeIntervalSince(started)
         check("a dictation cuts in on an answer", cleaned != nil && box.error is Cleaner.GaveWay && during < after + 1.5,
             String(format: "%.2f s with an answer being written, %.2f s without", during, after))
@@ -555,7 +555,7 @@ extension SelfTest {
         }
         try? await Task.sleep(nanoseconds: 60_000_000)
         started = Date()
-        _ = try? await cleaner.clean(alone)
+        _ = await cleaner.clean(CleanupRequest(text: alone))
         let worst = Date().timeIntervalSince(started)
         await reading.value
         check("a dictation waits at most for the reading of a prompt", worst < after + 4, String(format: "%.2f s", worst))
@@ -565,7 +565,7 @@ extension SelfTest {
         task.cancel()
         started = Date()
         _ = await task.result
-        _ = try? await cleaner.clean(alone)
+        _ = await cleaner.clean(CleanupRequest(text: alone))
         check("stopping frees the model", Date().timeIntervalSince(started) < after + 1.5)
     }
 

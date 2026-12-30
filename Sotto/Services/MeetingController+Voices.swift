@@ -162,7 +162,7 @@ extension MeetingController {
         meeting.details.people.append(name)
         meeting.details.addedPeople = (meeting.details.addedPeople ?? []) + [name]
         if meeting.details.autoTitle {
-            meeting.details.title = Meeting.title(with: meeting.details.people, at: meeting.createdAt)
+            meeting.details.title = automaticTitle(meeting)
         }
     }
 
@@ -177,7 +177,7 @@ extension MeetingController {
         meeting.details.people.removeAll { VocabularyText.key($0) == key }
         meeting.details.addedPeople?.removeAll { VocabularyText.key($0) == key }
         if meeting.details.autoTitle {
-            meeting.details.title = Meeting.title(with: meeting.details.people, at: meeting.createdAt)
+            meeting.details.title = automaticTitle(meeting)
         }
     }
 
@@ -391,7 +391,7 @@ extension MeetingController {
                 $0.details.people.append(name)
                 if last.details.addedPeople?.contains(name) == true { $0.details.addedPeople = ($0.details.addedPeople ?? []) + [name] }
             }
-            if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
+            if $0.details.autoTitle { $0.details.title = automaticTitle($0) }
         }
         // Everything this meeting taught goes back to what it was, also a line
         // that was still being listened to when the correction was made.
@@ -922,7 +922,7 @@ extension MeetingController {
         guard let meeting = store.meeting(id), canSeparateAgain(meeting), !separating.contains(id) else { return }
         recognizeExport(id)
         separating.insert(id)
-        setWorking(id, "Telling voices apart")
+        setWorking(id, "Identifying speakers")
         let done = await separateKept(id)
         separating.remove(id)
         setWorking(id, nil)

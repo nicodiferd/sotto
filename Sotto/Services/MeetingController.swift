@@ -28,8 +28,8 @@ final class MeetingController: ObservableObject {
     /// True once anything was heard from the call. Until then the screen
     /// explains the system audio permission, which macOS will not report on.
     @Published private(set) var heardCall = false
-    /// Why the call audio is not being recorded, when it could not start.
-    @Published private(set) var captureProblem: String?
+    /// How the sound of the call is doing.
+    @Published private(set) var sound = SoundState()
     /// The microphone stopped during the meeting and did not start again yet.
     @Published private(set) var isMicrophoneDown = false
     /// What Sotto is doing to a meeting after it ended, by meeting id.
@@ -44,9 +44,25 @@ final class MeetingController: ObservableObject {
     let store: Store
     let vault: Vault
     let settings: AppSettings
-    private let models: ModelStatus
+    let models: ModelStatus
     private let transcriber: Transcriber
-    private let cleaner: Cleaner
+    let cleaner: Cleaner
+    /// For Catch Me Up: always the everyday model, whatever the notes of the last meeting are doing.
+    let catchUpModel: NotesModel
+    @Published var catchUp: CatchUp?
+    var catching: Task<Void, Never>?
+    /// What the user typed and is not saved yet, by meeting.
+    var ownTyped: [String: String] = [:]
+    var ownSaved = Date.distantPast
+    var ownSave: Task<Void, Never>?
+    /// When the dictation being recorded began.
+    var dictationBegan: Date?
+    /// A dictation that is running when a meeting starts.
+    var dictationRunning: () -> Date? = { nil }
+    /// Lines the user wants in the meeting although they were dictated.
+    var broughtBack: [String: Set<String>] = [:]
+    /// Writes the notes, with a bigger model when one was chosen.
+    let notesModel: NotesModel
     let backups: BackupService
     private let permissions: Permissions
     let voices: SpeakerSeparator
@@ -77,13 +93,22 @@ final class MeetingController: ObservableObject {
     var liveSession: LiveSession?
     /// Sessions of meetings that ended and are still being finished.
     var endedSessions: [String: LiveSession] = [:]
+    /// The words as they are spoken. They take a copy and give nothing back.
+    weak var captions: CaptionsController?
     /// True while a dictation is being recorded or written: it goes first.
     var isDictating: () -> Bool = { false }
 
     /// Meetings whose voices are being told apart again right now.
     @Published var separating = Set<String>()
     /// Meetings that changed while their notes were being written.
-    private var staleNotes = Set<String>()
+    var staleNotes = Set<String>()
+    /// Writes the drafts again, see `MeetingController+Drafts`.
+    var draftWork: Task<Void, Never>?
+    /// How long until it looks again whether there is room.
+    var draftPause = 60.0
+    /// The self test has models of its own.
+    var isOnDisk: (String) -> Bool = { NotesModel.isOnDisk($0) }
+    var everydayWriter: MeetingNotes.Respond?
 
     private struct Job {
         let meetingID: String
@@ -91,7 +116,30 @@ final class MeetingController: ObservableObject {
         let chunk: SpeechSegmenter.Chunk
     }
 
+    /// Stretches of sound that are not text yet.
+    private final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func add(_ number: Int) { lock.withLock { count += number } }
+    }
+    private let unheard = Count()
+
+    /// When somebody last spoke in the meeting that is being recorded. What
+    /// could not be read counts, a dictation into another app does not. Nil
+    /// when nobody spoke yet.
+    func lastSpoken(now: Date = Date()) -> Date? {
+        guard let id = activeID, let started, let meeting = store.meeting(id) else { return nil }
+        // Nobody knows yet what is in it.
+        guard unheard.value == 0 else { return now }
+        let spots = (meeting.details.missed ?? []) + (meeting.details.unclear ?? [])
+        let ends = meeting.marked(store.segments(of: id)).map(\.end) + spots.map(\.end)
+        return ends.max().map { started.addingTimeInterval($0) }
+    }
+
     private var capture: MeetingCapture?
+    /// The self test puts in sources that open nothing.
+    var sources: MeetingCapture.Sources?
     private var jobs: AsyncStream<Job>.Continuation?
     private var transcription: Task<Void, Never>?
 
@@ -106,15 +154,44 @@ final class MeetingController: ObservableObject {
         self.models = models
         self.transcriber = transcriber
         self.cleaner = cleaner
+        notesModel = NotesModel(cleaner)
+        catchUpModel = NotesModel(cleaner)
         self.backups = backups
         self.permissions = permissions
         store.onForget = { [weak self] in
             self?.corrections = [:]
             self?.earlierOffer = nil
         }
+        let isBusy: @MainActor @Sendable () -> Bool = { [weak self] in self?.isDictating() ?? false }
+        let isCalling: @MainActor @Sendable () -> Bool = { [weak self] in self?.isCalling ?? false }
+        let isAlone: @MainActor @Sendable () -> Bool = { [weak self] in self?.isAlone ?? false }
+        for model in [notesModel, catchUpModel] { Task { await model.follow(isBusy, isCalling: isCalling, isAlone: isAlone) } }
     }
 
     var isRecording: Bool { activeID != nil }
+    /// A call goes on that Sotto may not record (`MeetingWatcher.isCalling`).
+    var isOnCall: () -> Bool = { false }
+    /// Nobody works at the Mac.
+    var isAway: () -> Bool = { Presence.isAway }
+    /// And nothing listens: the larger notes model may ask macOS to make room.
+    var isAlone: Bool { isAway() && !isCalling && !isDictating() && captions?.isListening != true }
+    /// No larger notes model is loaded now, and one that is there goes.
+    var isCalling: Bool { isRecording || isOnCall() }
+
+    /// The sound of the call stopped, since when, and that Sotto is at it. Not
+    /// in a room without a call: nobody misses it there.
+    var captureProblem: String? {
+        guard let since = sound.stoppedAt, heardCall || sound.isCall || isOnCall() else { return nil }
+        return "No sound from the call since \(since.formatted(date: .omitted, time: .shortened)). Trying again."
+    }
+
+    /// There is a call, and only silence ever came from it: macOS may not let Sotto listen.
+    /// Or somebody waits there alone: that looks the same.
+    var isCallSilent: Bool { sound.trouble == .silent && (sound.isCall || isOnCall()) && !heardCall }
+    /// No sound of this Mac was ever heard. Otherwise macOS lets Sotto listen, and nobody has to be asked.
+    var mayNeedPermission: Bool { !SoundKeeper.hasHeardMac.withLock { $0 } }
+    static let nothingYet = "Nothing heard from the call yet"
+    var isNotesModelReady: Bool { models.polish == .ready }
     /// Recording, or still busy with a meeting that ended.
     var isBusy: Bool { isRecording || !working.isEmpty }
 
@@ -139,13 +216,14 @@ final class MeetingController: ObservableObject {
     func start() {
         guard !isRecording else { return }
         startProblem = nil
+        guard !OnlyOne.isAside else { return startProblem = "Another Sotto is open. Quit one of them first." }
         guard !Practice.isOn else { return startPretend() }
         guard models.speech == .ready else {
             startProblem = models.speech.isBusy ? "The speech model is still loading." : "The speech model is not ready."
             return
         }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized:
+        case _ where sources != nil, .authorized:
             break
         case .notDetermined:
             Task {
@@ -165,45 +243,55 @@ final class MeetingController: ObservableObject {
         let micFile = id + ".mic.sjournal"
         let systemFile = id + ".call.sjournal"
         let now = Date()
-        let capture: MeetingCapture
+        let cutting: SpeechSegmenter.Cutting = settings.isOn(.shortStretches) ? .close : .long
+        let mic: MeetingTrack, system: MeetingTrack
         do {
             try Paths.ensure()
             try store.beginMeeting(id: id, micFile: micFile, systemFile: systemFile)
-            let mic = MeetingTrack(
+            if cutting != .long { store.updateMeeting(id) { $0.details.cutting = cutting.rawValue } }
+            mic = MeetingTrack(
                 track: .mic, writer: try AudioJournalWriter(url: Paths.meetingAudioFile(micFile), vault: vault),
-                started: now)
-            let system = MeetingTrack(
+                started: now, cutting: cutting)
+            system = MeetingTrack(
                 track: .system, writer: try AudioJournalWriter(url: Paths.meetingAudioFile(systemFile), vault: vault),
-                started: now)
-            capture = MeetingCapture(
-                mic: mic, system: system, microphone: settings.microphoneUID,
-                cancelEcho: settings.meetingEchoCancellation)
+                started: now, cutting: cutting)
         } catch {
             store.deleteMeeting(id)
             startProblem = error.localizedDescription
             return
         }
 
+        // Never two that listen: captions without a meeting hand over what they have open.
+        let running = captions?.makeRoom(), tracks = captions?.tracks(from: now)
+        let capture = MeetingCapture(mic: mic, system: system, sources: sources ?? .real(settings), running: running, previous: tracks?.system)
         let (stream, continuation) = AsyncStream<Job>.makeStream()
-        for track in [capture.mic, capture.system] {
+        for track in [mic, system] {
             let kind = track.track
-            track.onChunk = { chunk in continuation.yield(Job(meetingID: id, track: kind, chunk: chunk)) }
+            track.onChunk = { [unheard] chunk in
+                unheard.add(1)
+                continuation.yield(Job(meetingID: id, track: kind, chunk: chunk))
+            }
         }
-        capture.mic.onLevel = { [weak self] level in
+        mic.onLevel = { [weak self] level in
             guard let self, !self.isMicrophoneDown else { return }
             self.levels.mic = level
         }
-        capture.onMicrophone = { [weak self] works in self?.microphoneChanged(works) }
-        capture.system.onLevel = { [weak self] level in
+        // On the side, like the live names: a copy of the sound, in memory.
+        mic.onSound = tracks?.mic.take
+        system.onSound = tracks?.system.take
+        system.onLevel = { [weak self] level in
             guard let self else { return }
             self.levels.system = level
             if level > 0.08, !self.heardCall { self.heardCall = true }
         }
         do {
-            if settings.playSounds { NSSound(named: "Tink")?.play() }
+            if settings.soundsOn { NSSound(named: "Tink")?.play() }
             try capture.start()
         } catch {
+            // The captions go on with what they had.
+            if running != nil { _ = capture.release() }
             capture.stop()
+            captions?.meetingFailed(running)
             continuation.finish()
             store.deleteMeeting(id)
             startProblem = error.localizedDescription
@@ -213,21 +301,32 @@ final class MeetingController: ObservableObject {
         self.capture = capture
         jobs = continuation
         transcription = Task { [weak self] in
-            for await job in stream { _ = await self?.transcribe(job) }
+            for await job in stream {
+                _ = await self?.transcribe(job)
+                self?.unheard.add(-1)
+            }
         }
-        captureProblem = capture.systemError
-        isMicrophoneDown = false
+        capture.onMicrophone = { [weak self] in self?.microphoneChanged($0.stoppedAt == nil) }
+        capture.onMac = { [weak self] in self?.soundChanged($0) }
         heardCall = false
         levels.mic = 0
         levels.system = 0
         started = now
         activeID = id
+        dictationBegan = dictationRunning()
+        Task { await notesModel.callBegan() }
         startLiveNames(id)
+        if let tracks { captions?.follow(id, tracks) }
     }
 
     func microphoneChanged(_ works: Bool) {
-        isMicrophoneDown = !works
+        if isMicrophoneDown == works { isMicrophoneDown = !works }
         if !works { levels.mic = 0 }
+    }
+
+    func soundChanged(_ state: SoundState) {
+        sound = state
+        if state.stoppedAt != nil { levels.system = 0 }
     }
 
     /// The practice copy's meeting: made-up lines on a clock instead of a
@@ -245,6 +344,7 @@ final class MeetingController: ObservableObject {
         started = now
         activeID = id
         startLiveNames(id, pretend: PracticeMeeting.heard)
+        captions?.pretend(id, since: now)
         transcription = Task { [weak self] in
             var waiting = PracticeMeeting.lines[...]
             while let self, self.activeID == id {
@@ -270,6 +370,10 @@ final class MeetingController: ObservableObject {
     func stop() {
         guard let id = activeID else { return }
         let duration = started.map { Date().timeIntervalSince($0) } ?? 0
+        captions?.meetingEnded(id, capture)
+        saveOwnNotes()
+        closeCatchUp()
+        if dictationBegan != nil { dictation(.dictated) }
         capture?.stop()
         jobs?.finish()
         self.capture = nil
@@ -278,9 +382,9 @@ final class MeetingController: ObservableObject {
         started = nil
         levels.mic = 0
         levels.system = 0
-        captureProblem = nil
+        sound = SoundState()
         isMicrophoneDown = false
-        if settings.playSounds { NSSound(named: "Pop")?.play() }
+        if settings.soundsOn { NSSound(named: "Pop")?.play() }
 
         store.updateMeeting(id) {
             $0.duration = duration
@@ -296,6 +400,13 @@ final class MeetingController: ObservableObject {
         }
     }
 
+    /// The words to look for in a meeting: the Directory and the people on the call. Nil means 3.0's way.
+    func names(for id: String) -> NameFinder? {
+        guard settings.isOn(.names) else { return nil }
+        guard settings.vocabularyBoost else { return NameFinder(terms: []) }
+        return NameFinder(terms: Listening.heard(store, settings), extra: namesToHear(id))
+    }
+
     /// False when the speech is still not saved as text. Then the meeting
     /// remembers where it is, and keeps its recording.
     private func transcribe(_ job: Job) async -> Bool {
@@ -303,25 +414,47 @@ final class MeetingController: ObservableObject {
         if let saved = savedTranscript?(job.track, job.chunk.start) {
             heard = saved
         } else {
-            var fresh = try? await transcriber.hear(job.chunk.samples)
-            if fresh == nil { fresh = try? await transcriber.hear(job.chunk.samples) }
-            guard let fresh else {
+            let names = names(for: job.meetingID)
+            var fresh = try? await transcriber.hear(job.chunk.samples, names: names)
+            if fresh == nil { fresh = try? await transcriber.hear(job.chunk.samples, names: names) }
+            guard var fresh else {
                 miss(job)
                 return false
             }
+            // Nobody waits for a line, but the model may be busy with one: the likelier reading stands.
+            Self.settle(&fresh, expected: settings.isOn(.meetingNames) ? namesToHear(job.meetingID) : [])
             heard = fresh
+        }
+        if job.chunk.isQuiet, heard.isGuess {
+            let spot = Meeting.Spot(track: job.track.rawValue, start: job.chunk.start, end: job.chunk.end)
+            // Recovery hears the end of a meeting again: the same stretch counts once.
+            if store.meeting(job.meetingID)?.details.unclear?.contains(where: { Self.isSame($0, spot) }) != true {
+                store.updateMeeting(job.meetingID) { $0.details.unclear = ($0.details.unclear ?? []) + [spot] }
+            }
+            return true
         }
         guard !heard.text.isEmpty, store.meeting(job.meetingID) != nil else { return true }
         let segment = MeetingSegment(
             id: UUID().uuidString, meetingID: job.meetingID, track: job.track,
             speaker: job.track == .mic ? MeetingSegment.me : MeetingSegment.them,
             start: job.chunk.start, end: job.chunk.end, text: heard.text)
+        // The original first: from here on the line itself says something else.
+        if let original = heard.unswapped {
+            store.updateMeeting(job.meetingID) { $0.details.heardAs = ($0.details.heardAs ?? [:]).merging([segment.id: original]) { $1 } }
+            // Without it the line would say something nobody could check. The recording stays for another try.
+            guard store.meeting(job.meetingID)?.details.heardAs?[segment.id] == original else {
+                miss(job)
+                return false
+            }
+        }
         guard store.addSegment(segment) else {
+            store.updateMeeting(job.meetingID) { $0.details.heardAs?[segment.id] = nil }
             miss(job)
             return false
         }
         store.saveWords(heard.words, for: segment)
         saveMisses(job.meetingID)
+        markDictated(job.meetingID)
         markRecentEchoes(segment)
         hintLive(segment, job.chunk.samples)
         return true
@@ -438,9 +571,11 @@ final class MeetingController: ObservableObject {
         working[id] = nil
         store.updateMeeting(id) { $0.error = Self.problem($0, hasText: true, isGone: isGone, again: true) }
         sweepAudio()
+        forgetDictations(id)
         // Also when somebody was renamed in the meantime.
         if hasMore || staleNotes.remove(id) != nil {
-            if store.meeting(id)?.details.notes == nil { rewriteNotes(id) } else { renameInNotes(id) }
+            // What was added has to be read, and not only names put in.
+            if hasMore || store.meeting(id)?.details.notes == nil { rewriteNotes(id) } else { renameInNotes(id) }
             exportMarkdown(id)
             backups.scheduleSoon()
         }
@@ -449,8 +584,8 @@ final class MeetingController: ObservableObject {
     /// What to say about a meeting whose transcript is not complete.
     private static func problem(_ meeting: Meeting, hasText: Bool, isGone: Bool = false, again: Bool = false) -> String? {
         let what = hasText ? "Part of this meeting" : "This meeting"
-        if meeting.details.missed != nil { return "\(what) \(again ? "still " : "")could not be transcribed. Its recording is kept so you can try again." }
-        if isGone { return "\(what) could not be transcribed, and its recording is no longer there." }
+        if meeting.details.missed != nil { return again ? "\(what) is still not transcribed." : "\(what) was not transcribed." }
+        if isGone { return "\(what) was not transcribed, and its recording is gone." }
         return hasText ? nil : "No speech was heard"
     }
 
@@ -490,16 +625,18 @@ final class MeetingController: ObservableObject {
         let segments = store.segments(of: id)
 
         // A click by mistake is not a meeting.
-        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil, !isGone, !wasFailed {
+        if segments.isEmpty, meeting.duration < 10, !recovered, meeting.details.missed == nil, !isGone, !wasFailed,
+            ownNotes(id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             working[id] = nil
             endLiveNames(id)
             store.deleteMeeting(id)
             return
         }
         markEchoes(id, among: segments)
+        markDictated(id)
 
         if !segments.isEmpty {
-            working[id] = "Telling voices apart"
+            working[id] = "Identifying speakers"
             switch method {
             case .voices:
                 await tellVoicesApart(id)
@@ -513,6 +650,7 @@ final class MeetingController: ObservableObject {
 
         endLiveNames(id)
         lateSpots[id] = nil
+        let speechModel = await transcriber.modelName
         store.updateMeeting(id) {
             $0.details.liveNames = nil
             $0.details.liveUntil = nil
@@ -520,10 +658,14 @@ final class MeetingController: ObservableObject {
             if !segments.isEmpty { $0.details.forgottenNames = nil }
             $0.status = segments.isEmpty ? .failed : .done
             $0.error = Self.problem($0, hasText: !segments.isEmpty, isGone: isGone)
-            $0.sttModel = Transcriber.modelName
+            $0.sttModel = speechModel
             if recovered { $0.recovered = true }
         }
         sweepAudio()
+        forgetDictations(id)
+        placeOwnNotes(id)
+        // The notes may take a while, and a dictation goes first. The copy does not wait for them.
+        exportMarkdown(id)
         if !segments.isEmpty { await writeNotes(id) }
         working[id] = nil
         exportMarkdown(id)
@@ -533,7 +675,33 @@ final class MeetingController: ObservableObject {
     /// The meeting as Markdown, for the clipboard, a file or an AI assistant.
     func markdown(_ id: String) -> String? {
         guard let meeting = store.meeting(id) else { return nil }
-        return meeting.markdown(store.segments(of: id), me: settings.meetingName)
+        return meeting.markdown(store.segments(of: id), me: settings.meetingName, maybes: maybeTasks(meeting))
+    }
+
+    /// Tasks of the notes that are a maybe on the page, by the same test, made now if nobody did yet.
+    func maybeTasks(_ meeting: Meeting) -> Set<String> {
+        guard settings.isOn(.todoList), meeting.details.notes != nil else { return [] }
+        return TodoFinder.doubts(meeting, store.taskInput([meeting], own: settings.meetingName)).filter { row in
+            guard let colon = row.firstIndex(of: ":") else { return true }
+            return !store.isKept(row[row.index(after: colon)...].trimmingCharacters(in: .whitespaces), meeting.id) && tick(meeting.id, row) == nil
+        }
+    }
+
+    /// Tests the tasks beside the main thread, so that the file that is written next has them and nothing waits.
+    func judgeTasks(_ id: String) async {
+        guard settings.isOn(.todoList), let meeting = store.meeting(id), meeting.details.notes != nil else { return }
+        let input = store.taskInput([meeting], own: settings.meetingName)
+        _ = await Task.detached(priority: .utility) { TodoFinder.doubts(meeting, input) }.value
+    }
+
+    /// The owner said yes to a task or ticked it off: the copy says so, too. Only one that is
+    /// there and as Sotto left it; no new file comes of a tick.
+    func refreshExport(_ id: String) {
+        guard let meeting = store.meeting(id), let old = meeting.details.exported, old.folder == settings.meetingExportFolderPath, !isTaken(old, by: id),
+            Self.digest(URL(fileURLWithPath: old.folder, isDirectory: true).appendingPathComponent(old.name)) == old.digest,
+            let text = markdown(id), Self.digest(Data(text.utf8)) != old.digest
+        else { return }
+        exportMarkdown(id)
     }
 
     /// Keeps the Markdown copy in the folder chosen in Settings up to date.
@@ -587,9 +755,10 @@ final class MeetingController: ObservableObject {
         guard !path.isEmpty, let meeting = store.meeting(id), meeting.status == .done, meeting.details.exported == nil,
             let text = markdown(id)
         else { return }
-        let digest = Self.digest(Data(text.utf8))
-        let found = [meeting.markdownFileName, meeting.oldMarkdownFileName].map { Meeting.Export(folder: path, name: $0, digest: digest) }
-            .first { !isTaken($0, by: id) && Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent($0.name)) == digest }
+        // Up to 4.1 every task stood in one list.
+        let digests = Set([text, meeting.markdown(store.segments(of: id), me: settings.meetingName)]).map { Self.digest(Data($0.utf8)) }
+        let found = [meeting.markdownFileName, meeting.oldMarkdownFileName].flatMap { name in digests.map { Meeting.Export(folder: path, name: name, digest: $0) } }
+            .first { !isTaken($0, by: id) && Self.digest(URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent($0.name)) == $0.digest }
         guard var export = found else { return }
         export.isLocalDay = export.name == meeting.markdownFileName
         store.updateMeeting(id) { $0.details.exported = export }
@@ -619,6 +788,7 @@ final class MeetingController: ObservableObject {
             staleNotes.remove(id)
             await writeNotesOnce(id)
         } while staleNotes.contains(id)
+        await judgeTasks(id)
     }
 
     private func writeNotesOnce(_ id: String) async {
@@ -627,34 +797,89 @@ final class MeetingController: ObservableObject {
         guard models.polish == .ready else { return markNotesStale(id) }
         let material = MeetingNotes.material(
             meeting, store.segments(of: id), terms: store.terms, me: settings.meetingName)
-        guard material.transcript.wordCount >= 20 else { return store.updateMeeting(id) { $0.details.notesStale = nil } }
+        guard material.transcript.wordCount >= 20 else {
+            if settings.isOn(.checkedNotes), !store.side(id).hasEdits { notesProblem[id] = "This meeting is too short for notes." }
+            return store.updateMeeting(id) { $0.details.notesStale = nil }
+        }
+        // Quit before they are done, they are written at the next launch.
+        store.updateMeeting(id) { $0.details.notesStale = true }
+        if store.side(id).triedInVain == true { store.updateSide(id) { $0.triedInVain = nil } }
+        renameUsersLines(id)
         let before = working[id]
         working[id] = "Writing notes"
         defer { working[id] = before == "Writing notes" ? nil : before }
         do {
-            let notes = try await MeetingNotes.write(
-                transcript: material.transcript, people: material.people, cleaner: cleaner)
-            let model = await cleaner.loadedModelID
-            store.updateMeeting(id) {
-                $0.details.notes = notes
-                $0.details.notesModel = model
-                $0.details.notesStale = nil
+            let large = settings.largeNotesModel(isOnDisk: isOnDisk)
+            let tries = store.side(id).draftTries ?? 0
+            var isDraft = large != nil && tries < 3
+            if let large, isDraft {
+                // Counted before it begins: also when it takes Sotto down, it is not started at every launch.
+                store.updateSide(id) { $0.draftTries = tries + 1 }
+                do {
+                    if try await writeCheckedNotes(id, with: large) { return }
+                    if await !notesModel.isFree(for: large) { store.updateSide(id) { $0.draftTries = tries } }
+                } catch where Self.isPassing(error) {
+                    store.updateSide(id) { $0.draftTries = tries }
+                    guard error is NotesModel.CallBegan else { throw error }
+                } catch {
+                    // It found nothing or did not finish. The everyday model still can, also when there are
+                    // notes of its own: a new name has to reach them. Better notes are not given up for that.
+                    guard !isByLargeModel(id) else { throw error }
+                    store.updateSide(id) { $0.draftTries = nil }
+                    isDraft = false
+                }
             }
+            // A draft is worth less than what the large model wrote before: that stays, marked as out of date.
+            if large != nil, isByLargeModel(id) {
+                guard isDraft else { throw SottoError.message("The larger model did not finish three times.") }
+                store.updateSide(id) { $0.isDraft = true }
+                return writeDraftsAgain()
+            }
+            let isWhole = settings.isOn(.wholeNotes)
+            // Talking to an assistant in the meeting is not talking to this one.
+            let turns = isWhole ? material.turns.filter { !MeetingAsker.addressesModel($0.text) } : material.turns
+            let cleaner = cleaner
+            let respond: MeetingNotes.Respond = everydayWriter ?? {
+                let answer = try await cleaner.answer(instructions: $0, prompt: $1, maxTokens: $2, timeout: $3)
+                return .init(text: answer.text, isCutOff: answer.isCutOff)
+            }
+            var notes = try await MeetingNotes.write(turns, people: material.people, trims: !isWhole, respond: respond)
+            if isWhole { notes.text = MeetingNotes.dated(notes.text, on: meeting.createdAt) }
+            takePlainNotes(id, notes.text, model: await cleaner.loadedModelID, missing: notes.missing)
+            store.updateSide(id) {
+                $0.isDraft = isDraft ? true : nil
+                if large == nil { $0.draftTries = nil }
+            }
+            writeDraftsAgain()
         } catch {
-            notesProblem[id] = "Notes could not be written. \(error.localizedDescription)"
-            markNotesStale(id)
+            notesFailed(id, error)
         }
+    }
+
+    func notesFailed(_ id: String, _ error: Error) {
+        notesProblem[id] = "Notes could not be written. \(error.localizedDescription)"
+        guard !Self.isPassing(error) else { return }
+        store.updateSide(id) { $0.triedInVain = true }
+        store.updateMeeting(id) { if $0.details.notes == nil { $0.details.notesStale = nil } }
+    }
+
+    /// The model was not there or was taken away. Everything else is its answer.
+    static func isPassing(_ error: Error) -> Bool {
+        if case SottoError.modelNotReady = error { return true }
+        return error is CancellationError || error is Cleaner.GaveWay || error is NotesModel.CallBegan
     }
 
     /// Remembers that the notes have to be written again once that is possible.
     private func markNotesStale(_ id: String) {
         store.updateMeeting(id) { if $0.details.notes != nil { $0.details.notesStale = true } }
+        if store.side(id).triedInVain == true { store.updateSide(id) { $0.triedInVain = nil } }
     }
 
     /// Writes notes again that could not be when a name changed. Runs once
     /// the polish model is ready.
     func refreshStaleNotes() async {
-        for id in store.meetings.filter({ $0.details.notesStale == true && $0.status == .done }).map(\.id) {
+        guard !AppModel.readsOnly else { return }
+        for id in store.meetings.filter({ $0.details.notesStale == true && $0.status == .done && store.side($0.id).triedInVain != true }).map(\.id) {
             guard working[id] == nil, store.meeting(id)?.details.notesStale == true, models.polish == .ready else { continue }
             recognizeExport(id)
             working[id] = "Writing notes"
@@ -663,6 +888,13 @@ final class MeetingController: ObservableObject {
             exportMarkdown(id)
             backups.scheduleSoon()
         }
+        writeDraftsAgain()
+    }
+
+    /// The owner asked for it: what went wrong before does not count.
+    func writeAgain(_ id: String) {
+        if store.side(id).draftTries != nil { store.updateSide(id) { $0.draftTries = nil } }
+        rewriteNotes(id)
     }
 
     func rewriteNotes(_ id: String) {
@@ -692,7 +924,7 @@ final class MeetingController: ObservableObject {
             guard trimmed != $0.title else { return }
             $0.details.title = trimmed
             $0.details.autoTitle = trimmed.isEmpty
-            if trimmed.isEmpty { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
+            if trimmed.isEmpty { $0.details.title = automaticTitle($0) }
         }
     }
 
@@ -706,7 +938,7 @@ final class MeetingController: ObservableObject {
             $0.details.people = people
             $0.details.peopleFromCalendar = nil
             $0.details.addedPeople = nil
-            if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
+            if $0.details.autoTitle { $0.details.title = automaticTitle($0) }
         }
         guard let meeting = store.meeting(id), meeting.details.people != before else { return }
         // The list decides who a voice is, so older corrections no longer fit.
@@ -725,6 +957,10 @@ final class MeetingController: ObservableObject {
             return
         }
         guard let meeting = store.meeting(id), meeting.status == .done, meeting.details.notes != nil else { return }
+        if renameNoteLines(id) {
+            exportMarkdown(id)
+            return
+        }
         guard models.polish == .ready else { return markNotesStale(id) }
         rewriteNotes(id)
     }
@@ -750,9 +986,11 @@ final class MeetingController: ObservableObject {
     /// Says what deleting a meeting does not remove.
     func deleteMessage(_ meeting: Meeting) -> String {
         var parts = [
-            "The notes, the transcript and any saved audio are deleted from Sotto.",
+            "The notes, the transcript and the recording are deleted from this Mac.",
             backups.staysInBackups("them", since: meeting.createdAt),
         ]
+        let open = store.openTodos(of: meeting.id)
+        if settings.isOn(.todoList), open > 0 { parts.append(open == 1 ? "1 open task from it leaves your list." : "\(open) open tasks from it leave your list.") }
         if let copies = copiesStay(meeting.details.exported.map { [$0.folder] } ?? []) { parts.append(copies) }
         let taught = store.ownerVoice.samples.contains { $0.meetingID == meeting.id }
             || store.terms.contains { $0.profile?.samples.contains { $0.meetingID == meeting.id } == true }
@@ -762,7 +1000,7 @@ final class MeetingController: ObservableObject {
 
     var deleteAllMessage: String {
         let copies = copiesStay(store.meetings.compactMap(\.details.exported?.folder))
-        return (["This removes your history, saved audio, every backup snapshot, your settings and the encryption key."] + [copies].compactMap { $0 }
+        return (["This removes your history, saved audio, every backup, your settings and the encryption key."] + [copies].compactMap { $0 }
             + ["It cannot be undone."]).joined(separator: " ")
     }
 
@@ -786,6 +1024,7 @@ final class MeetingController: ObservableObject {
             guard store.meeting(meeting.id)?.status.isFinished == false else { continue }
             working[meeting.id] = "Recovering this meeting"
             var longest = 0.0
+            let cutting = SpeechSegmenter.Cutting(meeting.details.cutting)
             var unreadableAudio = false
             for (track, file) in [(MeetingSegment.Track.mic, meeting.micFile), (.system, meeting.systemFile)] {
                 guard let file else { continue }
@@ -794,7 +1033,7 @@ final class MeetingController: ObservableObject {
                 let vault = self.vault
                 let read = await Task.detached(priority: .userInitiated) { () -> (count: Int, chunks: [SpeechSegmenter.Chunk])? in
                     guard let samples = try? AudioJournal.read(url: url, vault: vault), !samples.isEmpty else { return nil }
-                    var segmenter = SpeechSegmenter()
+                    var segmenter = SpeechSegmenter(cutting)
                     var chunks = segmenter.feed(samples)
                     if let last = segmenter.flush() { chunks.append(last) }
                     return (samples.count, chunks)
@@ -836,6 +1075,8 @@ final class MeetingController: ObservableObject {
     /// Applies the audio retention setting to meeting audio. Audio for a
     /// meeting that is not finished is never touched.
     func sweepAudio() {
+        // Another Sotto may still want to hear it: an older one recovers from the list of its own start.
+        guard !OnlyOne.isAside else { return }
         let now = Date()
         var referenced = Set<String>()
         for meeting in store.meetings {
@@ -866,7 +1107,7 @@ final class MeetingController: ObservableObject {
                     $0.systemFile = nil
                     if $0.details.missed != nil {
                         $0.details.missed = nil
-                        $0.error = "\($0.status == .done ? "Part of this meeting" : "This meeting") could not be transcribed, and its recording is no longer kept."
+                        $0.error = "\($0.status == .done ? "Part of this meeting" : "This meeting") was not transcribed, and its recording is gone."
                     }
                 }
             } else {

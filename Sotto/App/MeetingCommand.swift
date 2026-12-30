@@ -7,8 +7,10 @@ import Foundation
 ///     Sotto --meetings --notes [id]           print a meeting's notes (the newest by default)
 ///     Sotto --meetings --transcript [id]      print its transcript with timestamps
 ///     Sotto --meetings --markdown [id]        print notes and transcript as one Markdown document
+///     Sotto --meetings --todo                 print what is to do, late ones first
 ///     Sotto --meetings --draft-notes [id] [--with "Ana, Ben"]
-///                                             write notes again and print them, saving nothing
+///                                             write notes again and print them, saving nothing.
+///                                             `--old` does it the way 0.3 did
 ///     Sotto --meetings --compare-voices [id]  who said what by the method up to 0.2 and by voice, side by
 ///                                             side, for a meeting whose recording is kept. Saves nothing
 ///
@@ -27,6 +29,7 @@ enum MeetingCommand {
     static func run(model: AppModel) async -> Int32 {
         let store = model.store
         let args = CommandLine.arguments
+        if args.contains("--todo") { return await todo(model) }
         let wantsNotes = args.contains("--notes")
         let wantsTranscript = args.contains("--transcript")
         let wantsDraft = args.contains("--draft-notes")
@@ -66,7 +69,7 @@ enum MeetingCommand {
             return 0
         }
         if wantsMarkdown {
-            print(meeting.markdown(store.segments(of: meeting.id), me: model.settings.meetingName))
+            print(model.meetings.markdown(meeting.id) ?? "")
             return 0
         }
         print(meeting.title)
@@ -84,14 +87,38 @@ enum MeetingCommand {
                 draft, store.segments(of: meeting.id), terms: store.terms, me: model.settings.meetingName)
             let started = Date()
             do {
-                let notes = try await MeetingNotes.write(
-                    transcript: material.transcript, people: material.people, cleaner: model.cleaner)
+                // `--old` writes them the way 0.3 did, to compare the two.
+                let notes: String
+                if args.contains("--old") {
+                    notes = try await MeetingNotes.write(material.turns, people: material.people) {
+                        let answer = try await model.cleaner.answer(instructions: $0, prompt: $1, maxTokens: $2, timeout: $3)
+                        return .init(text: answer.text, isCutOff: answer.isCutOff)
+                    }.text
+                } else {
+                    let tuning = await model.meetings.notesModel.prepare(value(after: "--notes-model") ?? "")
+                    let request = model.meetings.notesRequest(draft, store.segments(of: meeting.id))
+                    notes = try await NotesWriter.write(request, tuning: tuning, model: model.meetings.notesModel).text
+                }
                 print("\n" + notes)
                 print("\n(\(Int(Date().timeIntervalSince(started))) s, nothing saved)")
             } catch {
                 print(error.localizedDescription)
                 return 1
             }
+        }
+        return 0
+    }
+
+    private static func todo(_ model: AppModel) async -> Int32 {
+        await model.todos.sync()
+        guard model.todos.isReady else {
+            print("The list is switched off.")
+            return 1
+        }
+        let lists = model.todos.lists
+        for (title, items) in [("To do", lists.open), ("Maybe", lists.maybe), ("Older", lists.older)] where !items.isEmpty || title == "To do" {
+            print("\(title) (\(items.count))")
+            for item in items { print("  " + [item.text, item.dayWords(), item.origin()].filter { !$0.isEmpty }.joined(separator: "  |  ")) }
         }
         return 0
     }

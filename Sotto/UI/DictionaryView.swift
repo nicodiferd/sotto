@@ -142,7 +142,7 @@ struct DictionaryView: View {
                     systemImage: "ear.trianglebadge.exclamationmark")
                     .foregroundStyle(.secondary)
                 Button("Settings") { navigation.tab = .settings }
-                    .buttonStyle(.link)
+                    .buttonStyle(.wordLink)
             }
         } else if store.terms.isEmpty {
             EmptyView()
@@ -264,7 +264,7 @@ struct DictionaryView: View {
                         .help(BackupService.voiceStays)
                 }
                 Button(ids.count > 1 ? "Delete \(ids.count) Entries" : "Delete", role: .destructive) {
-                    store.deleteTerms(ids)
+                    store.deleteByHand(ids)
                     selection.subtract(ids)
                 }
             } primaryAction: { ids in
@@ -278,7 +278,7 @@ struct DictionaryView: View {
                     .accessibilityHidden(true)
             }
             .onDeleteCommand {
-                store.deleteTerms(selection)
+                store.deleteByHand(selection)
                 selection.removeAll()
             }
             .safeAreaInset(edge: .bottom) {
@@ -355,8 +355,8 @@ struct TermEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Edit entry").font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            Text("Edit word").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Form {
                 TextField("Spelled", text: $text)
                 Picker("Kind", selection: $kind) {
@@ -378,13 +378,17 @@ struct TermEditor: View {
                 }
             }
             .formStyle(.grouped)
-            Text("Misheard spellings are replaced with this word after every dictation, as whole words, in any letter case.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if AppSettings.shared.isOn(.newDirectory), let risky {
+                WarningLabel("\u{201C}\(risky)\u{201D} is an ordinary word. It is replaced every time you say it.")
+                    .font(.callout)
+            }
+            Text("Misheard spellings are replaced with this word in every dictation.")
+                .font(.caption)
+                .foregroundStyle(Theme.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Delete", role: .destructive) {
-                    store.deleteTerms([term.id])
+                    if AppSettings.shared.isOn(.newDirectory) { store.removeTerms([term.id]) } else { store.deleteByHand([term.id]) }
                     dismiss()
                 }
                 Spacer()
@@ -398,6 +402,9 @@ struct TermEditor: View {
         .padding(20)
         .frame(width: 480)
     }
+
+    /// A misheard spelling that is ordinary English.
+    private var risky: String? { splitAliases(aliases).first(where: English.isEveryday) }
 
     /// "Known from 3 meetings", or nil when Sotto has not heard this person.
     private var voice: String? {
@@ -451,40 +458,38 @@ struct LearnSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Learn the words you use").font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            Text("Find the words you use").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             switch stage {
             case .choose: chooser
             case .reading: reading
             case .review(let suggestions, let notes): review(suggestions, notes: notes)
             }
         }
-        .padding(20)
-        .frame(width: 640, height: 600)
+        .padding(Theme.Space.s20)
+        .frame(width: 680, height: 600)
     }
 
     // MARK: Choose
 
     private var chooser: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(
-                "Sotto looks for names and terms that are not everyday English, counts how often you said or typed them, and learns the ways its speech model misheard them. Everything is read on this Mac and nothing is changed in those apps."
-            )
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            Text("Sotto looks for names and terms you say or type often. Everything is read on this Mac, and nothing is changed in those apps.")
+                .foregroundStyle(Theme.quiet)
+                .fixedSize(horizontal: false, vertical: true)
             Form {
                 Toggle(isOn: $useWispr) {
                     Text("Wispr Flow")
-                    Text("Your dictation history and Wispr Flow dictionary")
+                    Text("Your dictations and the words you taught it")
                 }
                 .disabled(!FileManager.default.fileExists(atPath: VocabularyMiner.wisprFlowDatabase.path))
                 Toggle(isOn: $useSotto) {
                     Text("Sotto history")
-                    Text("\(store.items.filter { !$0.rawText.isEmpty }.count) dictations, and what the speech model got wrong in them")
+                    Text(counted(store.items.filter { !$0.rawText.isEmpty }.count, "dictation"))
                 }
                 Toggle(isOn: $useClaude) {
                     Text("Claude Code conversations")
-                    Text("The prompts you wrote, from ~/.claude. Tool output and pasted text are skipped.")
+                    Text("Only what you wrote yourself")
                 }
                 .disabled(!FileManager.default.fileExists(atPath: VocabularyMiner.claudeFolder.path))
                 Toggle(isOn: $useProjects) {
@@ -514,8 +519,8 @@ struct LearnSheet: View {
         VStack(spacing: 12) {
             Spacer()
             ProgressView()
-            Text("Reading your history. Large Claude Code folders take a few seconds.")
-                .foregroundStyle(.secondary)
+            Text("Reading your history")
+                .foregroundStyle(Theme.quiet)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -526,18 +531,18 @@ struct LearnSheet: View {
     private func review(_ suggestions: [VocabularyMiner.Suggestion], notes: [String]) -> some View {
         let newWords = suggestions.filter { $0.existingID == nil }
         let newSpellings = suggestions.filter { $0.existingID != nil }
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: Theme.Space.s12) {
             Text(notes.joined(separator: " · "))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             if suggestions.isEmpty {
                 ContentUnavailableView(
-                    "Nothing new found", systemImage: "checkmark.circle",
-                    description: Text("Your dictionary already covers the words found in these sources."))
+                    "Nothing new", systemImage: "checkmark.circle",
+                    description: Text("Your Directory already has the words found."))
             } else {
                 HStack {
-                    Text("\(selected.count) of \(suggestions.count) selected. Recommended words are ticked.")
+                    Text("\(selected.count) of \(suggestions.count) selected")
                         .font(.callout)
                     Spacer()
                     Button("Select All") { selected = Set(suggestions.map(\.id)) }
@@ -545,7 +550,7 @@ struct LearnSheet: View {
                 }
                 List {
                     if !newSpellings.isEmpty {
-                        Section("New misheard spellings for words you have") {
+                        Section("Misheard spellings of words you have") {
                             ForEach(newSpellings) { row($0) }
                         }
                     }
@@ -575,11 +580,11 @@ struct LearnSheet: View {
             set: { if $0 { selected.insert(suggestion.id) } else { selected.remove(suggestion.id) } }
         )) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(suggestion.text).fontWeight(.medium)
+                HStack(spacing: Theme.Space.s8) {
+                    Text(suggestion.text)
                     if !suggestion.aliases.isEmpty {
                         Text("misheard as \(suggestion.aliases.joined(separator: ", "))")
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
@@ -607,6 +612,8 @@ struct LearnSheet: View {
 
     private func scan() {
         stage = .reading
+        // Whoever used this once agreed to these being read. A No stays a No.
+        if useWispr || useClaude, settings[.learnsFromOthers] == .undecided { settings[.learnsFromOthers] = .yes }
         let sources = VocabularyMiner.Sources(
             wisprFlow: useWispr, sottoHistory: useSotto, claudeCode: useClaude,
             projectsFolder: useProjects ? settings.projectsFolder : nil)
@@ -671,8 +678,8 @@ struct SurveySheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Survey this Mac").font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            Text("Add the apps you use").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             switch stage {
             case .reading: reading
             case .inventory: inventory
@@ -680,8 +687,8 @@ struct SurveySheet: View {
             case .review: review
             }
         }
-        .padding(20)
-        .frame(width: 660, height: 620)
+        .padding(Theme.Space.s20)
+        .frame(width: 680, height: 620)
         .task { if software.isEmpty { await read() } }
     }
 
@@ -689,8 +696,8 @@ struct SurveySheet: View {
         VStack(spacing: 12) {
             Spacer()
             ProgressView()
-            Text("Looking at your apps, Homebrew tools and project dependencies. Only names are read, and nothing leaves this Mac.")
-                .foregroundStyle(.secondary)
+            Text("Reading the names of your apps and tools")
+                .foregroundStyle(Theme.quiet)
                 .multilineTextAlignment(.center)
             Spacer()
         }
@@ -708,25 +715,25 @@ struct SurveySheet: View {
     }
 
     private var inventory: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Tick the software you work with. Sotto adds each name to your Directory and can build the words that go with it.")
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            Text("Select what you work with. Sotto adds each name to your Directory, and the words that go with it if you like.")
+                .foregroundStyle(Theme.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 TextField("Filter", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 200)
-                Toggle("Show software I have not mentioned", isOn: $showUnmentioned)
+                Toggle("Show all", isOn: $showUnmentioned).help("Also what you have not mentioned")
                 Spacer()
-                Text("\(chosen.count) ticked").foregroundStyle(.secondary)
+                Text("\(chosen.count) selected").foregroundStyle(.secondary)
             }
             List(shown) { item in
                 Toggle(isOn: Binding(
                     get: { chosen.contains(item.id) },
                     set: { if $0 { chosen.insert(item.id) } else { chosen.remove(item.id) } })
                 ) {
-                    HStack(spacing: 6) {
-                        Text(item.name).fontWeight(.medium)
+                    HStack(spacing: Theme.Space.s8) {
+                        Text(item.name)
                         if item.known {
                             Text("in your Directory").font(.caption).foregroundStyle(.secondary)
                         }
@@ -736,21 +743,20 @@ struct SurveySheet: View {
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
             if models.polish != .ready {
-                Label("Word packs need the cleanup model. Load it in Settings, or add just the names.",
-                    systemImage: "info.circle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Text("Words for each app need the cleanup model. Without it, only the names are added.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.quiet)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Add Names Only") {
+                Button("Names Only") {
                     addNames()
                     dismiss()
                 }
                 .disabled(chosen.isEmpty)
-                Button("Build Word Packs", action: build)
+                Button("Add with Words", action: build)
                     .keyboardShortcut(.defaultAction)
                     .disabled(chosen.isEmpty || models.polish != .ready)
             }
@@ -764,8 +770,8 @@ struct SurveySheet: View {
             Spacer()
             ProgressView(value: Double(done), total: Double(max(total, 1)))
                 .frame(width: 320)
-            Text("Building the word pack for \(current) (\(done + 1) of \(total))")
-                .foregroundStyle(.secondary)
+            Text("Finding words for \(current), \(done + 1) of \(total)")
+                .foregroundStyle(Theme.quiet)
             Button("Stop and Review") {
                 building?.cancel()
                 stage = .review
@@ -778,14 +784,14 @@ struct SurveySheet: View {
     private var review: some View {
         let groups = Dictionary(grouping: packs, by: \.software)
         let names = groups.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("These came from the language model on this Mac, which can be wrong. Words you have said or typed yourself are ticked.")
-                .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: Theme.Space.s12) {
+            Text("Some of these may be wrong. Words you have said or typed are selected.")
+                .foregroundStyle(Theme.quiet)
                 .fixedSize(horizontal: false, vertical: true)
             if packs.isEmpty {
                 ContentUnavailableView(
                     "No words to add", systemImage: "checkmark.circle",
-                    description: Text("The software names were added to your Directory."))
+                    description: Text("The names are in your Directory."))
             } else {
                 HStack {
                     Text("\(chosenWords.count) of \(packs.count) selected").font(.callout)
@@ -801,7 +807,7 @@ struct SurveySheet: View {
                                     get: { chosenWords.contains(entry.id) },
                                     set: { if $0 { chosenWords.insert(entry.id) } else { chosenWords.remove(entry.id) } })
                                 ) {
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: Theme.Space.s8) {
                                         Text(entry.text)
                                         if entry.used {
                                             Text("you use this").font(.caption).foregroundStyle(.secondary)
@@ -819,7 +825,7 @@ struct SurveySheet: View {
                 Button(packs.isEmpty ? "Done" : "Skip") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 if !packs.isEmpty {
-                    Button("Add \(chosenWords.count) Words") {
+                    Button("Add \(chosenWords.count)") {
                         store.saveTerms(WordPack.terms(from: packs.filter { chosenWords.contains($0.id) }))
                         dismiss()
                     }

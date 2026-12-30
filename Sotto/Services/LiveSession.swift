@@ -133,6 +133,12 @@ final class LiveSession {
         return known
     }
 
+    /// Who said these words, from what was heard so far. Nil until the voices are known that far.
+    func voices(for words: [WordTime], on track: MeetingSegment.Track) -> [LiveNamer.Voice?]? {
+        guard let ear = heard.first(where: { $0.track == track }), let last = words.last, last.end <= ear.known else { return nil }
+        return WordCredit.voices(for: words, in: ear.voices).map { $0.map { LiveNamer.Voice(track, $0) } }
+    }
+
     // MARK: Answers
 
     /// Names a voice for its earlier and later lines. Nil takes the answer

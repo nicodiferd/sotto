@@ -18,7 +18,8 @@ extension MeetingController {
             line.speaker = LiveNamer.pending
             return line
         }
-        return (shown, latest.isEmpty ? view.segments : (view.segments + latest).sorted { $0.start < $1.start }, view)
+        let lines = latest.isEmpty ? view.segments : (view.segments + latest).sorted { $0.start < $1.start }
+        return (shown, withoutDictated(meeting, lines), view)
     }
 }
 
@@ -27,7 +28,7 @@ extension MeetingController {
     func wholeLines(_ meeting: Meeting, _ shown: [MeetingSegment]) -> [MeetingSegment] {
         guard liveID == meeting.id else { return shown }
         let speakers = Dictionary(shown.map { ($0.id, $0.speaker) }, uniquingKeysWith: { first, _ in first })
-        return store.segments(of: meeting.id).map { line in
+        return withoutDictated(meeting, store.segments(of: meeting.id)).map { line in
             var line = line
             line.speaker = speakers[line.id] ?? LiveNamer.pending
             return line
@@ -51,17 +52,17 @@ struct LiveSpeakerLabel: View {
         if speaker == LiveNamer.pending {
             Text("\u{2026}")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.quiet)
                 .accessibilityLabel("Speaker not known yet")
         } else {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 let label = Text(shown)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isMe ? Theme.accent : isNamed ? Color.primary : Color.secondary)
+                    .foregroundStyle(isMe ? Theme.accentText : isNamed ? Color.primary : Color.secondary)
                 if let name {
                     Button { name(turn) } label: { label }
                         .buttonStyle(.plain)
-                        .help(isNamed ? "Change who this is" : "Say who this is")
+                        .help(isNamed ? "Change the speaker" : "Name this speaker")
                         .accessibilityLabel("Said by \(shown). \(isNamed ? "Change" : "Say") who this is")
                 } else {
                     label
@@ -83,7 +84,7 @@ struct LiveSpeakerLabel: View {
         case .recognized where !isMe:
             Image(systemName: "waveform")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.quiet)
                 .help("Recognized by voice")
                 .accessibilityLabel("Recognized by voice")
         case .suggested(let suggestion):
@@ -142,14 +143,12 @@ struct LiveNameForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Who is \(naming.title)?").font(.headline).accessibilityAddTraits(.isHeader)
-                Text("\u{201C}\(naming.sample)\u{201D}").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Text("Who is \(naming.title)?").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("\u{201C}\(naming.sample)\u{201D}").font(.callout).foregroundStyle(Theme.quiet).lineLimit(2)
             }
-            TextField("Name", text: $text)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(save)
+            // One click is the common case, so the people expected come first.
             if !naming.likely.isEmpty || !naming.isMe {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ForEach(naming.likely, id: \.self) { person in
                         Button(person) { choose { meetings.nameLive(naming.voices, clicked: naming.clicked, person) } }
                             .accessibilityLabel("This is \(person)")
@@ -160,11 +159,12 @@ struct LiveNameForm: View {
                 }
                 .controlSize(.small)
             }
-            HStack {
-                Text("Goes to everything this voice says, before and after.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 12)
+            TextField("Name", text: $text, prompt: Text(naming.likely.isEmpty && naming.isMe ? "Name" : "Or type a name"))
+                .textFieldStyle(.roundedBorder)
+                .labelsHidden()
+                .onSubmit(save)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
@@ -188,25 +188,15 @@ struct LiveNameForm: View {
 }
 
 /// Under the title while recording: what to expect of the names.
-struct LiveNamesNote: View {
-    @EnvironmentObject private var settings: AppSettings
-    let live: LiveNamer.View?
-
-    var body: some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-    }
-
-    private var text: String {
-        guard settings.liveNames, let live else {
-            return "When the meeting ends, Sotto tells the voices apart and names the ones it has heard before."
-        }
+@MainActor
+enum LiveNamesNote {
+    static func text(isOn: Bool, live: LiveNamer.View?) -> String {
+        guard isOn, let live else { return "Speakers are named when the meeting ends." }
         if live.behind > 45 {
             return MeetingController.isStrained
-                ? "Naming voices is paused while this Mac saves power or cools down. The recording is not affected."
-                : "Names are catching up. The recording is not affected."
+                ? "Naming is paused to save power. Recording continues."
+                : "Names are catching up. Recording continues."
         }
-        return "Names appear once Sotto is sure of a voice. Click a speaker to name one."
+        return "Click a speaker to name them."
     }
 }

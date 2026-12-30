@@ -180,6 +180,29 @@ extension Store {
                 return false
             }
         }
+        // Before the cut: a piece of a dictation must not show up for a moment either.
+        updateMeeting(meetingID) {
+            guard let dictated = $0.details.dictated else { return }
+            let more = dictated.flatMap { changes[$0]?.map(\.segment.id) ?? [] }.filter { !dictated.contains($0) }
+            if !more.isEmpty { $0.details.dictated = dictated + more }
+        }
+        // A note rests on every piece, and notices when one turns out to be somebody else's.
+        if side(meetingID).lines != nil {
+            updateSide(meetingID) { side in
+                side.lines = side.lines?.map { line in
+                    guard line.sources.contains(where: { changes[$0] != nil }) else { return line }
+                    var line = line
+                    line.sources = line.sources.flatMap { id in changes[id].map { [id] + $0.map(\.segment.id).filter { $0 != id } } ?? [id] }
+                    for (id, pieces) in changes {
+                        for piece in pieces {
+                            if let name = line.said?[id] { line.said?[piece.segment.id] = name }
+                            if let voice = line.voices?[id] { line.voices?[piece.segment.id] = voice }
+                        }
+                    }
+                    return line
+                }
+            }
+        }
         do {
             try db.exec("BEGIN IMMEDIATE")
             for (id, pieces) in changes {

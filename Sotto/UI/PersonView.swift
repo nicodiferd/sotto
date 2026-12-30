@@ -7,6 +7,7 @@ struct PersonView: View {
     @EnvironmentObject private var index: SearchIndex
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var navigation: DashboardNavigation
+    @EnvironmentObject private var todos: TodoList
 
     let person: PersonRef
 
@@ -16,6 +17,8 @@ struct PersonView: View {
     }
 
     @State var part = Part.said
+    /// Pictures show what is folded, too.
+    var opensAll = false
     @State private var page: PersonPage?
     @State private var said = SearchResults()
     @State private var text = ""
@@ -73,9 +76,25 @@ struct PersonView: View {
         }
         let found = await index.page(person, book)
         guard !Task.isCancelled else { return }
+        if page == nil { start(found) }
         page = found
         isUrgent = false
         settle()
+    }
+
+    /// The tab the page opens on: the one asked for, else what is to do when there is something.
+    private func start(_ page: PersonPage) {
+        if let wanted = navigation.personPart {
+            part = wanted
+            navigation.personPart = nil
+        } else if part == .said, openTasks(page) > 0 {
+            part = .tasks
+        }
+    }
+
+    /// Open tasks the notes list under this name.
+    private func openTasks(_ page: PersonPage) -> Int {
+        settings.isOn(.todoList) ? PersonTasks.openCount(page, todos) : page.open.filter { $0.origin == .notes }.count
     }
 
     /// Something that is listed is open.
@@ -83,26 +102,32 @@ struct PersonView: View {
         guard let page else { return }
         let rows = rows(page)
         if let chosen, rows.contains(where: { $0.id == chosen }) { return }
+        // A task that was typed has no meeting to show.
+        if part == .tasks, settings.isOn(.todoList), PersonTasks.rows(page, todos).contains(where: { $0.id == chosen }) { return }
         chosen = rows.first?.id
     }
 
     // MARK: Header
 
     private func header(_ page: PersonPage) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(.title2.weight(.semibold)).textSelection(.enabled).accessibilityAddTraits(.isHeader)
-                    Text(summary(page)).foregroundStyle(.secondary)
-                    if let note = term?.note, !note.isEmpty { Text(note).foregroundStyle(.secondary) }
-                    if !page.otherNames.isEmpty {
-                        Text("Called \(page.otherNames.formatted(.list(type: .and))) in some meetings").font(.callout).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name).font(.title2.weight(.semibold)).lineLimit(2).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                    Group {
+                        Text(summary(page))
+                        if let note = term?.note, !note.isEmpty { Text(note).lineLimit(2) }
+                        if !page.otherNames.isEmpty {
+                            Text("Called \(page.otherNames.formatted(.list(type: .and))) in some meetings").lineLimit(2)
+                        }
+                        if !page.namesakes.isEmpty { namesakes(page) }
                     }
-                    if !page.namesakes.isEmpty { namesakes(page) }
+                    .font(.callout)
+                    .foregroundStyle(Theme.quiet)
                 }
                 Spacer(minLength: 12)
                 if let term {
-                    Button("Edit\u{2026}") { editing = term }
+                    Button("Edit\u{2026}") { editing = term }.fixedSize()
                 } else if !person.isMe {
                     Button("Add to Directory") {
                         store.saveTerms([
@@ -111,10 +136,11 @@ struct PersonView: View {
                         // From now on this is the page of that entry.
                         if let last = navigation.pages.indices.last, let now = book.person(named: person.name) { navigation.pages[last] = now }
                     }
-                    .help("Keeps this person, so Sotto listens for the name and can learn the voice")
+                    .fixedSize()
+                    .help("Sotto then listens for the name and can learn the voice")
                 }
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Picker("Show", selection: $part) {
                     ForEach(Part.allCases) { Text(title($0, page)).tag($0) }
                 }
@@ -124,7 +150,7 @@ struct PersonView: View {
                 .accessibilityLabel("What to show")
                 Spacer(minLength: 0)
                 if part == .said {
-                    TextField("Search what \(person.isMe ? "you" : name) said", text: $text)
+                    TextField("Search what \(person.isMe ? "you" : "they") said", text: $text)
                         .textFieldStyle(.roundedBorder)
                         .frame(minWidth: 140, maxWidth: 260)
                         .focused($typing)
@@ -139,37 +165,36 @@ struct PersonView: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 
+    /// Only what is to do carries a number: the one the owner acts on.
     private func title(_ part: Part, _ page: PersonPage) -> String {
         switch part {
-        case .said: return "Said (\(page.saidCount.formatted()))"
-        case .meetings: return "Meetings (\(page.visits.count.formatted()))"
-        case .tasks: return "Action Items (\(page.open.count.formatted()))"
-        case .about: return person.isMe ? "About You (\(page.about.count.formatted()))" : "About Them (\(page.about.count.formatted()))"
+        case .said: return "Said"
+        case .meetings: return "Meetings"
+        case .tasks: return openTasks(page) > 0 ? "To do (\(openTasks(page).formatted()))" : "To do"
+        case .about: return "About"
         }
     }
 
+    /// "In 5 meetings, spoke in 2, maybe in 1 more".
     private func summary(_ page: PersonPage) -> String {
-        guard !page.visits.isEmpty else { return "In none of your meetings" }
-        func count(_ number: Int) -> String { number == 1 ? "1 meeting" : "\(number.formatted()) meetings" }
-        var parts: [String] = []
-        if page.heard > 0 { parts.append("Heard in \(count(page.heard))") }
-        if page.maybe > 0 { parts.append("\(parts.isEmpty ? "Maybe" : "maybe") heard in \(count(page.maybe))") }
-        if page.notHeard > 0 { parts.append("\(parts.isEmpty ? "Listed" : "listed") in \(count(page.notHeard)) without being heard") }
-        return parts.joined(separator: ", ")
+        let all = page.visits.count
+        guard all > 0 else { return "In no meetings yet" }
+        var text = "In \(counted(all, "meeting"))"
+        if page.heard < all { text += page.heard == 0 ? ", spoke in none" : ", spoke in \(page.heard.formatted())" }
+        if page.maybe > 0 { text += ", maybe in \(page.maybe.formatted()) more" }
+        return text
     }
 
     private func namesakes(_ page: PersonPage) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Text("Not the same as")
             ForEach(page.namesakes.prefix(4)) { other in
-                Button(other.name) { navigation.open(other) }.buttonStyle(.link)
+                Button(other.name) { navigation.open(other) }.buttonStyle(.wordLink)
             }
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
     }
 
     // MARK: Lists
@@ -178,13 +203,16 @@ struct PersonView: View {
         switch part {
         case .said: return said.hits.map { Row(id: $0.id, hit: $0) }
         case .meetings: return page.visits.map { Row(id: $0.id, hit: $0.hit) }
+        case .tasks where settings.isOn(.todoList): return PersonTasks.rows(page, todos).compactMap { row in row.hit.map { Row(id: row.id, hit: $0) } }
         case .tasks: return (page.open + page.done).compactMap { task in task.hit.map { Row(id: task.id, hit: $0) } }
         case .about: return page.about.map { Row(id: $0.id, hit: $0) }
         }
     }
 
     @ViewBuilder private func list(_ page: PersonPage) -> some View {
-        if rows(page).isEmpty, part != .said || said.typed == text {
+        if part == .tasks, settings.isOn(.todoList) {
+            PersonTasks(page: page, person: person, chosen: $chosen, opensAll: opensAll)
+        } else if rows(page).isEmpty, part != .said || said.typed == text {
             empty(page)
         } else {
             ScrollViewReader { proxy in
@@ -241,13 +269,15 @@ struct PersonView: View {
         case .said:
             ContentUnavailableView(
                 "Nothing heard yet", systemImage: "waveform",
-                description: Text(page.visits.isEmpty ? "Once a voice in a meeting has this name, what it says is here." : "\(who) \(person.isMe ? "were" : "was") listed, but no voice has this name."))
+                description: Text(page.visits.isEmpty
+                    ? "What \(person.isMe ? "you say" : "this person says") in meetings appears here."
+                    : "\(who) \(person.isMe ? "were" : "was") listed, but no speaker has this name."))
         case .meetings:
-            ContentUnavailableView("No meetings", systemImage: "person.2.wave.2", description: Text("Meetings with \(person.isMe ? "you" : name) on the list or in the recording are here."))
+            ContentUnavailableView("No meetings", systemImage: "person.2.wave.2", description: Text("Meetings with \(person.isMe ? "you" : name) appear here."))
         case .tasks:
-            ContentUnavailableView("No action items", systemImage: "checklist", description: Text("Only what the notes list under this name, or what \(person.isMe ? "you say you" : "they say they") will do, is here."))
+            ContentUnavailableView("Nothing to do", systemImage: "checklist", description: Text("Tasks from meeting notes appear here."))
         case .about:
-            ContentUnavailableView("Nobody mentioned \(person.isMe ? "you" : name)", systemImage: "text.bubble", description: Text("What others say about \(person.isMe ? "you" : "this person") by name is here."))
+            ContentUnavailableView("Nobody mentioned \(person.isMe ? "you" : name)", systemImage: "text.bubble", description: Text("What others say about \(person.isMe ? "you" : "this person") appears here."))
         }
     }
 
@@ -287,6 +317,10 @@ struct PersonView: View {
             }
             Button("Search on This Page") { part = .said; typing = true }.keyboardShortcut("f", modifiers: .command)
             Button("Mark as Done") {
+                if part == .tasks, settings.isOn(.todoList), person.isMe {
+                    if let item = (todos.open + todos.older + todos.done).first(where: { $0.id == chosen }) { todos.setDone(!item.isDone, item) }
+                    return
+                }
                 guard part == .tasks, let task = page?.tasks.first(where: { $0.id == chosen }) else { return }
                 setDone(task.done == nil, task)
             }
@@ -303,14 +337,14 @@ private struct SaidRow: View {
     let hit: SearchHit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(hit.highlighted).lineLimit(3)
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text("\(formatClock(hit.start)) in \(hit.title)").lineLimit(1)
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
                 if let voice = hit.guess == nil ? nil : hit.speaker { Badge(text: "Maybe, \(voice)", color: .secondary) }
                 if let remark = hit.remark { Badge(text: remark, color: .secondary) }
-                Text(hit.date, format: .dateTime.month(.abbreviated).day().year())
+                Text(shortDate(hit.date)).fixedSize()
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -324,11 +358,11 @@ private struct VisitRow: View {
     let visit: PersonPage.Visit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(visit.title).lineLimit(1)
-                Spacer(minLength: 8)
-                Text(visit.date, format: .dateTime.month(.abbreviated).day().year()).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(shortDate(visit.date)).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             Label(presence, systemImage: symbol).font(.caption).foregroundStyle(.secondary)
         }
@@ -338,10 +372,10 @@ private struct VisitRow: View {
 
     private var presence: String {
         switch visit.presence {
-        case .heard(let lines): return lines == 1 ? "Heard, 1 line" : "Heard, \(lines.formatted()) lines"
-        case .maybe(let lines, let voice): return "Maybe \(voice), \(lines == 1 ? "1 line" : "\(lines.formatted()) lines")"
-        case .listed: return "Listed as there, not heard"
-        case .invited: return "Invited in the calendar, not heard"
+        case .heard(let lines): return "Spoke, \(counted(lines, "line"))"
+        case .maybe(let lines, let voice): return "Maybe \(voice), \(counted(lines, "line"))"
+        case .listed: return "Listed, did not speak"
+        case .invited: return "Invited, did not speak"
         }
     }
 

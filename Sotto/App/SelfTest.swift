@@ -4,7 +4,9 @@ import SwiftUI
 import CryptoKit
 import Foundation
 
-/// Headless checks, run with `Sotto --selftest [--audio file] [--polish]`.
+/// Headless checks, run with `Sotto --selftest [--audio file] [--polish]`,
+/// one part of them with `--only <section>`, or all parts at the same time
+/// with `scripts/selftest.sh`.
 /// Uses a throwaway data folder and key (see `AppModel`), never the real ones.
 @MainActor
 enum SelfTest {
@@ -46,50 +48,208 @@ enum SelfTest {
     }
 
     static func run(model: AppModel) async -> Int32 {
-        if argument(after: "--only") == "names" {
-            await NameTests.run(model) { check($0, $1, $2) }
+        if CommandLine.arguments.contains("--list-sections") {
+            sections.forEach { print($0.name) }
             try? FileManager.default.removeItem(at: Paths.root)
-            return failures == 0 ? 0 : 1
+            return 0
         }
         if CommandLine.arguments.contains("--voice-eval") {
             defer { try? FileManager.default.removeItem(at: Paths.root) }
             return await VoiceEvaluation.run(model: model)
         }
+        if argument(after: "--bench") == "dictation" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            guard (argument(after: "--variants") ?? "").contains("judge") else { return await DictationBench.run() }
+            if let id = argument(after: "--model") { model.settings.polishModelID = id }
+            await model.loadPolishModel()
+            guard model.models.polish == .ready else { return 1 }
+            return await DictationBench.run { spot, words in
+                let started = ContinuousClock.now
+                let lean = await NameJudge.lean(spot, words: words, cleaner: model.cleaner, within: 10)
+                return DictationBench.Answer(lean: lean, milliseconds: (ContinuousClock.now - started) / .milliseconds(1))
+            }
+        }
+        if argument(after: "--bench") == "whole" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await WholeBench.run(model)
+        }
+        if argument(after: "--bench") == "captions" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await CaptionBench.run(model)
+        }
+        if argument(after: "--bench") == "about" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await PersonalBench.about(model, argument(after: "--split") ?? "tuning")
+        }
+        if argument(after: "--bench") == "project-names" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await PersonalBench.ordinaryText(argument(after: "--repo") ?? "")
+        }
+        if argument(after: "--bench") == "personal" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await PersonalBench.run(model, argument(after: "--split") ?? "tuning")
+        }
+        if argument(after: "--bench") == "mail" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await MailBench.run(model, argument(after: "--step") ?? "style", argument(after: "--split") ?? "tuning")
+        }
+        if argument(after: "--bench") == "backups" {
+            return await BackupTests.bench(model, rows: argument(after: "--rows").flatMap(Int.init) ?? 75_000)
+        }
+        if argument(after: "--bench") == "empty" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await QuietBench.run()
+        }
+        if argument(after: "--bench") == "stall" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await DictationBench.stall(model)
+        }
+        if argument(after: "--bench") == "early" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await DictationBench.early()
+        }
+        if argument(after: "--bench") == "tail" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await DictationBench.tail()
+        }
+        if argument(after: "--bench") == "ordinary" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return OrdinaryBench.run(CommandLine.arguments)
+        }
+        if argument(after: "--bench") == "live-words" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await PillBench.names()
+        }
+        if argument(after: "--bench") == "sound-pairs" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            if let most = argument(after: "--ordinary").flatMap(Int.init) { return await SoundPairsBench.ordinary(model, most: most) }
+            return await SoundPairsBench.run(model, split: argument(after: "--split") ?? "tuning")
+        }
+        if argument(after: "--bench") == "names-speed" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return OrdinaryBench.speed()
+        }
+        if argument(after: "--bench") == "cutting" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await CuttingBench.run()
+        }
+        if argument(after: "--bench") == "screen-names" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await ScreenNamesBench.run(model)
+        }
+        if CommandLine.arguments.contains("--field-host") {
+            await FieldLab.beHost()
+            try? FileManager.default.removeItem(at: Paths.root)
+            return 0
+        }
         print("Sotto self test, data folder: \(Paths.root.path)")
+        if CommandLine.arguments.contains("--field-lab") {
+            await FieldLab.run(check: passes)
+            return finish()
+        }
+        if CommandLine.arguments.contains("--guard-look") {
+            OnlyOneTry.look()
+            try? FileManager.default.removeItem(at: Paths.root)
+            return 0
+        }
+        if OnlyOneTry.isAsked {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await OnlyOneTry.run()
+        }
+        if let step = argument(after: "--old-version") {
+            guard let folder = argument(after: step) else { return 2 }
+            await OldVersionCheck.run(model, step, URL(fileURLWithPath: folder), check: passes)
+            return finish()
+        }
+        if CommandLine.arguments.contains("--edit-bench") {
+            await PillBench.edits(model, set: argument(after: "--edit-bench") ?? "tuning")
+            try? FileManager.default.removeItem(at: Paths.root)
+            return 0
+        }
+        if let audio = argument(after: "--live-bench") {
+            await PillBench.live(model, audio: URL(fileURLWithPath: audio))
+            try? FileManager.default.removeItem(at: Paths.root)
+            return 0
+        }
+        if let folder = argument(after: "--history-snapshot") {
+            await historySnapshots(model, to: URL(fileURLWithPath: folder))
+            return finish()
+        }
+        if let folder = argument(after: "--captions-snapshot") {
+            await CaptionTests.pictures(model, to: URL(fileURLWithPath: folder))
+            return finish()
+        }
+        if let folder = argument(after: "--pill-snapshot") {
+            await PillShots.run(model, to: URL(fileURLWithPath: folder))
+            try? FileManager.default.removeItem(at: Paths.root)
+            return 0
+        }
         if CommandLine.arguments.contains("--ask-bench"), let set = argument(after: "--ask-bench") {
             await askBench(model, set)
             try? FileManager.default.removeItem(at: Paths.root)
             return failures == 0 ? 0 : 1
         }
-        if argument(after: "--only") == "safety" {
-            await SafetyTests.run(model) { check($0, $1, $2) }
-            if let folder = argument(after: "--snapshot") { await SafetyTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
-            try? FileManager.default.removeItem(at: Paths.root)
-            return failures == 0 ? 0 : 1
+        if CommandLine.arguments.contains("--notes-model-path") {
+            await NotesModelTests.wholeWay(model) { check($0, $1, $2) }
+            return finish()
         }
-        check("practice mode is only for the copy", !Practice.isOn && !Practice.isPractice("app.sotto.Sotto") && !Practice.isPractice(nil) && Practice.isPractice("app.sotto.practice"))
-        vaultChecks(model.vault)
-        storeChecks(model)
-        journalChecks(model.vault)
-        backupChecks(model)
-        sanitizeChecks()
-        vocabularyChecks(model)
-        directoryChecks()
-        voiceChecks()
-        VoiceTests.run(model) { check($0, $1, $2) }
-        await VoiceTests.again(model) { check($0, $1, $2) }
-        await LiveTests.run(model) { check($0, $1, $2) }
-        await NameTests.run(model) { check($0, $1, $2) }
-        meetingWatchChecks()
-        surveyChecks()
-        await minerChecks()
-        meetingChecks(model)
-        await searchChecks(model)
-        await askChecks(model)
-        await combinedChecks(model)
-        await personChecks(model)
-        await SafetyTests.run(model) { check($0, $1, $2) }
-        check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
+        if let folder = argument(after: "--notes-snapshot") {
+            await NotesTests.snapshots(model, to: URL(fileURLWithPath: folder))
+            return finish()
+        }
+        if argument(after: "--bench") == "todo" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await TodoBench.run()
+        }
+        if argument(after: "--bench") == "notes" {
+            defer { try? FileManager.default.removeItem(at: Paths.root) }
+            return await NotesBench.run(model)
+        }
+        if argument(after: "--bench") == "cleanup-load" {
+            await CleanupSpeed.loadStress(model) { check($0, $1, $2) }
+            return finish()
+        }
+        if argument(after: "--bench") == "cleanup-stress" {
+            await CleanupSpeed.stress(model) { check($0, $1, $2) }
+            return finish()
+        }
+        if argument(after: "--bench") == "cleanup-live" {
+            await CleanupSpeed.liveChecks(model) { check($0, $1, $2) }
+            return finish()
+        }
+        if argument(after: "--bench") == "cleanup-speed" {
+            check("cleanup speed ran", await CleanupSpeed.run(model))
+            return finish()
+        }
+        if argument(after: "--bench") == "cleanup" {
+            check("cleanup bench ran", await CleanupBench.run(model))
+            return finish()
+        }
+        // The practice data on every screen, and nothing else: seconds, not minutes.
+        if argument(after: "--only") == "pictures", let folder = argument(after: "--practice-snapshot") {
+            await practiceSnapshots(model, to: URL(fileURLWithPath: folder))
+            return finish()
+        }
+        if let name = argument(after: "--only") {
+            guard let section = sections.first(where: { $0.name == name }) else {
+                print("FAIL  there is no section \(name), see --list-sections")
+                return 2
+            }
+            await section.run(model)
+            if name == "safety", let folder = argument(after: "--snapshot") {
+                await SafetyTests.snapshots(model, to: URL(fileURLWithPath: folder))
+            }
+            if name == "upgrade", let folder = argument(after: "--snapshot") { await UpgradeTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
+            if name == "cursor", let folder = argument(after: "--snapshot") { CursorTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
+            if name == "first-start", let path = argument(after: "--audio") { await FirstStartTests.timed(model, URL(fileURLWithPath: path)) }
+            if name == "words", let folder = argument(after: "--snapshot") { WordsTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
+            if name == "mail", let folder = argument(after: "--snapshot") { await MailTests.snapshots(model, to: URL(fileURLWithPath: folder)) }
+            if name == "personal", let folder = argument(after: "--snapshot") {
+                await PersonalTests.snapshots(model, to: URL(fileURLWithPath: folder))
+            }
+            return finish()
+        }
+        for section in sections { await section.run(model) }
 
         if let path = argument(after: "--audio") {
             await speechChecks(model, audio: URL(fileURLWithPath: path))
@@ -122,10 +282,92 @@ enum SelfTest {
                 people: argument(after: "--people") ?? "")
         }
 
+        return finish()
+    }
+
+    private static func finish() -> Int32 {
         try? FileManager.default.removeItem(at: Paths.root)
         print(failures == 0 ? "SELFTEST OK" : "SELFTEST FAILED (\(failures))")
         fflush(stdout)
         return failures == 0 ? 0 : 1
+    }
+
+    /// A group of checks that needs nothing from the others: each one also
+    /// runs in a process of its own.
+    struct Section {
+        let name: String
+        let run: @MainActor (AppModel) async -> Void
+    }
+
+    private static func passes(_ name: String, _ passed: Bool, _ detail: String) { check(name, passed, detail) }
+
+    /// In the order the plain self test runs them.
+    static let sections: [Section] = [
+        Section(name: "basics") { _ in basicChecks() },
+        Section(name: "ordinary") { _ in OrdinaryTests.run(passes) },
+        Section(name: "vault") { vaultChecks($0.vault) },
+        Section(name: "store") {
+            storeChecks($0)
+            backupChecks($0)
+        },
+        Section(name: "backups") { await BackupTests.run($0, check: passes) },
+        Section(name: "journal") { journalChecks($0.vault) },
+        Section(name: "sanitize") { _ in sanitizeChecks() },
+        Section(name: "directory") {
+            vocabularyChecks($0)
+            directoryChecks()
+        },
+        Section(name: "voices") {
+            voiceChecks()
+            VoiceTests.run($0, check: passes)
+            await VoiceTests.again($0, check: passes)
+        },
+        Section(name: "live") { await LiveTests.run($0, check: passes) },
+        Section(name: "names") { await NameTests.run($0, check: passes) },
+        Section(name: "calls") {
+            meetingWatchChecks()
+            await CallTests.run($0, check: passes)
+        },
+        Section(name: "learn") { _ in
+            surveyChecks()
+            await minerChecks()
+        },
+        Section(name: "meetings") { meetingChecks($0) },
+        Section(name: "meeting-page") { await MeetingPageTests.run($0, check: passes) },
+        Section(name: "search") { await searchChecks($0) },
+        Section(name: "answers") { await askChecks($0) },
+        Section(name: "combined") { await combinedChecks($0) },
+        Section(name: "people") { await personChecks($0) },
+        Section(name: "todo") { await TodoTests.run($0, check: passes) },
+        Section(name: "safety") { await SafetyTests.run($0, check: passes) },
+        Section(name: "dictation") { await DictationTests.run($0, check: passes) },
+        Section(name: "press") { await PressTests.run($0, check: passes) },
+        Section(name: "recovery") { await RecoveryTests.run($0, check: passes) },
+        Section(name: "only-one") { await OnlyOneTests.run($0, check: passes) },
+        Section(name: "bench") { _ in await Bench.checks(passes) },
+        // One per lane.
+        Section(name: "hearing") { await HearingTests.run($0, check: passes) },
+        Section(name: "cleanup") { await CleanupTests.run($0, check: passes) },
+        Section(name: "cursor") { await CursorTests.run($0, check: passes) },
+        Section(name: "arrival") { await CursorReviewTests.run($0, check: passes) },
+        Section(name: "landing") { await LandingTests.run($0, check: passes) },
+        Section(name: "personal") { await PersonalTests.run($0, check: passes) },
+        Section(name: "first-start") { await FirstStartTests.run($0, check: passes) },
+        Section(name: "words") { await WordsTests.run($0, check: passes) },
+        Section(name: "mail") { await MailTests.run($0, check: passes) },
+        Section(name: "notes") { await NotesTests.run($0, check: passes); NotesModelTests.run($0, check: passes); await NotesReviewTests.run($0, check: passes); await NotesDraftTests.run($0, check: passes) },
+        Section(name: "upgrade") { await UpgradeTests.run($0, check: passes) },
+        Section(name: "sound") { await SoundTests.run($0, check: passes) },
+        Section(name: "captions") { await CaptionTests.run($0, check: passes) },
+        Section(name: "pill") { await PillTests.run($0, check: passes) },
+        Section(name: "edits") { await EditTests.run($0, check: passes) },
+        Section(name: "screens") { await ScreensTests.run($0, check: passes) },
+    ]
+
+    private static func basicChecks() {
+        check("a self test puts no icon into the menu bar", !Main.showsInMenuBar && !NSApp.windows.contains { $0.className.contains("StatusBar") })
+        check("practice mode is only for the copy", !Practice.isOn && !Practice.isPractice("app.sotto.Sotto") && !Practice.isPractice(nil) && Practice.isPractice("app.sotto.practice"))
+        check("music player event codes", MediaPauser.code("spfy") == 0x7370_6679 && MediaPauser.code("Paus") == 0x5061_7573)
     }
 
     // MARK: Encryption
@@ -284,36 +526,36 @@ enum SelfTest {
         check("sanitize rejects a summary",
             Cleaner.sanitize("Ship Friday.", raw: raw + " and then we need to tell the whole team about the plan") == nil)
         check("sanitize drops an echoed dictionary",
-            Cleaner.sanitize("<dictionary>\nZedi\n</dictionary>\nI think we should ship it on Friday.", raw: raw)
+            Cleaner.sanitize("<dictionary>\nKedi\n</dictionary>\nI think we should ship it on Friday.", raw: raw)
                 == "I think we should ship it on Friday.")
     }
 
     // MARK: Dictionary
 
     private static func vocabularyChecks(_ model: AppModel) {
-        let zedi = VocabularyTerm(text: "Zedi", aliases: ["Zeti", "Zeddy"], source: .manual, fixCase: true)
+        let kedi = VocabularyTerm(text: "Kedi", aliases: ["Keti", "Keddy"], source: .manual, fixCase: true)
         let claw = VocabularyTerm(text: "clawdbot", aliases: ["cloud bot"], source: .manual, fixCase: true)
         let plaid = VocabularyTerm(text: "Plaid", aliases: [], source: .manual, fixCase: false)
         let orca = VocabularyTerm(text: "Orca", aliases: [], source: .manual, fixCase: true)
         var off = VocabularyTerm(text: "Railway", aliases: ["rail way"], source: .manual, fixCase: false)
         off.enabled = false
-        let terms = [zedi, claw, plaid, orca, off]
+        let terms = [kedi, claw, plaid, orca, off]
 
         check("dictionary fixes a misheard word",
-            VocabularyText.apply(terms, to: "Push the fix to Zeti, then check zeddy's logs.")
-                == "Push the fix to Zedi, then check Zedi's logs.")
-        check("dictionary fixes casing of non-English words", VocabularyText.apply(terms, to: "open zedi now") == "open Zedi now")
+            VocabularyText.apply(terms, to: "Push the fix to Keti, then check keddy's logs.")
+                == "Push the fix to Kedi, then check Kedi's logs.")
+        check("dictionary fixes casing of non-English words", VocabularyText.apply(terms, to: "open kedi now") == "open Kedi now")
         let worktree = VocabularyTerm(text: "worktree", aliases: ["work tree"], source: .manual, fixCase: true)
         check("dictionary never lowers a capital", VocabularyText.apply([worktree], to: "Worktree first, then a work tree.")
             == "Worktree first, then a worktree.")
-        check("dictionary matches whole words only", VocabularyText.apply(terms, to: "the Zetis stay") == "the Zetis stay")
+        check("dictionary matches whole words only", VocabularyText.apply(terms, to: "the Ketis stay") == "the Ketis stay")
         check("dictionary matches multi-word spellings",
             VocabularyText.apply(terms, to: "restart the Cloud-bot service") == "restart the clawdbot service")
         check("dictionary leaves everyday words alone", VocabularyText.apply(terms, to: "a plaid shirt") == "a plaid shirt")
         check("dictionary skips words that are turned off", VocabularyText.apply(terms, to: "the rail way logs") == "the rail way logs")
 
-        let glossary = VocabularyText.glossary(for: "deploy zedy to staging and check plaid", terms: terms)
-        check("glossary finds misheard and exact terms", glossary.contains("Zedi") && glossary.contains("Plaid"),
+        let glossary = VocabularyText.glossary(for: "deploy kedy to staging and check plaid", terms: terms)
+        check("glossary finds misheard and exact terms", glossary.contains("Kedi") && glossary.contains("Plaid"),
             glossary.joined(separator: ", "))
         check("glossary ignores short look-alikes", !VocabularyText.glossary(for: "this or a that", terms: terms).contains("Orca"))
         let nico = VocabularyTerm(text: "Nico", aliases: [], source: .manual, fixCase: true)
@@ -325,7 +567,7 @@ enum SelfTest {
         let store = model.store
         store.saveTerms(terms)
         let reopened = try? Store(vault: model.vault, url: Paths.database)
-        check("dictionary persists", reopened?.terms.first { $0.id == zedi.id }?.aliases == ["Zeti", "Zeddy"])
+        check("dictionary persists", reopened?.terms.first { $0.id == kedi.id }?.aliases == ["Keti", "Keddy"])
         let bytes = (try? Data(contentsOf: Paths.database)) ?? Data()
         let wal = (try? Data(contentsOf: URL(fileURLWithPath: Paths.database.path + "-wal"))) ?? Data()
         check("dictionary is encrypted on disk",
@@ -346,7 +588,8 @@ enum SelfTest {
         check("a call is offered once it has lasted",
             watch.update(using: ["Zoom"], now: start + 5) == [.callStarted(app: "Zoom")])
         check("a call is offered only once", watch.update(using: ["Zoom"], now: start + 60).isEmpty)
-        check("the end of a call is noticed", watch.update(using: [], now: start + 90) == [.callEnded(app: "Zoom")])
+        _ = watch.update(using: [], now: start + 90)
+        check("the end of a call is noticed", watch.update(using: [], now: start + 90 + CallWatch.gone) == [.callEnded(app: "Zoom")])
         var brief = CallWatch()
         _ = brief.update(using: ["Chrome"], now: start)
         check("a microphone test that stops early is ignored", brief.update(using: [], now: start + 2).isEmpty)
@@ -380,45 +623,45 @@ enum SelfTest {
 
     @MainActor private static func directoryChecks() {
         // A term saved before kinds existed still loads.
-        let old = Data(#"{"id":"a","text":"Zedi","aliases":["Zeti"],"source":"manual","enabled":true,"createdAt":0,"fixCase":true}"#.utf8)
+        let old = Data(#"{"id":"a","text":"Kedi","aliases":["Keti"],"source":"manual","enabled":true,"createdAt":0,"fixCase":true}"#.utf8)
         let term = try? JSONDecoder().decode(VocabularyTerm.self, from: old)
-        check("old directory entries load", term?.text == "Zedi" && term?.kind == .term && term?.aliases == ["Zeti"])
-        var person = VocabularyTerm(text: "Donato", kind: .person, note: "my brother")
-        person.aliases = ["Dinato"]
+        check("old directory entries load", term?.text == "Kedi" && term?.kind == .term && term?.aliases == ["Keti"])
+        var person = VocabularyTerm(text: "Renato", kind: .person, note: "plays the cello")
+        person.aliases = ["Rinato"]
         let again = (try? JSONEncoder().encode(person)).flatMap { try? JSONDecoder().decode(VocabularyTerm.self, from: $0) }
         check("directory kinds round trip", again == person)
 
-        let glossary = VocabularyText.glossary(for: "I called dinato today", terms: [person], describe: true)
-        check("glossary says what a name is", glossary == ["Donato (a person's name)"], "\(glossary)")
+        let glossary = VocabularyText.glossary(for: "I called rinato today", terms: [person], describe: true)
+        check("glossary says what a name is", glossary == ["Renato (a person's name)"], "\(glossary)")
 
         let changes = Corrections.changes(
-            from: "We moved the sync to five tran and Dinato agreed. It was there idea.",
-            to: "We moved the sync to Fivetran and Donato agreed. It was their idea, honestly.",
+            from: "We moved the sync to five tran and Rinato agreed. It was there idea.",
+            to: "We moved the sync to Fivetran and Renato agreed. It was their idea, honestly.",
             isEveryday: English.isEverydayWord)
         check("corrections find the fixed names",
-            changes == [.init(heard: "five tran", wanted: "Fivetran"), .init(heard: "Dinato", wanted: "Donato")],
+            changes == [.init(heard: "five tran", wanted: "Fivetran"), .init(heard: "Rinato", wanted: "Renato")],
             "\(changes)")
         let reworded = Corrections.changes(
             from: "I think we should probably go there tomorrow", to: "Let's go tomorrow",
             isEveryday: English.isEverydayWord)
         check("a reworded sentence teaches nothing", reworded.isEmpty, "\(reworded)")
         let learned = Corrections.terms(for: changes, existing: [person], isEveryday: English.isEverydayWord)
-        let donato = learned.first { $0.text == "Donato" }
+        let renato = learned.first { $0.text == "Renato" }
         let fivetran = learned.first { $0.text == "Fivetran" }
-        check("corrections extend an existing entry", donato?.id == person.id && donato?.aliases == ["Dinato"])
+        check("corrections extend an existing entry", renato?.id == person.id && renato?.aliases == ["Rinato"])
         check("corrections add a new entry", fivetran?.aliases == ["five tran"] && fivetran?.fixCase == true)
-        let fixed = VocabularyText.apply(learned, to: "ask five tran support, said dinato")
-        check("learned corrections are applied", fixed == "ask Fivetran support, said Donato", fixed)
+        let fixed = VocabularyText.apply(learned, to: "ask five tran support, said rinato")
+        check("learned corrections are applied", fixed == "ask Fivetran support, said Renato", fixed)
     }
 
     private static func minerChecks() async {
         var corpus = VocabularyMiner.Corpus()
         corpus.spoken = [
-            "Let's ship the Zedi release today.", "Check Zedi staging before lunch.",
-            "Zedi needs a new onboarding flow.", "Ask about Grafana panels.",
+            "Let's ship the Kedi release today.", "Check Kedi staging before lunch.",
+            "Kedi needs a new onboarding flow.", "Ask about Grafana panels.",
         ]
-        corpus.sotto = ["Push the Zeti build."]
-        corpus.heard = ["push the Zeti build", "the zeti app is slow"]
+        corpus.sotto = ["Push the Keti build."]
+        corpus.heard = ["push the Keti build", "the keti app is slow"]
         corpus.typed = [
             "a": ["seperate the files", "run the DictationController tests"],
             "b": ["seperate this", "DictationController again"],
@@ -431,11 +674,11 @@ enum SelfTest {
         corpus.projectNames = ["tailscale-grafana-bot"]
         let counts = VocabularyMiner.count(corpus)
         let suggestions = await VocabularyMiner.suggest(counts, corpus: corpus, existing: [])
-        let zedi = suggestions.first { $0.text == "Zedi" }
-        check("miner suggests a word said often", zedi?.recommended == true)
-        check("miner learns a misheard spelling", zedi?.aliases.contains { $0.lowercased() == "zeti" } == true,
-            zedi?.aliases.joined(separator: ", ") ?? "none")
-        check("miner does not suggest the mistake itself", !suggestions.contains { $0.key == "zeti" })
+        let kedi = suggestions.first { $0.text == "Kedi" }
+        check("miner suggests a word said often", kedi?.recommended == true)
+        check("miner learns a misheard spelling", kedi?.aliases.contains { $0.lowercased() == "keti" } == true,
+            kedi?.aliases.joined(separator: ", ") ?? "none")
+        check("miner does not suggest the mistake itself", !suggestions.contains { $0.key == "keti" })
         check("miner keeps Wispr Flow dictionary words",
             suggestions.first { $0.key == "clawdbot" }?.aliases == ["Cloudbot"])
         check("miner credits project names", suggestions.first { $0.key == "grafana" }?.inProjects == true)
@@ -444,11 +687,11 @@ enum SelfTest {
             !suggestions.contains { $0.key == "seperate" || $0.key == "dictationcontroller" })
         check("miner counts typed words once per session", !suggestions.contains { $0.key == "frobnicator" })
 
-        let existing = [VocabularyTerm(text: "Zedi", aliases: [], source: .manual, fixCase: true)]
+        let existing = [VocabularyTerm(text: "Kedi", aliases: [], source: .manual, fixCase: true)]
         let again = await VocabularyMiner.suggest(counts, corpus: corpus, existing: existing)
-        let update = again.first { $0.key == "zedi" }
+        let update = again.first { $0.key == "kedi" }
         check("miner offers new spellings for existing words",
-            update?.existingID == existing[0].id && update?.aliases.contains { $0.lowercased() == "zeti" } == true)
+            update?.existingID == existing[0].id && update?.aliases.contains { $0.lowercased() == "keti" } == true)
     }
 
     // MARK: Meetings
@@ -728,7 +971,7 @@ enum SelfTest {
 
     // MARK: Models
 
-    private static func loadAudio(_ url: URL) throws -> [Float] {
+    static func loadAudio(_ url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
         let source = file.processingFormat
         guard let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: AVAudioFrameCount(file.length)) else {
@@ -784,6 +1027,21 @@ enum SelfTest {
         print("transcript: \(text)")
         check("speech model transcribes", text.wordCount >= 3,
             "\(String(format: "%.2f", elapsed)) s for \(String(format: "%.1f", seconds)) s of audio")
+
+        // Going over to the other speech model and back, while this one works.
+        if Transcriber.Model.allCases.allSatisfy(\.isDownloaded) {
+            let wasOn = model.settings.isOn(.ultraModel)
+            for isOn in [!wasOn, wasOn] {
+                model.settings.setOn(.ultraModel, isOn)
+                let change = Task { await model.changeSpeechModel() }
+                let during = (try? await model.transcriber.transcribe(samples)) ?? ""
+                await change.value
+                let after = (try? await model.transcriber.transcribe(samples)) ?? ""
+                let name = await model.transcriber.modelName
+                check("the speech model changes without a break", during.wordCount >= 3 && after.wordCount >= 3
+                    && name == (isOn ? Transcriber.Model.ultra : .v3).rawValue, name)
+            }
+        }
 
         // Simulate a crash: a row stuck in "recording" with audio in its journal.
         let id = UUID().uuidString
@@ -900,7 +1158,7 @@ enum SelfTest {
     private static func snapshots(_ model: AppModel, to folder: URL) async {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         model.store.saveTerms([
-            VocabularyTerm(text: "Zedi", aliases: ["Zeti", "Zeddy"], source: .wisprFlow, fixCase: true),
+            VocabularyTerm(text: "Kedi", aliases: ["Keti", "Keddy"], source: .wisprFlow, fixCase: true),
             VocabularyTerm(text: "SimpleFIN", aliases: ["simple fin"], source: .wisprFlow, fixCase: true),
             VocabularyTerm(text: "clawdbot", aliases: ["Cloudbot", "Claude bot"], source: .wisprFlow, fixCase: true),
             VocabularyTerm(text: "Proxmox", aliases: [], source: .conversations, fixCase: true),
@@ -916,10 +1174,10 @@ enum SelfTest {
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         var corpus = VocabularyMiner.Corpus()
-        corpus.spoken = Array(repeating: "Ship the Zedi build, then check Grafana and Proxmox.", count: 4)
-        corpus.heard = ["ship the Zeti build"]
+        corpus.spoken = Array(repeating: "Ship the Kedi build, then check Grafana and Proxmox.", count: 4)
+        corpus.heard = ["ship the Keti build"]
         corpus.wisprDictionary = [("clawdbot", ["Cloudbot"])]
-        corpus.projectNames = ["tailscale-grafana-bot", "homelab-infra"]
+        corpus.projectNames = ["tailscale-grafana-bot", "greenhouse-infra"]
         corpus.typed = ["s": ["Tailscale notes", "homelab notes"], "t": ["homelab again", "Tailscale"], "u": ["homelab"]]
         let suggestions = await VocabularyMiner.suggest(VocabularyMiner.count(corpus), corpus: corpus, existing: model.store.terms)
         let sheet = LearnSheet(reviewing: suggestions, notes: ["Wispr Flow: 4 dictations, 1 dictionary word", "Projects: 2 folders"])
@@ -934,7 +1192,7 @@ enum SelfTest {
         model.watcher.preview(.init(kind: .call(app: "Zoom"), title: "Weekly sync", people: ["Chris", "Dana"]))
         render(AnyView(MeetingPromptView(watcher: model.watcher)), size: NSSize(width: 380, height: 132),
             to: folder.appendingPathComponent("prompt.png"))
-        model.watcher.dismiss()
+        model.watcher.preview(nil)
         var fivetran = MacSurvey.Software(key: "fivetran", name: "Fivetran")
         fivetran.isApp = true
         fivetran.said = 12
@@ -985,8 +1243,13 @@ enum SelfTest {
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         window.setContentSize(size)
+        // macOS moves a window with a title bar back onto the screen, and stops
+        // drawing one that is off it. So it is there, but nobody sees or hits it.
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
         window.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
+        check("a test window cannot be seen", window.alphaValue == 0 && window.ignoresMouseEvents)
         return window
     }
 
@@ -999,6 +1262,9 @@ enum SelfTest {
     /// Transcribes the test audio with and without listening for `words`.
     private static func boostChecks(_ model: AppModel, audio url: URL, words: [String]) async {
         guard model.models.speech == .ready, let samples = try? loadAudio(url) else { return }
+        // This is 3.0's way, which is still there behind the switch.
+        model.settings.setOn(.names, false)
+        defer { model.settings.setOn(.names, true) }
         let plain = (try? await model.transcriber.transcribe(samples)) ?? ""
         var started = Date()
         await model.loadBoostModel()
@@ -1009,7 +1275,10 @@ enum SelfTest {
         let count = (try? await model.transcriber.setVocabulary(terms)) ?? 0
         check("word listening takes the dictionary", count == terms.count)
         started = Date()
-        let boosted = (try? await model.transcriber.transcribe(samples)) ?? ""
+        let heard = try? await model.transcriber.hear(samples)
+        let boosted = heard?.text ?? ""
+        check("a swap by sound leaves what was heard alone", heard?.original == plain && (heard?.swaps.isEmpty == false) == (boosted != plain),
+            "\(heard?.swaps.count ?? 0) swaps")
         print("plain:   \(plain)\nboosted: \(boosted)  (\(String(format: "%.2f", Date().timeIntervalSince(started))) s)")
         let before = words.filter { plain.localizedCaseInsensitiveContains($0) }
         let after = words.filter { boosted.localizedCaseInsensitiveContains($0) }
@@ -1032,7 +1301,7 @@ enum SelfTest {
             for raw in custom.split(separator: "|").map(String.init) {
                 for style in AppSettings.CleanupStyle.allCases {
                     let started = Date()
-                    let cleaned = (try? await model.cleaner.clean(raw, style: style)) ?? "(rejected)"
+                    let cleaned = (try? await model.cleaner.clean(CleanupRequest(text: raw, style: style)).get()) ?? "(rejected)"
                     print("\(style.rawValue) (\(String(format: "%.1f", Date().timeIntervalSince(started))) s, \(raw.wordCount) to \(cleaned.wordCount) words):\n\(cleaned)\n")
                 }
             }
@@ -1046,34 +1315,50 @@ enum SelfTest {
             "hey sarah just wanted to say thanks for yesterday it really helped a lot talk soon",
         ]
         let terms = [
-            VocabularyTerm(text: "Zedi", aliases: ["Zeti"], source: .manual, fixCase: true),
+            VocabularyTerm(text: "Kedi", aliases: ["Keti"], source: .manual, fixCase: true),
             VocabularyTerm(text: "clawdbot", aliases: [], source: .manual, fixCase: true),
             VocabularyTerm(text: "SimpleFIN", aliases: [], source: .manual, fixCase: true),
             VocabularyTerm(text: "Grafana", aliases: [], source: .manual, fixCase: true),
             VocabularyTerm(text: "Nico", aliases: [], source: .manual, fixCase: true),
         ]
         let dictated = [
-            "um so push the latest zeti build and then ask claude but to review the simple fin sync",
+            "um so push the latest keti build and then ask claude but to review the simple fin sync",
             "can you check the graphana bot logs before lunch",
             "that is really nice see you at lunch",
         ]
         for raw in dictated {
             let fixed = VocabularyText.apply(terms, to: raw)
             let glossary = VocabularyText.glossary(for: fixed, terms: terms, isEveryday: English.isEverydayWord)
-            let cleaned = (try? await model.cleaner.clean(fixed, glossary: glossary)) ?? "(rejected)"
+            let cleaned = (try? await model.cleaner.clean(CleanupRequest(text: fixed, glossary: glossary)).get()) ?? "(rejected)"
             print("raw:      \(raw)\nglossary: \(glossary.joined(separator: ", "))\nclean:    \(cleaned)")
             check("polish with dictionary adds no unspoken terms", !(glossary.isEmpty && cleaned.contains("Nico")))
         }
 
+        // Escape while the model writes: nothing half done comes back, and it is free again.
+        let long = """
+            um so the first thing is the greenhouse roof which needs new panes on the north side and then uh the gutters \
+            because they leak when it rains hard and after that we should look at the watering plan for the tomatoes \
+            since nobody knows who does it on sundays also the shed door is stuck again i think the hinge is bent so \
+            maybe ask the neighbor for his tools and then there is the market stall in may where we need a price list \
+            and someone who can drive the van and finally the seed order has to go out before the end of the month
+            """
+        let writing = Task { await model.cleaner.clean(CleanupRequest(text: long)) }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        writing.cancel()
+        started = Date()
+        let stopped = await writing.value
+        let took = Date().timeIntervalSince(started)
+        check("a stopped cleanup ends at once and says so", stopped == .failure(.stopped) && took < 1, "\(String(format: "%.2f", took)) s")
+
         for raw in samples {
             started = Date()
             do {
-                let cleaned = try await model.cleaner.clean(raw)
+                let cleaned = try await model.cleaner.clean(CleanupRequest(text: raw)).get()
                 print("raw:   \(raw)\nclean: \(cleaned)")
                 check("polish returns an edit", !cleaned.isEmpty, "\(String(format: "%.2f", Date().timeIntervalSince(started))) s")
             } catch {
                 print("raw:   \(raw)")
-                check("polish returns an edit", false, error.localizedDescription)
+                check("polish returns an edit", false, "\(error)")
             }
         }
     }

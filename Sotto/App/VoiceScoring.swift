@@ -99,7 +99,8 @@ extension VoiceEvaluation {
                 let new = cache(entry, file + ".heard")
                 let before = cache(entry, file + ".source")
                 let needsOld = Situation.all.contains { $0.call == file } && !FileManager.default.fileExists(atPath: before.path)
-                guard needsOld || !FileManager.default.fileExists(atPath: new.path) else { continue }
+                let hasWords = FileManager.default.fileExists(atPath: wordsFile(entry, file).path)
+                guard needsOld || !hasWords || !FileManager.default.fileExists(atPath: new.path) else { continue }
                 do {
                     let samples = try audio(folder(entry).appendingPathComponent(file + ".wav"))
                     let chunks = try await heard(entry, file, samples: samples, model: model)
@@ -265,7 +266,7 @@ extension VoiceEvaluation {
         say("owner known from dictations: \(owners.values.filter { $0.profile != nil }.count) of \(all.count) meetings")
 
         let missing = all.flatMap { entry in
-            Set(Situation.all.flatMap(\.files)).flatMap { ["\($0).words", "\($0).heard"] }.map { cache(entry, $0) }
+            Set(Situation.all.flatMap(\.files)).flatMap { [wordsFile(entry, $0), cache(entry, $0 + ".heard")] }
                 + Set(Situation.all.flatMap { [$0.call, $0.learnCall].compactMap { $0 } }).map { cache(entry, $0 + ".source") }
         }.filter { !FileManager.default.fileExists(atPath: $0.path) }
         guard missing.isEmpty else {
@@ -328,7 +329,7 @@ extension VoiceEvaluation {
                 let reference = try? words(entry)
             else { continue }
             for track in [MeetingSegment.Track.mic, .system] {
-                guard let file = situation.file(track, first: isFirst(entry, in: all)), let chunks = load([HeardChunk].self, root.appendingPathComponent("cache/\(entry.id)/\(file).words.json"))
+                guard let file = situation.file(track, first: isFirst(entry, in: all)), let chunks = load([HeardChunk].self, wordsFile(entry, file))
                 else { continue }
                 for (segment, times) in segments(chunks, meeting: id, track: track) {
                     store.addSegment(segment)

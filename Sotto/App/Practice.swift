@@ -60,6 +60,7 @@ enum Practice {
         if !has("--empty") { PracticeData.fill(model) }
         // As at the first launch of 0.3.0, into the folder of this run.
         model.backups.keepOlderHistory()
+        if !has("--empty") { try? BackupService.keepBefore4(model.store.databasePath, settings) }
         model.models.boost = .ready
         model.models.boostedTerms = model.store.terms.count
         if !has("--no-model"), modelFolder(settings.polishModelID) != nil { Task { await model.loadPolishModel() } }
@@ -99,7 +100,9 @@ enum PracticeData {
         voices(store)
         PracticeMeeting.addShed(to: model)
         longNames(store)
+        NotesTests.addShowcase(model)
         dictations(store)
+        screens(model)
         store.saveTerms([
             PracticeMeeting.priya,
             VocabularyTerm(text: "Marek", kind: .person),
@@ -108,8 +111,36 @@ enum PracticeData {
             VocabularyTerm(text: "Seedbook", kind: .software),
             VocabularyTerm(text: "pergola", kind: .term),
         ])
+        // Words corrected where they were dictated: two to decide on, one learned.
+        _ = store.note([.init(heard: "harberline", wanted: "Harborline")], isEveryday: English.isEverydayWord)
+        _ = store.note([.init(heard: "harberline", wanted: "Harborline"),
+            .init(heard: "Ilsa Brandt", wanted: "Ilse Brandt"), .init(heard: "brindlo", wanted: "Brindlow")], isEveryday: English.isEverydayWord)
         // Their dates were set afterwards: in order, like after a launch.
         try? store.reload()
+        personal(store)
+        todos(store)
+    }
+
+    /// Something late, something for today, more than fits on Home, a few maybes and some old ones.
+    private static func todos(_ store: Store) {
+        func day(_ ahead: Double) -> String { Date().addingTimeInterval(ahead * 86_400).formatted(.dateTime.month(.wide).day().locale(Locale(identifier: "en_US"))) }
+        func hold(_ id: String, _ title: String, daysAgo: Double, _ tasks: [String], said: [String] = []) {
+            add(
+                store, id, title: title, daysAgo: daysAgo, names: ["s1": "Priya", "s2": "Marek"], people: ["Priya", "Marek"],
+                lines: tasks.flatMap { [("me", "I will \($0)."), ("s1", "Good, thank you.")] } + said.map { ("me", $0) }
+            ) { $0.notes = "## Summary\nWhat is left before spring.\n\n## Action items\n" + tasks.map { "- Me: \($0)" }.joined(separator: "\n") }
+        }
+        hold("practice-todo-late", "Spring opening", daysAgo: 12, ["send the floor plan to Harborline by \(day(-5))", "pay the deposit for the tent by \(day(-1))"])
+        hold("practice-todo-now", "Crane inspection", daysAgo: 2, [
+            "book the ferry for the crew by \(day(0))", "sign the insurance papers by \(day(3))", "order the slate for the greenhouse roof",
+            "write to the harbor office about the crane, the two parking spaces next to it and the key for the gate that nobody has seen since October",
+        ], said: ["I'll call the electrician about the loading dock.", "I will clean the seed trays on the north side."])
+        hold("practice-todo-old", "Autumn review", daysAgo: 44, ["repair the lock on the tool shed", "return the borrowed ladder to Marek"])
+        store.setTodoStart(Date().addingTimeInterval(-20 * 86_400))
+        store.saveTodos([
+            Todo(id: "practice-todo-typed", source: .added, text: "Call Ana about the van", at: Date().addingTimeInterval(-3_600)),
+            Todo(id: "practice-todo-tomorrow", source: .added, text: "Print the price list", at: Date().addingTimeInterval(-7_200), day: TodoDay.key(Date().addingTimeInterval(86_400))),
+        ])
     }
 
     private static func add(
@@ -195,6 +226,46 @@ enum PracticeData {
                 - Bo: nothing
                 """
         }
+    }
+
+    /// Uses, suggestions, snippets and the two texts about the owner.
+    private static func personal(_ store: Store) {
+        let personal = store.personal
+        for (index, term) in store.terms.enumerated() where index % 3 != 2 {
+            var use = WordUse()
+            for day in 0...(index % 4) { use.add(at: Date().addingTimeInterval(-Double(day * 5 + index) * 86_400)) }
+            personal.setUse(use, of: term.id)
+        }
+        if var term = store.terms.first(where: { $0.text == "Harborline" }) {
+            term.pinned = true
+            store.saveTerms([term])
+        }
+        if let term = store.terms.first(where: { $0.text == "pergola" }) {
+            personal.setUse(WordUse(said: 2, swapped: 2, undone: 2, last: Date(), stopped: true), of: term.id)
+        }
+        let heater = VocabularyTerm(text: "Quillon", source: .sotto, fixCase: true)
+        store.saveTerms([heater])
+        personal.propose([
+            Proposal(kind: .word, text: "Tresorit", from: "Said 4 times in Sotto, typed in 2 Claude Code sessions", source: .sotto, score: 20),
+            Proposal(kind: .spelling, text: "Harborline", aliases: ["Harberlyn"], from: "Said twice in Sotto", source: .sotto, score: 14),
+            Proposal(kind: .word, text: "Featherstonehaugh", aliases: ["Fanshaw", "feather stone hall"], from: "Said 3 times in Sotto", source: .sotto, score: 12),
+            Proposal(kind: .spelling, text: "Marek", aliases: ["Merrick"], from: "How Sotto heard it lately", score: 9),
+            Proposal(kind: .snippet, text: "Please move the seed trays to the north side of the greenhouse before the frost comes back tonight.", from: "Dictated 3 times nearly the same", score: 3),
+            Proposal(kind: .writing, text: "No exclamation marks.", from: "You changed this 3 times", score: 3),
+            Proposal(kind: .working, text: "Harborline is the client with the crane.", from: "From your last dictations", score: 1),
+            Proposal(kind: .word, text: "Quillon", from: "Said 5 times in Sotto", source: .sotto, addedID: heater.id, score: 25),
+        ])
+        personal.save([
+            Snippet(phrase: "my work address", text: "Harbor Lane 4\nPier 2\n1000 Port"),
+            Snippet(phrase: "standup template", text: "Yesterday:\nToday:\nBlocked:"),
+            Snippet(phrase: "review this diff", text: "Review the change below. Name real problems only, with file and line.\n\n{clipboard}"),
+        ])
+        personal.setAbout(.writing, "Short sentences.\nNo greeting in chat messages.")
+        personal.setAbout(.working, "The greenhouse roof: Dana Lopez builds it, Marek orders the glass.\nHarborline is the client with the crane.")
+        // A project to choose in the menu bar, without a single file.
+        let git = Paths.root.appendingPathComponent("projects/greenhouse/.git", isDirectory: true)
+        try? FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+        try? "ref: refs/heads/main\n".write(to: git.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
     }
 
     private static func dictations(_ store: Store) {

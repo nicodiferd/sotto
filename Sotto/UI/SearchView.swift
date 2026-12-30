@@ -107,7 +107,10 @@ struct SearchView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if isLooking {
+            if isLooking, answer == nil, index.isReady, results.hits.isEmpty, results.typed == text {
+                // Nothing found: one message across the window, not half of it empty.
+                noMatches
+            } else if isLooking {
                 HSplitView {
                     list
                         .frame(minWidth: 260, idealWidth: 340, maxWidth: 380, maxHeight: .infinity)
@@ -116,10 +119,9 @@ struct SearchView: View {
                 }
             } else {
                 ContentUnavailableView(
-                    "Search every word",
+                    "Search everything",
                     systemImage: "magnifyingglass",
-                    description: Text(
-                        "Type words in any order, or put them in quotation marks to find them together, exactly as said.\n\nOr type a question about your meetings and press Return: \u{201C}What did we decide about the budget last week?\u{201D}"))
+                    description: Text("Use quotes for an exact phrase. Or ask a question about your meetings and press Return."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -154,14 +156,14 @@ struct SearchView: View {
     // MARK: Field and filters
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                TextField("Search everything you have said", text: $navigation.searchText)
+                TextField("Search or ask", text: $navigation.searchText)
                     .textFieldStyle(.plain)
-                    .font(.title3)
+                    .font(.body)
                     .focused($typing)
                     .accessibilityLabel("Search everything")
                     .accessibilityHint("Up and down arrows move through the results. Return asks your meetings.")
@@ -198,48 +200,40 @@ struct SearchView: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    Button("Ask", action: ask)
-                        .disabled(!hasWords || answer?.isRunning == true)
-                        .help("Answer this from your meetings (Return)")
-                        .accessibilityHint("Writes a short answer from your meetings, with the lines it rests on")
                 }
+                // Always there, so the field does not change its shape with the first letter.
+                Button("Ask", action: ask)
+                    .disabled(!hasWords || answer?.isRunning == true)
+                    .help("Answer this from your meetings (Return)")
+                    .accessibilityHint("Writes a short answer from your meetings, with the lines it rests on")
             }
-            .padding(.horizontal, 10)
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
             .padding(.vertical, 8)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.fieldRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.fieldRadius, style: .continuous)
                     .strokeBorder(typing ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.separator), lineWidth: 1))
 
-            // Next to each other where there is room, else one below the other:
-            // the filters never make the window wider.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    kindFilter
-                    Spacer(minLength: 0)
-                    personFilter
-                    dateFilter
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    kindFilter
-                    HStack(spacing: 12) {
-                        personFilter
-                        dateFilter
-                        Spacer(minLength: 0)
-                    }
-                }
-            }
-            if navigation.searchDates.when == .between {
-                HStack(spacing: 12) {
-                    Spacer()
+            // One layout at every width: the filters never make the window wider.
+            kindFilter
+            HStack(spacing: 8) {
+                personFilter
+                dateFilter
+                if navigation.searchDates.when == .between {
                     DatePicker("From", selection: $navigation.searchDates.from, in: ...navigation.searchDates.to, displayedComponents: .date)
+                        .labelsHidden()
+                        .accessibilityLabel("From")
+                    Text("to").foregroundStyle(Theme.quiet)
                     DatePicker("To", selection: $navigation.searchDates.to, in: navigation.searchDates.from..., displayedComponents: .date)
+                        .labelsHidden()
+                        .accessibilityLabel("To")
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 
     private var kindFilter: some View {
@@ -254,21 +248,19 @@ struct SearchView: View {
     }
 
     private var personFilter: some View {
-        HStack(spacing: 8) {
-            Text("Said by").accessibilityHidden(true)
-            Picker("Said by", selection: $navigation.searchPerson) {
-                Text("Anyone").tag(String?.none)
-                if !people.isEmpty { Divider() }
-                ForEach(people) { Text($0.name).tag(String?.some($0.id)) }
-                // Still listed until the people are loaded.
-                if let person = navigation.searchPerson, !people.contains(where: { $0.id == person }) {
-                    Text(person.capitalized).tag(String?.some(person))
-                }
+        Picker("Said by", selection: $navigation.searchPerson) {
+            Text("Said by anyone").tag(String?.none)
+            if !people.isEmpty { Divider() }
+            ForEach(people) { Text($0.name).tag(String?.some($0.id)) }
+            // Still listed until the people are loaded.
+            if let person = navigation.searchPerson, !people.contains(where: { $0.id == person }) {
+                Text(person.capitalized).tag(String?.some(person))
             }
-            .labelsHidden()
-            // A menu is as wide as its longest name, and there are long names.
-            .frame(width: 170)
         }
+        .labelsHidden()
+        // A menu is as wide as its longest name, and there are long names.
+        .frame(width: 150, alignment: .leading)
+        .accessibilityLabel("Said by")
     }
 
     private var dateFilter: some View {
@@ -295,6 +287,8 @@ struct SearchView: View {
             case .dictation: return store.item(hit.itemID) != nil
             case .meeting: return store.meeting(hit.itemID) != nil
             case .entry: return store.terms.contains { $0.id == hit.itemID }
+            case .quickNote: return store.quickNoteList.contains { $0.id == hit.itemID }
+            case .todo: return store.todos.contains { $0.id == hit.itemID }
             }
         }
     }
@@ -337,31 +331,31 @@ struct SearchView: View {
 
     // MARK: Results
 
+    private var noMatches: some View {
+        ContentUnavailableView {
+            Label("No matches", systemImage: "magnifyingglass")
+        } description: {
+            Text(
+                filter.isEmpty
+                    ? "Nothing has all of these words."
+                    : "Nothing has all of these words with these filters.")
+        } actions: {
+            if hasWords { Button("Ask Your Meetings", action: ask) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     @ViewBuilder private var list: some View {
         if let answer {
             AnswerList(answer: answer, askAgain: ask)
         } else if !index.isReady {
             VStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Reading your words").foregroundStyle(.secondary)
+                Text("Loading").foregroundStyle(Theme.quiet)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if results.hits.isEmpty {
-            if results.typed == text {
-                ContentUnavailableView {
-                    Label("No matches", systemImage: "magnifyingglass")
-                } description: {
-                    Text(
-                        filter.isEmpty
-                            ? "Nothing you have said or saved has all of these words."
-                            : "Nothing has all of these words with the filters above.")
-                } actions: {
-                    if hasWords { Button("Ask Your Meetings", action: ask) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Color.clear
-            }
+            if results.typed == text { noMatches } else { Color.clear }
         } else {
             let exact = results.hits.filter { !$0.near }
             let near = results.hits.filter(\.near)
@@ -461,31 +455,35 @@ struct ResultRow: View {
     let hit: SearchHit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: symbol)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 PersonName(hit: hit, text: who).fontWeight(.semibold)
                 if let guess = hit.guess { Text("maybe \(guess)") }
-                Spacer(minLength: 8)
-                Text(hit.date, format: .dateTime.month(.abbreviated).day().year())
+                Spacer(minLength: 0)
+                Text(shortDate(hit.date))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
             .font(.caption)
             .lineLimit(1)
             Text(hit.highlighted)
                 .lineLimit(3)
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(place).lineLimit(1)
-                    if hit.source == .meeting, let with = hit.highlightedWith { Text(with).lineLimit(2) }
+            let with = hit.source == .meeting ? hit.highlightedWith : nil
+            if place != nil || with != nil || hit.remark != nil {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let place { Text(place).lineLimit(1) }
+                        if let with { Text(with).lineLimit(2) }
+                    }
+                    Spacer(minLength: 0)
+                    if let remark = hit.remark { Badge(text: remark, color: .secondary) }
                 }
-                Spacer(minLength: 8)
-                if let remark = hit.remark { Badge(text: remark, color: .secondary) }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
@@ -496,6 +494,8 @@ struct ResultRow: View {
         switch (hit.source, hit.field) {
         case (.dictation, _): return "text.quote"
         case (.entry, _): return "person.text.rectangle"
+        case (.quickNote, _): return "square.and.pencil"
+        case (.todo, _): return "checklist"
         case (.meeting, .note): return "note.text"
         case (.meeting, _): return "person.2.wave.2"
         }
@@ -503,7 +503,7 @@ struct ResultRow: View {
 
     private var who: AttributedString {
         switch hit.field {
-        case .title: return AttributedString("Meeting title")
+        case .title: return AttributedString("Meeting")
         case .people: return AttributedString("People on the call")
         case .note: return AttributedString("Notes")
         case .entry, .aliases, .about: return hit.highlightedTitle
@@ -511,17 +511,23 @@ struct ResultRow: View {
         }
     }
 
-    private var place: AttributedString {
+    /// Where it is from. Nothing for a title, which is the line above itself.
+    private var place: AttributedString? {
         switch hit.source {
         case .dictation:
             return hit.title.isEmpty ? AttributedString("Dictation") : AttributedString("Dictation in ") + hit.highlightedTitle
         case .meeting:
-            return hit.field == .spoken
+            if hit.field == .title { return nil }
+            return hit.field == .spoken || hit.field == .original
                 ? AttributedString("\(formatClock(hit.start)) in ") + hit.highlightedTitle : hit.highlightedTitle
         case .entry:
             // A word that only names the kind of entry: "person".
             if let kind = hit.with { return AttributedString(kind, marking: hit.withHighlights) + AttributedString(" in the Directory") }
             return AttributedString(hit.field == .aliases ? "Directory, misheard as" : "Directory")
+        case .quickNote:
+            return AttributedString("Quick note")
+        case .todo:
+            return AttributedString("To do")
         }
     }
 }

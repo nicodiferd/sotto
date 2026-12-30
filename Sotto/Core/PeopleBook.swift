@@ -96,6 +96,8 @@ struct DoneTask: Codable, Hashable {
     /// offer to Bram" is not "send the offer to Marek". When in doubt it is
     /// another one and shows as open: a tick nobody gave is worse.
     func matches(_ other: String) -> Bool {
+        // "By Friday (Jan 9)" is "by Friday": the notes work the date out themselves.
+        let (text, other) = (Self.undated(text), Self.undated(other))
         if text == other { return true }
         guard AskNumbers.values(in: text) == AskNumbers.values(in: other) else { return false }
         let (mine, theirs) = (Self.words(text), Self.words(other))
@@ -105,6 +107,10 @@ struct DoneTask: Codable, Hashable {
         // "Order the paint remover" is not "order the paint", but "again" and a
         // weekday change nothing.
         return many.allSatisfy { word in Self.harmless.contains(word) || few.contains { AskCheck.alike(word, $0) } }
+    }
+
+    private static func undated(_ text: String) -> String {
+        text.replacingOccurrences(of: #" \((Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}\)"#, with: "", options: .regularExpression)
     }
 
     private static func words(_ text: String) -> [String] {

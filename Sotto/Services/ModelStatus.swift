@@ -21,6 +21,10 @@ enum ModelState: Equatable {
 @MainActor
 final class ModelStatus: ObservableObject {
     @Published var speech: ModelState = .notDownloaded
+    /// The better speech model on its way, while the present one goes on working.
+    @Published var nextSpeech: ModelState = .notDownloaded
+    /// What is in use, in words.
+    @Published var speechName = "Parakeet v3"
     @Published var polish: ModelState = .notDownloaded
     /// The keyword listening model used for dictionary words.
     @Published var boost: ModelState = .notDownloaded
@@ -33,6 +37,8 @@ final class ModelStatus: ObservableObject {
 final class Permissions: ObservableObject {
     @Published private(set) var microphone: AVAuthorizationStatus = .notDetermined
     @Published private(set) var accessibility = false
+    /// macOS 27.3 and later: allowed, but only in the apps the owner picked.
+    @Published private(set) var isLimitedToChosenApps = false
     private var timer: Timer?
 
     init() {
@@ -56,6 +62,8 @@ final class Permissions: ObservableObject {
         if mic != microphone { microphone = mic }
         let trusted = AXIsProcessTrusted()
         if trusted != accessibility { accessibility = trusted }
+        let isLimited = Keys.access == .chosenApps
+        if isLimited != isLimitedToChosenApps { isLimitedToChosenApps = isLimited }
     }
 
     func requestMicrophone() async -> Bool {

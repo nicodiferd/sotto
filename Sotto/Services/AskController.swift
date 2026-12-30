@@ -65,6 +65,9 @@ final class AskController: ObservableObject {
     private var task: Task<Void, Never>?
     private var watch: AnyCancellable?
 
+    /// Tasks of the notes that are only a maybe, as `TodoList` knows them.
+    var doubts: () async -> [String: Set<String>] = { [:] }
+
     init(store: Store, models: ModelStatus, settings: AppSettings, model: any AnswerModel, dictation: DictationController) {
         self.store = store
         self.models = models
@@ -129,7 +132,7 @@ final class AskController: ObservableObject {
         let known = await store.index.known(words)
         let question = MeetingQuestion(
             text, people: people, now: now, isEveryday: English.isEverydayWord, isOrdinary: English.isOrdinary, isKnown: known.contains)
-        let evidence = await store.index.evidence(for: question, base: filter)
+        let evidence = await store.index.evidence(for: question, base: filter, doubts: await doubts())
         change(id) {
             $0.closest = evidence.closest
             $0.understood = Self.understood(question, isTimeDropped: evidence.isTimeDropped)
@@ -143,7 +146,7 @@ final class AskController: ObservableObject {
 
         for _ in 0..<200 {
             // Dictation goes first: wait for it, and start over when it cuts in.
-            while dictation.phase.isBusy, !Task.isCancelled {
+            while dictation.isBusy, !Task.isCancelled {
                 change(id) { $0.phase = .waiting }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }

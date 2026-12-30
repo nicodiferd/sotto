@@ -1,7 +1,23 @@
 import Charts
 import SwiftUI
 
+/// Home as it is with the switch on, or as 3.0 had it.
 struct HomeView: View {
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        if !settings.isOn(.newHome) {
+            HomeClassic()
+        } else if settings.isOn(.quietHome) {
+            HomeQuiet()
+        } else {
+            HomeNow()
+        }
+    }
+}
+
+/// Home as in 3.0.
+struct HomeClassic: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var settings: AppSettings
@@ -15,6 +31,14 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
                 header
                 if store.unreadableCount > 0 { unreadableWarning }
+                if store.copyProblem != nil { copyWarning }
+                if AppModel.shared.backups.hasNoCopyFromBefore4, !settings[.knowsOfNoCopy] {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(Store.neverCopied).foregroundStyle(Theme.quiet)
+                        Spacer(minLength: 8)
+                        Button("OK") { settings[.knowsOfNoCopy] = true }
+                    }
+                }
                 setup
                 stats
                 activity
@@ -49,6 +73,20 @@ struct HomeView: View {
         }
     }
 
+    private var copyWarning: some View {
+        Card {
+            HStack(alignment: .firstTextBaseline) {
+                Label(
+                    Store.noCopy,
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .foregroundStyle(Theme.warning)
+                Spacer(minLength: 8)
+                Button("Try Again") { store.finishUpgrade() }
+            }
+        }
+    }
+
     private var unreadableWarning: some View {
         Card {
             Label(
@@ -59,119 +97,12 @@ struct HomeView: View {
         }
     }
 
-    // MARK: Setup checklist
+    // MARK: Setup
 
     private var setup: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle("Setup")
-            Card {
-                VStack(spacing: 12) {
-                    microphoneRow
-                    Divider()
-                    accessibilityRow
-                    Divider()
-                    modelRow(
-                        title: "Speech model",
-                        detail: "Parakeet TDT 0.6b v3, about 0.5 GB, runs on this Mac",
-                        state: models.speech,
-                        actionTitle: "Retry"
-                    ) {
-                        Task { await model.loadSpeechModel() }
-                    }
-                    Divider()
-                    modelRow(
-                        title: "Polish model",
-                        detail: polishDetail,
-                        state: settings.cleanupEnabled ? models.polish : .notDownloaded,
-                        actionTitle: settings.cleanupEnabled ? "Download" : "Turn on"
-                    ) {
-                        if settings.cleanupEnabled {
-                            Task { await model.loadPolishModel() }
-                        } else {
-                            navigation.tab = .settings
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var polishDetail: String {
-        guard settings.cleanupEnabled else { return "Cleanup is off. Dictations are delivered as transcribed." }
-        let title = AppSettings.polishModels.first { $0.id == settings.polishModelID }?.title ?? settings.polishModelID
-        return "\(title). Fixes grammar and punctuation on this Mac."
-    }
-
-    private var microphoneRow: some View {
-        let granted = permissions.microphone == .authorized
-        return SetupRow(
-            title: "Microphone",
-            detail: granted ? "Sotto only listens while you dictate." : "Needed to hear you. Audio never leaves this Mac.",
-            status: granted ? .ok : .action
-        ) {
-            if !granted {
-                Button(permissions.microphone == .notDetermined ? "Allow" : "Open Settings") {
-                    if permissions.microphone == .notDetermined {
-                        Task { _ = await permissions.requestMicrophone() }
-                    } else {
-                        OutputService.openMicrophoneSettings()
-                    }
-                }
-            }
-        }
-    }
-
-    private var accessibilityRow: some View {
-        let granted = permissions.accessibility
-        let wanted = settings.autoPaste
-        return SetupRow(
-            title: "Paste at the cursor",
-            detail: !wanted
-                ? "Auto-paste is off. Text is copied to the clipboard only."
-                : granted
-                    ? "Finished text is pasted into the app you are using."
-                    : "Needs Accessibility access. Without it, text is only copied.",
-            status: !wanted ? .off : granted ? .ok : .action
-        ) {
-            if wanted && !granted {
-                Button("Allow") { OutputService.requestAccessibility() }
-            }
-        }
-    }
-
-    private func modelRow(
-        title: String, detail: String, state: ModelState, actionTitle: String, action: @escaping () -> Void
-    ) -> some View {
-        var status: SetupRow<AnyView>.Status = .action
-        var text = detail
-        var progress: Double?
-        var showButton = false
-        switch state {
-        case .ready: status = .ok
-        case .notDownloaded:
-            status = title == "Polish model" && !settings.cleanupEnabled ? .off : .action
-            showButton = true
-        case .downloading(let fraction):
-            status = .working
-            progress = fraction
-            text = "Downloading from Hugging Face, \(Int(fraction * 100))%"
-        case .loading:
-            status = .working
-            text = "Loading into memory"
-        case .failed(let message):
-            status = .action
-            text = message
-            showButton = true
-        }
-        return SetupRow(title: title, detail: text, status: status) {
-            AnyView(
-                Group {
-                    if let progress {
-                        ProgressView(value: progress).frame(width: 120)
-                    } else if showButton {
-                        Button(actionTitle, action: action)
-                    }
-                })
+            Card { SetupList() }
         }
     }
 
@@ -252,6 +183,141 @@ struct HomeView: View {
         guard settings.backupsEnabled else { return "Automatic backups are turned off in Settings." }
         guard let last = backups.lastBackup else { return "The first backup is made after your first dictation." }
         return "\(backups.snapshots.count) snapshots kept. Last backup \(last.relativeDescription)."
+    }
+}
+
+/// What dictating needs: the microphone, pasting and the two models. With
+/// `onlyProblems`, only the rows that still want something from the owner.
+struct SetupList: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var models: ModelStatus
+    @EnvironmentObject private var permissions: Permissions
+    @EnvironmentObject private var navigation: DashboardNavigation
+    var onlyProblems = false
+
+    enum Part: CaseIterable { case microphone, paste, speech, cleanup }
+
+    /// The parts that are not ready, in the order they are shown.
+    @MainActor
+    static func problems(settings: AppSettings, models: ModelStatus, permissions: Permissions) -> [Part] {
+        var parts: [Part] = []
+        if permissions.microphone != .authorized { parts.append(.microphone) }
+        if settings.autoPaste, !permissions.accessibility { parts.append(.paste) }
+        if models.speech != .ready { parts.append(.speech) }
+        if settings.cleanupEnabled, models.polish != .ready { parts.append(.cleanup) }
+        return parts
+    }
+
+    var body: some View {
+        let shown = onlyProblems ? SetupList.problems(settings: settings, models: models, permissions: permissions) : Part.allCases
+        VStack(spacing: 12) {
+            ForEach(Array(shown.enumerated()), id: \.offset) { index, part in
+                if index > 0 { Divider() }
+                switch part {
+                case .microphone: microphoneRow
+                case .paste: accessibilityRow
+                case .speech:
+                    modelRow(
+                        title: "Speech model",
+                        detail: "\(models.speechName), about 0.6 GB, runs on this Mac", state: models.speech,
+                        actionTitle: "Retry", isOff: false
+                    ) {
+                        Task { await model.loadSpeechModel() }
+                    }
+                case .cleanup:
+                    modelRow(
+                        title: "Cleanup model", detail: polishDetail, state: settings.cleanupEnabled ? models.polish : .notDownloaded,
+                        actionTitle: settings.cleanupEnabled ? "Download" : "Turn On", isOff: !settings.cleanupEnabled
+                    ) {
+                        if settings.cleanupEnabled {
+                            Task { await model.loadPolishModel() }
+                        } else {
+                            navigation.open("settings:cleanup")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var polishDetail: String {
+        guard settings.cleanupEnabled else { return "Cleanup is off. No model touches your words." }
+        let title = AppSettings.polishModels.first { $0.id == settings.polishModelID }?.title ?? settings.polishModelID
+        return "\(title). Fixes grammar and punctuation on this Mac."
+    }
+
+    private var microphoneRow: some View {
+        let granted = permissions.microphone == .authorized
+        return SetupRow(
+            title: "Microphone",
+            detail: granted ? "Sotto only listens while you dictate." : "Needed to hear you. Audio never leaves this Mac.",
+            status: granted ? .ok : .action
+        ) {
+            if !granted {
+                Button(permissions.microphone == .notDetermined ? "Allow" : "Open Settings") {
+                    if permissions.microphone == .notDetermined {
+                        Task { _ = await permissions.requestMicrophone() }
+                    } else {
+                        OutputService.openMicrophoneSettings()
+                    }
+                }
+            }
+        }
+    }
+
+    private var accessibilityRow: some View {
+        let granted = permissions.accessibility
+        let wanted = settings.autoPaste
+        return SetupRow(
+            title: "Paste at the cursor",
+            detail: !wanted
+                ? "Pasting is off. Text is copied to the clipboard only."
+                : granted
+                    ? "Finished text is pasted into the app you are using."
+                    : "Needs Accessibility access. Without it, text is only copied.",
+            status: !wanted ? .off : granted ? .ok : .action
+        ) {
+            if wanted && !granted {
+                Button("Allow") { OutputService.requestAccessibility() }
+            }
+        }
+    }
+
+    private func modelRow(
+        title: String, detail: String, state: ModelState, actionTitle: String, isOff: Bool, action: @escaping () -> Void
+    ) -> some View {
+        var status: SetupRow<AnyView>.Status = .action
+        var text = detail
+        var progress: Double?
+        var showButton = false
+        switch state {
+        case .ready: status = .ok
+        case .notDownloaded:
+            status = isOff ? .off : .action
+            showButton = true
+        case .downloading(let fraction):
+            status = .working
+            progress = fraction
+            text = "Downloading from Hugging Face, \(Int(fraction * 100))%"
+        case .loading:
+            status = .working
+            text = "Loading into memory"
+        case .failed(let message):
+            status = .action
+            text = message
+            showButton = true
+        }
+        return SetupRow(title: title, detail: text, status: status) {
+            AnyView(
+                Group {
+                    if let progress {
+                        ProgressView(value: progress).frame(width: 120)
+                    } else if showButton {
+                        Button(actionTitle, action: action)
+                    }
+                })
+        }
     }
 }
 

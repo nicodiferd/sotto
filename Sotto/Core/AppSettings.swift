@@ -33,7 +33,7 @@ final class AppSettings: ObservableObject {
     }
 
     /// How much the cleanup model may change.
-    enum CleanupStyle: String, CaseIterable, Identifiable {
+    enum CleanupStyle: String, CaseIterable, Identifiable, Sendable {
         case tidy, rewrite
         var id: String { rawValue }
         var title: String {
@@ -53,6 +53,8 @@ final class AppSettings: ObservableObject {
     struct PolishModel: Identifiable, Hashable {
         let id: String
         let title: String
+        /// 3 out of "(about 3 GB)".
+        var gigabytes: Double? { title.range(of: #"[0-9.]+(?= GB)"#, options: .regularExpression).flatMap { Double(title[$0]) } }
     }
 
     static let polishModels = [
@@ -65,16 +67,25 @@ final class AppSettings: ObservableObject {
             title: "Qwen3.6 35B, sharpest (about 20 GB, for Macs with 48 GB of memory or more)"),
     ]
 
-    /// The self test keeps its own settings, so a test run never changes the user's.
-    private let defaults: UserDefaults = {
+    /// The self test keeps its own settings, so a test run never changes the
+    /// user's. Each process has its own, so that several can run at once.
+    static let selfTestSuite = "app.sotto.selftest.\(ProcessInfo.processInfo.processIdentifier)"
+
+    /// What `settings[key]` has read or written so far (see `SettingKey.swift`).
+    var values: [String: Any] = [:]
+    /// Told after a `SettingKey` was written, with the name it is stored under.
+    var onChange: ((String) -> Void)?
+
+    let defaults: UserDefaults = {
         if Practice.isOn {
             // The copy's own preferences, new on every launch.
             UserDefaults.standard.removePersistentDomain(forName: Practice.bundleID)
             return .standard
         }
-        guard CommandLine.arguments.contains("--selftest"), let scratch = UserDefaults(suiteName: "app.sotto.selftest")
+        guard CommandLine.arguments.contains("--selftest"), let scratch = UserDefaults(suiteName: selfTestSuite)
         else { return .standard }
-        scratch.removePersistentDomain(forName: "app.sotto.selftest")
+        scratch.removePersistentDomain(forName: selfTestSuite)
+        removeOldSuites()
         return scratch
     }()
 
@@ -107,6 +118,8 @@ final class AppSettings: ObservableObject {
     /// Where the copy of the history from before 0.3.0 is. Empty when there was
     /// nothing to keep or it was deleted, nil until that was looked at.
     @Published var olderSnapshotPath: String? { didSet { defaults.set(olderSnapshotPath, forKey: "olderSnapshotPath") } }
+    /// The same for the copy from before 0.4.0.
+    @Published var before4SnapshotPath: String? { didSet { defaults.set(before4SnapshotPath, forKey: "before4SnapshotPath") } }
     @Published var hasLaunchedBefore: Bool { didSet { defaults.set(hasLaunchedBefore, forKey: "hasLaunchedBefore") } }
     /// Pause Spotify and Apple Music while the microphone is open.
     @Published var pauseMediaWhileDictating: Bool {
@@ -176,6 +189,7 @@ final class AppSettings: ObservableObject {
         backupFolderPath = defaults.string(forKey: "backupFolderPath") ?? ""
         backupKeepCount = max(1, defaults.integer(forKey: "backupKeepCount"))
         olderSnapshotPath = defaults.string(forKey: "olderSnapshotPath")
+        before4SnapshotPath = defaults.string(forKey: "before4SnapshotPath")
         hasLaunchedBefore = defaults.bool(forKey: "hasLaunchedBefore")
         pauseMediaWhileDictating = defaults.bool(forKey: "pauseMediaWhileDictating")
         vocabularyBoost = defaults.bool(forKey: "vocabularyBoost")
@@ -192,8 +206,26 @@ final class AppSettings: ObservableObject {
     /// Forgets every preference, names and folders included. Only for Delete
     /// Everything, which quits right after: what is in memory stays as it is.
     func deleteAll() {
-        let domain: String? = Practice.isOn ? Practice.bundleID : AppModel.isSelfTest ? "app.sotto.selftest" : Bundle.main.bundleIdentifier
+        let domain: String? = Practice.isOn ? Practice.bundleID : AppModel.isSelfTest ? Self.selfTestSuite : Bundle.main.bundleIdentifier
         if let domain { defaults.removePersistentDomain(forName: domain) }
+    }
+
+    func removeSelfTestSuite() {
+        guard AppModel.isSelfTest else { return }
+        defaults.removePersistentDomain(forName: Self.selfTestSuite)
+        CFPreferencesAppSynchronize(Self.selfTestSuite as CFString)
+    }
+
+    /// macOS leaves an empty file behind for each suite, some time after the
+    /// process ended. The next self test clears away those of processes that are gone.
+    private static func removeOldSuites() {
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+            let parts = name.split(separator: ".")
+            guard name.hasPrefix("app.sotto.selftest."), parts.count == 5, let pid = pid_t(parts[3]), kill(pid, 0) != 0, errno == ESRCH
+            else { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
     }
 
     /// The retention that applies to meeting audio.

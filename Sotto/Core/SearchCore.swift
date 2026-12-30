@@ -2,7 +2,7 @@ import Foundation
 
 /// One dictation, meeting or Directory entry, as the index sees it.
 struct SearchItem {
-    enum Source: UInt8 { case dictation, meeting, entry }
+    enum Source: UInt8 { case dictation, meeting, entry, quickNote, todo }
 
     struct Line {
         enum Field: UInt8 {
@@ -24,7 +24,7 @@ struct SearchItem {
         var speaker: String?
     }
 
-    /// Unique across the index: "d:", "m:" or "t:" and the row's id.
+    /// Unique across the index: "d:", "m:", "t:" or "q:" (a quick note) and the row's id.
     var key: String
     var source: Source
     var date: Date
@@ -43,6 +43,8 @@ struct SearchItem {
 
     var id: String { String(key.dropFirst(2)) }
     static let me = "Me"
+    /// Ends the id of the line that holds what a meeting line was first heard as.
+    static let firstHeard = "/heard"
 }
 
 /// One matching line.
@@ -725,6 +727,15 @@ final class SearchCore {
         var best: [Int32: Int] = [:]
         var kept: [Found] = []
         kept.reserveCapacity(found.count)
+        // Nor is what a meeting line was first heard as, when the line itself matches.
+        let firstHeard = found.filter { isFirstHeard(Int($0.doc)) }
+        if !firstHeard.isEmpty {
+            let matching = Set(found.map(\.doc))
+            let twice = Set(firstHeard.map(\.doc).filter { doc in
+                entries[Int(docItem[Int(doc)])]?.docs[lineID(Int(doc))].map(matching.contains) ?? false
+            })
+            found.removeAll { twice.contains($0.doc) }
+        }
         func ranksBefore(_ a: Found, _ b: Found) -> Bool {
             if a.near != b.near { return !a.near }
             if a.score != b.score { return a.score > b.score }
@@ -755,7 +766,7 @@ final class SearchCore {
         results.hits = kept.prefix(limit).map { one in
             var hit = hit(
                 one.doc, score: Int(one.score), near: one.near, reach: one.reach, query: query, next: runsOn[one.doc] ?? [])
-            hit.nearby = (windows[one.doc] ?? runsOn[one.doc] ?? []).compactMap { docs[Int($0)]?.id }
+            hit.nearby = (windows[one.doc] ?? runsOn[one.doc] ?? []).map { lineID(Int($0)) }
             return hit
         }
         return results
@@ -809,7 +820,8 @@ final class SearchCore {
         }
         var found: [(doc: UInt32, score: Double)] = []
         for (doc, score) in scores {
-            guard let entry = entries[Int(docItem[Int(doc)])], admits(Int(doc), entry, filter: filter, allowed: allowed)
+            guard let entry = entries[Int(docItem[Int(doc)])], admits(Int(doc), entry, filter: filter, allowed: allowed),
+                !isFirstHeard(Int(doc))
             else { continue }
             // The title and the people say what the whole meeting is about.
             var about = 0.0
@@ -830,10 +842,20 @@ final class SearchCore {
         }
     }
 
+    /// What a meeting line was first heard as: a way to find that line, not a line.
+    private func isFirstHeard(_ doc: Int) -> Bool {
+        docField[doc] == .original && entries[Int(docItem[doc])]?.item.source == .meeting
+    }
+
+    private func lineID(_ doc: Int) -> String {
+        let id = docs[doc]!.id
+        return isFirstHeard(doc) ? String(id.dropLast(SearchItem.firstHeard.count)) : id
+    }
+
     /// Every line of one dictation or meeting, in reading order.
     func lines(of item: String) -> [RankedLine] {
         guard let index = entryIndex[item], let entry = entries[Int(index)] else { return [] }
-        return entry.docs.values.sorted { docPlace[Int($0)] < docPlace[Int($1)] }.map {
+        return entry.docs.values.filter { !isFirstHeard(Int($0)) }.sorted { docPlace[Int($0)] < docPlace[Int($1)] }.map {
             RankedLine(
                 hit: hit($0, score: 0, near: false, reach: .line, query: SearchQuery(), next: []), text: docs[Int($0)]!.text,
                 score: 0, matched: [])
@@ -1146,7 +1168,7 @@ final class SearchCore {
             switch kind {
             case .dictations: guard entry.item.source == .dictation else { return false }
             case .meetings: guard entry.item.source == .meeting, docField[doc] != .note else { return false }
-            case .notes: guard docField[doc] == .note else { return false }
+            case .notes: guard docField[doc] == .note || entry.item.source == .quickNote || entry.item.source == .todo else { return false }
             case .directory: guard entry.item.source == .entry else { return false }
             }
         }
@@ -1189,7 +1211,7 @@ final class SearchCore {
         var found: [String: (name: String, lines: Int)] = [:]
         for entry in entries.compactMap({ $0 }) {
             for doc in entry.docs.values {
-                guard docSpeaker[Int(doc)] >= 0 else { continue }
+                guard docSpeaker[Int(doc)] >= 0, !isFirstHeard(Int(doc)) else { continue }
                 let name = entry.speakers[Int(docSpeaker[Int(doc)])]
                 found[name.key, default: (name.text, 0)].lines += 1
             }
@@ -1209,7 +1231,7 @@ final class SearchCore {
         var text = line.text
         for more in next { text += " " + (docs[Int(more)]?.text ?? "") }
         var hit = SearchHit(
-            item: entry.item.key, source: entry.item.source, line: line.id, field: docField[Int(doc)],
+            item: entry.item.key, source: entry.item.source, line: lineID(Int(doc)), field: docField[Int(doc)],
             date: entry.item.date, title: entry.item.title,
             speaker: docSpeaker[Int(doc)] >= 0 ? entry.speakers[Int(docSpeaker[Int(doc)])].text : nil,
             start: docStart[Int(doc)],

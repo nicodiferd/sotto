@@ -69,7 +69,7 @@ extension MeetingController {
             for name in names.values where !$0.details.people.contains(where: { VocabularyText.key($0) == VocabularyText.key(name) }) {
                 $0.details.people.append(name)
             }
-            if $0.details.autoTitle { $0.details.title = Meeting.title(with: $0.details.people, at: $0.createdAt) }
+            if $0.details.autoTitle { $0.details.title = automaticTitle($0) }
         }
     }
 

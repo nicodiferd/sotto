@@ -16,6 +16,9 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         var terms: [VocabularyTerm] = []
         var meetings: [Meeting] = []
         var segments: [String: [MeetingSegment]] = [:]
+        var notes: [QuickNote] = []
+        /// Only what the owner added: the others are lines of a meeting, and found there.
+        var todos: [Todo] = []
 
         /// What people sound like has no place in an index. Names stay.
         var withoutVoices: Snapshot {
@@ -89,6 +92,8 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         if next.items != known.items { syncDictations(next.items) }
         if next.terms != known.terms { syncTerms(next.terms) }
         syncMeetings(next)
+        if next.notes != known.notes { syncNotes(next.notes) }
+        if next.todos != known.todos { syncTodos(next.todos) }
         known = next
     }
 
@@ -96,7 +101,7 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         var old = Dictionary(known.items.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         for item in items {
             let before = old.removeValue(forKey: item.id)
-            if let before, before.rawText == item.rawText, before.cleanText == item.cleanText,
+            if let before, before.rawText == item.rawText, before.cleanText == item.cleanText, before.replacedText == item.replacedText,
                 before.targetApp == item.targetApp, before.createdAt == item.createdAt
             {
                 continue
@@ -104,6 +109,18 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
             core.upsert(Self.source(item))
         }
         core.remove(old.keys.map { "d:" + $0 })
+    }
+
+    private func syncNotes(_ notes: [QuickNote]) {
+        var old = Dictionary(known.notes.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        for note in notes where old.removeValue(forKey: note.id) != note { core.upsert(Self.source(note)) }
+        core.remove(old.keys.map { "q:" + $0 })
+    }
+
+    private func syncTodos(_ todos: [Todo]) {
+        var old = Dictionary(known.todos.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        for todo in todos where old.removeValue(forKey: todo.id)?.text != todo.text { core.upsert(Self.source(todo)) }
+        core.remove(old.keys.map { "o:" + $0 })
     }
 
     private func syncTerms(_ terms: [VocabularyTerm]) {
@@ -138,6 +155,10 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         if item.cleanText != nil, !item.rawText.isEmpty {
             lines.append(.init(id: "original", field: .original, text: item.rawText, speaker: MeetingSegment.me))
         }
+        // What an edit by voice replaced is found like the rest: no text is only in the place it was taken from.
+        if let replaced = item.replacedText, !replaced.isEmpty {
+            lines.append(.init(id: "replaced", field: .original, text: replaced, speaker: MeetingSegment.me))
+        }
         return SearchItem(
             key: "d:" + item.id, source: .dictation, date: item.createdAt, title: item.targetApp ?? "", lines: lines,
             speakers: [MeetingSegment.me: SearchItem.me], context: item.targetApp ?? "")
@@ -163,6 +184,11 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         for segment in spoken {
             lines.append(
                 .init(id: segment.id, field: .spoken, text: segment.text, start: segment.start, speaker: segment.speaker))
+            // Found by what was first heard too, but never a line of its own.
+            if let original = meeting.details.heardAs?[segment.id] {
+                lines.append(
+                    .init(id: segment.id + SearchItem.firstHeard, field: .original, text: original, start: segment.start, speaker: segment.speaker))
+            }
             if names[segment.speaker] == nil {
                 names[segment.speaker] = meeting.name(for: segment.speaker)
                 if case .suggested(let guess) = meeting.nameSource(for: segment.speaker), !Person(id: "", name: guess.name).isPlaceholder { guesses[segment.speaker] = guess.name }
@@ -172,6 +198,22 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
             key: "m:" + meeting.id, source: .meeting, date: meeting.createdAt, title: meeting.title, lines: lines,
             speakers: names, guesses: guesses, context: ([meeting.title] + people + voices).joined(separator: " "),
             with: (people + voices).joined(separator: ", "))
+    }
+
+    /// A quick note, one line for each of its paragraphs.
+    static func source(_ note: QuickNote) -> SearchItem {
+        let lines = note.paragraphs.enumerated().map {
+            SearchItem.Line(id: "p\($0.offset)", field: .text, text: $0.element, speaker: MeetingSegment.me)
+        }
+        return SearchItem(
+            key: "q:" + note.id, source: .quickNote, date: note.updatedAt, title: note.title, lines: lines,
+            speakers: [MeetingSegment.me: SearchItem.me])
+    }
+
+    static func source(_ todo: Todo) -> SearchItem {
+        SearchItem(
+            key: "o:" + todo.id, source: .todo, date: todo.at, title: "To do", lines: [.init(id: "text", field: .text, text: todo.text, speaker: MeetingSegment.me)],
+            speakers: [MeetingSegment.me: SearchItem.me])
     }
 
     static func source(_ term: VocabularyTerm) -> SearchItem {
@@ -233,12 +275,12 @@ final class SearchIndex: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// The lines a question is answered from.
-    func evidence(for question: MeetingQuestion, base: SearchFilter) async -> AskEvidence {
+    /// The lines a question is answered from. `doubts` are tasks of the notes that are only a maybe, by meeting.
+    func evidence(for question: MeetingQuestion, base: SearchFilter, doubts: [String: Set<String>] = [:]) async -> AskEvidence {
         await withCheckedContinuation { continuation in
             queue.async {
                 self.takeIn()
-                continuation.resume(returning: AskEvidence.find(question, in: self.core, base: base))
+                continuation.resume(returning: AskEvidence.find(question, in: self.core, base: base, doubts: doubts))
             }
         }
     }
@@ -342,6 +384,7 @@ extension MeetingNotes.Line {
 extension Store {
     /// Called whenever one of the lists changes, whatever changed it.
     func refreshIndex() {
-        index.update(.init(items: items, terms: terms, meetings: meetings, segments: meetingSegments))
+        index.update(.init(items: items, terms: terms, meetings: meetings, segments: meetingSegments, notes: quickNoteList,
+            todos: todos.filter { $0.source == .added && $0.answer == nil }))
     }
 }

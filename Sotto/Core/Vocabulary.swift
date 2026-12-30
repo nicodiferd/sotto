@@ -40,6 +40,8 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
 
     enum Source: String, Codable, CaseIterable {
         case manual, wisprFlow, sotto, conversations, projects, corrections, survey, meetings
+        /// Mail the owner sent, read once. 4.0 shows it as "Added by you".
+        case mail
 
         var title: String {
             switch self {
@@ -51,6 +53,7 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
             case .corrections: return "Your corrections"
             case .survey: return "This Mac"
             case .meetings: return "Meetings"
+            case .mail: return "Your sent mail"
             }
         }
     }
@@ -81,6 +84,10 @@ struct VocabularyTerm: Identifiable, Hashable, Codable {
     var profile: VoiceProfile?
     /// For a person: what they were called before. Meetings may still say so.
     var formerNames: [String]?
+    /// Always listened for, however rarely it is said.
+    var pinned: Bool?
+
+    var isPinned: Bool { pinned == true }
 
     var key: String { VocabularyText.key(text) }
 }
@@ -104,6 +111,7 @@ extension VocabularyTerm {
         // An unreadable profile must never cost the user the entry itself.
         profile = (try? values.decodeIfPresent(VoiceProfile.self, forKey: .profile)) ?? nil
         formerNames = try values.decodeIfPresent([String].self, forKey: .formerNames)
+        pinned = try values.decodeIfPresent(Bool.self, forKey: .pinned)
     }
 }
 
@@ -156,29 +164,36 @@ enum VocabularyText {
 
     /// Rewrites misheard spellings (aliases) to the dictionary spelling, and
     /// fixes the casing of terms that are not everyday words. Whole words only,
-    /// so "Zeti" becomes "Zedi" but "Zetis" is left alone. Casing is only ever
-    /// raised ("zedi" to "Zedi"); an all-lowercase term never lowers a word,
+    /// so "Keti" becomes "Kedi" but "Ketis" is left alone. Casing is only ever
+    /// raised ("kedi" to "Kedi"); an all-lowercase term never lowers a word,
     /// which would undo the capital at the start of a sentence.
     static func apply(_ terms: [VocabularyTerm], to text: String) -> String {
-        var rules: [(pattern: String, replacement: String)] = []
+        var rules: [(pattern: String, letters: String, replacement: String)] = []
         for term in terms where term.enabled {
             var spellings = term.aliases
             if term.fixCase && term.text != term.text.lowercased() { spellings.append(term.text) }
             for spelling in spellings {
-                if let pattern = pattern(for: spelling) { rules.append((pattern, term.text)) }
+                if let pattern = pattern(for: spelling) { rules.append((pattern, key(spelling), term.text)) }
             }
         }
         // Longer spellings first, so "cloud bot" wins over a rule for "cloud".
         rules.sort { $0.pattern.count > $1.pattern.count }
 
+        // Most of the Directory is not in the text, and compiling a pattern is
+        // what takes time. Asked of the text as it is by then: one rule may
+        // write what the next one looks for.
         var result = text
-        for rule in rules {
+        var letters = key(result)
+        for rule in rules where letters.contains(rule.letters) {
             guard let regex = try? NSRegularExpression(pattern: rule.pattern, options: [.caseInsensitive]) else {
                 continue
             }
-            result = regex.stringByReplacingMatches(
+            let next = regex.stringByReplacingMatches(
                 in: result, range: NSRange(result.startIndex..., in: result),
                 withTemplate: NSRegularExpression.escapedTemplate(for: rule.replacement))
+            guard next != result else { continue }
+            result = next
+            letters = key(result)
         }
         return result
     }
@@ -202,18 +217,21 @@ enum VocabularyText {
     /// `isEveryday` says whether a word is ordinary English. Ordinary words only
     /// match a term exactly, so "nice" never brings in "Nico".
     static func glossary(
-        for text: String, terms: [VocabularyTerm], limit: Int = 12, describe: Bool = false,
+        for text: String, terms: [VocabularyTerm], limit: Int = 12, describe: Bool = false, notes: Bool = false,
         isEveryday: (String) -> Bool = { _ in false }
     ) -> [String] {
-        let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { key(String($0)) }
-            .filter { !$0.isEmpty }
+        let words = glossaryWords(text)
         guard !words.isEmpty else { return [] }
         let everyday = words.map(isEveryday)
 
         var scored: [(text: String, score: Double)] = []
         func line(_ term: VocabularyTerm) -> String {
             guard describe, let hint = term.kind.hint else { return term.text }
-            return "\(term.text) (\(hint))"
+            // The owner's note on a person says who they are. It is inside the
+            // parentheses that the model never writes out.
+            let note = term.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard notes, term.kind == .person, !note.isEmpty, note.wordCount <= 12 else { return "\(term.text) (\(hint))" }
+            return "\(term.text) (\(hint), \(note.replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")))"
         }
         for term in terms where term.enabled {
             var best = 0.0
@@ -224,6 +242,11 @@ enum VocabularyText {
             if best > 0 { scored.append((line(term), best)) }
         }
         return scored.sorted { $0.score > $1.score }.prefix(limit).map(\.text)
+    }
+
+    /// The words of a text as `glossary` compares them.
+    static func glossaryWords(_ text: String) -> [String] {
+        text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map { key(String($0)) }.filter { !$0.isEmpty }
     }
 
     /// Best similarity of `spelling` to any word, or to two or three words run
@@ -416,7 +439,7 @@ enum Corrections {
     }
 }
 
-/// "Zeti, Zeddy" as typed in the dictionary fields.
+/// "Keti, Keddy" as typed in the dictionary fields.
 func splitAliases(_ text: String) -> [String] {
     text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
 }
@@ -459,14 +482,107 @@ enum English {
         return known
     }
 
+    /// Looks up many words without holding the main thread: the spell checker
+    /// takes a while for each one it has not seen.
+    static func lookUp(_ words: some Sequence<String>) async -> [String: Bool] {
+        var result: [String: Bool] = [:]
+        for word in words where result[word] == nil {
+            let isNew = cache[word] == nil
+            result[word] = isEverydayWord(word)
+            if isNew { await Task.yield() }
+        }
+        return result
+    }
+
     /// A word with a meaning in lowercase: "will" and "mark", but not "dana",
     /// which `isEverydayWord` counts because first names are in its lists.
     nonisolated static func isOrdinary(_ word: String) -> Bool { lowercaseWords.contains(word) }
+
+    /// A word anybody uses, in any of its forms ("shots", "deployed", "it's"),
+    /// however it is capitalized. Quick, and may be called from any thread.
+    nonisolated static func isPlain(_ text: String) -> Bool {
+        let word = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"()/"))
+        if lowercaseWords.contains(word) || newer.contains(word) { return true }
+        if word.hasSuffix("'s") { return isPlain(String(word.dropLast(2))) }
+        let parts = word.split(separator: "-").map(String.init)
+        if parts.count > 1 { return parts.allSatisfy(isPlain) }
+        for (suffix, stem) in [("s", ""), ("es", ""), ("ies", "y"), ("ed", ""), ("ed", "e"), ("ing", ""), ("ing", "e")] where word.hasSuffix(suffix) {
+            let base = String(word.dropLast(suffix.count))
+            guard base.count >= 3 else { continue }
+            if lowercaseWords.contains(base + stem) || newer.contains(base + stem) { return true }
+            // "running", "stopped".
+            if stem.isEmpty, base.count >= 4, base.last == base.dropLast().last, lowercaseWords.contains(String(base.dropLast())) { return true }
+        }
+        return false
+    }
+
+    /// `isPlain`, also in British spelling: the list has "harbor" and not "harbour".
+    nonisolated static func isPlainAnywhere(_ text: String) -> Bool {
+        if isPlain(text) { return true }
+        let word = text.lowercased()
+        return [("our", "or"), ("ise", "ize"), ("isi", "izi"), ("tre", "ter"), ("grey", "gray")]
+            .contains { word.contains($0.0) && isPlain(word.replacingOccurrences(of: $0.0, with: $0.1)) }
+    }
+
+    /// Everyday words the Unix list is too old for, and short forms.
+    nonisolated private static let newer: Set<String> = [
+        "i", "i'm", "i'd", "i'll", "i've", "don't", "doesn't", "didn't", "can't", "won't", "isn't", "aren't", "wasn't", "weren't",
+        "wouldn't", "couldn't", "shouldn't", "hasn't", "haven't", "hadn't", "we're", "you're", "they're", "we've", "you've", "they've",
+        "we'll", "you'll", "they'll", "he'll", "she'll", "it'll", "ok", "okay", "email", "online", "website", "app", "internet",
+        "laptop", "smartphone", "download", "upload",
+        // Computers and the internet.
+        "codec", "plugin", "timeline", "shortcut", "npm", "api", "url", "wifi", "bluetooth", "usb", "pdf", "gif", "emoji", "blog", "podcast", "username",
+        "login", "logout", "signup", "homepage", "backend", "frontend", "dataset", "metadata", "database", "spreadsheet", "whiteboard", "touchscreen",
+        "screenshot", "dropdown", "checkbox", "sidebar", "popup", "toolbar", "workflow", "workspace", "standup", "webcam", "browser", "server", "router",
+        "firewall", "malware", "chatbot", "startup", "freelance", "teletext", "reboot", "debug", "refactor", "async", "config", "repo", "admin", "astro",
+        "uv", "tv", "dvd", "cd", "pc", "ok", "mum", "dunno", "gonna", "wanna", "kinda", "yep", "yeah", "nope",
+        // British spelling.
+        "centre", "colour", "favour", "favourite", "flavour", "honour", "humour", "labour", "neighbour", "behaviour", "rumour", "harbour", "metre", "litre",
+        "theatre", "fibre", "calibre", "defence", "licence", "practise", "organise", "realise", "recognise", "analyse", "apologise", "customise", "optimise",
+        "summarise", "prioritise", "minimise", "maximise", "programme", "grey", "cheque", "tyre", "storey", "travelling", "cancelled", "modelling", "labelled",
+    ]
+
+    /// Plain, or a name everybody knows: a month, a place, a first name.
+    nonisolated static func isKnown(_ text: String) -> Bool {
+        isPlain(text) || isListed(text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"()")))
+    }
+
+    /// One of the few hundred words that most of English is made of. Nothing but
+    /// these is never a name heard wrong: "is a" is not "Isa", "and I" not "Andi".
+    nonisolated static func isCommon(_ text: String) -> Bool {
+        let word = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?\"()"))
+        return common.contains(word) || word.hasPrefix("'")
+    }
+
+    nonisolated private static let common = Set("""
+        a able about actually add after again against ago ah all along already alright also always amount an and another any \
+        anybody anything are around as asked at away back bad be because been before being best better between big bit both box \
+        bring but by bye call called can can't cannot certain changes clear close come coming could course create day decide did \
+        didn't different difficult do does doesn't doing don't done double down during each easy eight either else end enough er \
+        erm especially even ever every everybody everyone everything fact far feel few fifty find fine first five for form forty \
+        four from front full general get gets getting give given go going gonna good got great guess had hand have haven't \
+        having he he's hello help her here hers hey hi high him his hmm hold home how hundred i i'd i'll i'm i've idea if \
+        important in include instead into is it it'll it's its itself just keep kind know known last later least leave left less \
+        let let's like list little long look looking lot made make many matter may maybe me mean means mhm middle might mind \
+        mine minutes mm moment more morning most move much must my myself need never next nice nine no nobody none nor normal \
+        not now o of off office often oh okay old on once one ones open or other ought our ours out over own part people per \
+        person pick place please plus possible pretty problem public put quick quite rather real really right running said same \
+        saying says second see seen self send sense separate seven shall she should shouldn't side six small so some somebody \
+        someone something sometimes somewhere sorry sort special specific start still stuff such suppose sure take talking tell \
+        ten than thank thanks that that's the their them themselves then there there's these they they're thing things think \
+        third thirty this those though three through time times to today together told tonight too took top true try turn twelve \
+        twenty two type uh um under understand until up upon us use used using very wait want wanted was wasn't way we we'd \
+        we'll we're we've week well were what whatever when where which who whole whom whose why will with within without won't \
+        word words work working would wouldn't wrong yeah year years yes yet you you'll you're you've your yourself
+        """.split(separator: " ").map(String.init))
 
     nonisolated private static let lowercaseWords: Set<String> = {
         let text = (try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8)) ?? ""
         return Set(text.split(whereSeparator: \.isNewline).filter { $0.first?.isLowercase == true }.map { String($0) })
     }()
+
+    /// In the Unix word lists, in lowercase. Works on any thread.
+    nonisolated static func isListed(_ word: String) -> Bool { wordList.contains(word) }
 
     /// True when the system spell checker accepts this exact spelling.
     static func isKnownSpelling(_ word: String) -> Bool {
@@ -474,6 +590,33 @@ enum English {
             of: word, startingAt: 0, language: "en", wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
         return miss.location == NSNotFound
     }
+
+    /// A name as people write it: no ordinary word, and the spell checker or the
+    /// lists know it with its capital. "Marta" and "Anna", not "Keddy".
+    static func isNameSpelling(_ word: String) -> Bool {
+        guard word.count >= 3, word.allSatisfy(\.isLetter), !isPlain(word) || word.first?.isUppercase == true && isFirstName(word) else { return false }
+        if isListed(word.lowercased()) { return true }
+        let capital = word.prefix(1).uppercased() + word.dropFirst()
+        if let known = names[capital] { return known }
+        let known = isKnownSpelling(capital)
+        names[capital] = known
+        return known
+    }
+    private static var names: [String: Bool] = [:]
+
+    /// The names among the words of a text, as `CleanupGuard` wants them.
+    static func names(in text: String) -> Set<String> {
+        Set(text.split { !$0.isLetter }.map(String.init).filter { $0.first?.isUppercase == true && isNameSpelling($0) }.map { $0.lowercased() })
+    }
+
+    /// "Anna" and "Martin", which are also a coin and a bird.
+    nonisolated static func isFirstName(_ word: String) -> Bool { properNames.contains(word.lowercased()) }
+
+    /// First names alone, in lowercase.
+    nonisolated private static let properNames: Set<String> = {
+        let text = (try? String(contentsOfFile: "/usr/share/dict/propernames", encoding: .utf8)) ?? ""
+        return Set(text.split(whereSeparator: \.isNewline).map { $0.lowercased() })
+    }()
 
     /// Loads the word list off the main thread, so the first dictation does not pay for it.
     nonisolated static func warmUp() { _ = wordList.count }

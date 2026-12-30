@@ -40,23 +40,23 @@ struct AnswerList: View {
 
     /// What is happening, or how to read what is there.
     @ViewBuilder private var status: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             switch answer.phase {
-            case .looking: working("Looking through your meetings")
-            case .writing: working(answer.statements.isEmpty ? "Reading the closest lines" : "Checking the rest")
+            case .looking: working("Looking")
+            case .writing: working(answer.statements.isEmpty ? "Reading" : "Checking the rest")
             case .waiting: working("Waiting for your dictation to finish")
             case .stopped: Text(answer.statements.isEmpty ? "Stopped." : "Stopped. This is what was found so far.")
             case .withoutModel(let reason):
                 Text("No written answer").font(.headline)
-                Text("\(reason) Below are the lines that fit best.")
+                Text("\(reason) Closest lines below.")
             case .done:
                 if let nothing = answer.nothing {
                     Text(nothing).font(.headline)
-                    if !answer.closest.isEmpty { Text("Below are the closest lines.") }
+                    if !answer.closest.isEmpty { Text("Closest lines below.") }
                 } else if answer.statements.isEmpty {
-                    Text("The lines this answer rested on are gone.")
+                    Text("The lines behind this answer were deleted.")
                 } else {
-                    Text("Written on this Mac from the lines under each statement. Open one to check it.")
+                    Text("Written from the lines under each point.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -71,7 +71,7 @@ struct AnswerList: View {
                 Text("Your meetings changed since this was written.").font(.caption).foregroundStyle(.secondary)
             }
             if !answer.isRunning, needsAskAgain {
-                Button("Ask Again", action: askAgain).controlSize(.small)
+                Button("Ask Again", action: askAgain)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -91,7 +91,6 @@ struct AnswerList: View {
             Text(text).foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Button("Stop") { asker.stop() }
-                .controlSize(.small)
                 .keyboardShortcut(".", modifiers: .command)
                 .help("Stop answering (\u{2318}.)")
         }
@@ -114,10 +113,10 @@ struct AnswerList: View {
 extension AskStatement {
     /// Why to be careful with it.
     var caution: String? {
-        if let guess = sources.lazy.compactMap(\.guess).first { return "Uncertain: this may be \(guess), but nobody confirmed it" }
-        if isUnnamed { return "Uncertain: the speaker is not named" }
-        if isMaybeSettled { return "Uncertain: it may have been settled later" }
-        if isFromNotes { return "From the notes, not from what was said" }
+        if let guess = sources.lazy.compactMap(\.guess).first { return "Maybe \(guess), not confirmed" }
+        if isUnnamed { return "Speaker not named" }
+        if isMaybeSettled { return "May have been settled later" }
+        if isFromNotes { return "From the notes" }
         return nil
     }
 
@@ -130,7 +129,7 @@ private struct StatementRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(statement.text)
-                .font(.body.weight(.medium))
+                .font(.body)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if let caution = statement.caution {
@@ -152,12 +151,12 @@ private struct SourceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 PersonName(hit: hit, text: AttributedString(hit.speaker ?? "Notes")).fontWeight(.semibold)
                 if let guess = hit.guess { Text("maybe \(guess)") }
                 if hit.field == .spoken { Text(formatClock(hit.start)).monospacedDigit() }
                 Spacer(minLength: 8)
-                Text(hit.date, format: .dateTime.month(.abbreviated).day().year())
+                Text(shortDate(hit.date))
             }
             .font(.caption)
             .foregroundStyle(.secondary)

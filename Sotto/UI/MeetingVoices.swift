@@ -20,23 +20,19 @@ struct VoicesCard: View {
 
     var body: some View {
         let speakers = self.speakers
-        let words = Dictionary(segments.spoken.map { ($0.speaker, $0.text.wordCount) }, uniquingKeysWith: +)
-        let total = max(1, words.values.reduce(0, +))
         Card {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Voices").font(.headline).accessibilityAddTraits(.isHeader)
-                        Spacer(minLength: 12)
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    BlockTitle("Speakers") {
                         UndoCorrection(meeting: meeting)
                         if meetings.canSeparateAgain(meeting) {
-                            Button("Tell Apart Again") { confirmAgain = true }
+                            Button("Identify Again") { confirmAgain = true }
                                 .fixedSize()
-                                .help("Listens to the saved recording again")
+                                .help("Listens to the recording again")
                         }
                     }
                     // Its own line, or two buttons leave it a few letters wide.
-                    Text(caption).font(.caption).foregroundStyle(.secondary)
+                    if let caption { Text(caption).font(.caption).foregroundStyle(Theme.quiet) }
                 }
                 let choices = meetings.voicesToChoose(meeting)
                 if !choices.isEmpty {
@@ -45,13 +41,12 @@ struct VoicesCard: View {
                         sample: { sample(of: $0) },
                         choose: { meetings.mergeVoices(meeting.id, $0, into: MeetingSegment.me) },
                         none: { meetings.noneIsMe(meeting.id) })
-                    Divider()
                 }
-                ForEach(speakers, id: \.self) { speaker in
+                // A speaker the question is about is not listed a second time below it.
+                ForEach(speakers.filter { !choices.contains($0) }, id: \.self) { speaker in
                     VoiceRow(
                         meeting: meeting, speaker: speaker, others: speakers.filter { $0 != speaker },
-                        share: Double(words[speaker] ?? 0) / Double(total), sample: choices.contains(speaker) ? nil : sample(of: speaker),
-                        waiting: waiting)
+                        sample: sample(of: speaker), waiting: waiting)
                 }
                 if let offer = meetings.earlierOffer, offer.meetingID == meeting.id {
                     Divider()
@@ -60,21 +55,22 @@ struct VoicesCard: View {
             }
         }
         .disabled(!meetings.canCorrect(meeting))
-        .confirmationDialog("Tell the voices apart again?", isPresented: $confirmAgain) {
-            Button("Tell Apart Again") { Task { await meetings.separateAgain(meeting.id) } }
+        .confirmationDialog("Identify speakers again?", isPresented: $confirmAgain) {
+            Button("Identify Again") { Task { await meetings.separateAgain(meeting.id) } }
         } message: {
-            Text("Sotto listens to the saved recording again. Names you gave are kept where the same voice is found again. Single lines you moved to somebody else or confirmed are decided again, lines you said are yours stay yours. This cannot be undone.")
+            Text(Self.againMessage)
         }
     }
 
-    private var caption: String {
-        if !meetings.voicesToChoose(meeting).isEmpty { return "Told apart by how they sound." }
-        if meeting.details.meByVoice != true, store.ownerVoice.profile == nil {
-            return settings.learnOwnVoice
-                ? "Sotto does not know your voice yet, so a single voice at your microphone counts as you. It learns your voice as you dictate."
-                : "Sotto does not know your voice, so a single voice at your microphone counts as you. Settings, Meetings can teach it."
-        }
-        return "Told apart by how they sound. A name you give is remembered for the next meeting."
+    /// Said before something that cannot be undone, so it promises no more than
+    /// happens: a name stays only with a voice that is found again.
+    static let againMessage = "Sotto listens to the recording again. Names you gave stay with their voice. If a voice is no longer clear, Sotto asks you again. Lines you moved may change, lines you marked as yours stay. This cannot be undone."
+
+    /// Only when there is something the owner should know.
+    private var caption: String? {
+        guard meetings.voicesToChoose(meeting).isEmpty, meeting.details.meByVoice != true, store.ownerVoice.profile == nil else { return nil }
+        let text = "Sotto does not know your voice yet, so one voice at your microphone counts as you."
+        return settings.learnOwnVoice ? text : text + " Settings, Meetings can teach it."
     }
 
     /// People expected in the meeting that no voice has been given to yet.
@@ -102,33 +98,36 @@ struct WhichIsYours: View {
     let none: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Which voice is yours?").font(.headline).accessibilityAddTraits(.isHeader)
-                Text("Several people used your microphone. Pick yourself once, and Sotto knows your voice from then on.")
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Which one is you?").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("More than one person used your microphone. Pick yourself once.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.quiet)
             }
             ForEach(choices, id: \.self) { voice in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
                             Text(meeting.name(for: voice)).font(.subheadline.weight(.semibold))
                             if voice == likely {
-                                Text("sounds most like your dictations").font(.caption).foregroundStyle(.secondary)
+                                Text("probably you").font(.caption).foregroundStyle(Theme.quiet)
                             }
                         }
                         if let line = sample(voice) {
-                            Text("\u{201C}\(line)\u{201D}").font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                            Text("\u{201C}\(line)\u{201D}").font(.callout).foregroundStyle(Theme.quiet).lineLimit(2)
                         }
                     }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 12)
                     Button("This Is Me") { choose(voice) }
+                        .fixedSize()
                         .accessibilityLabel("\(meeting.name(for: voice)) is me")
                 }
             }
-            Button("None of These Is Me", action: none)
-                .buttonStyle(.link)
+            HStack {
+                Spacer(minLength: 0)
+                Button("None of These", action: none).fixedSize()
+            }
         }
     }
 }
@@ -139,7 +138,6 @@ private struct VoiceRow: View {
     let meeting: Meeting
     let speaker: String
     let others: [String]
-    let share: Double
     let sample: String?
     let waiting: [String]
 
@@ -149,17 +147,10 @@ private struct VoiceRow: View {
     private var isMe: Bool { speaker == MeetingSegment.me }
     private var given: String { meeting.details.speakerNames[speaker] ?? "" }
 
+    /// Where the name comes from stands under it, at every width.
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            row(statusBeside: true)
-            row(statusBeside: false)
-        }
-    }
-
-    /// In a narrow window the status moves under the name instead of being cut off.
-    private func row(statusBeside: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
                 TextField(isMe ? "Me" : meeting.unnamed(speaker), text: $text)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)
@@ -170,13 +161,7 @@ private struct VoiceRow: View {
                     .onChange(of: focused) { _, now in if !now { commit() } }
                     .onSubmit(commit)
                     .accessibilityLabel("Name for \(meeting.unnamed(speaker))")
-                if statusBeside { NameStatus(meeting: meeting, speaker: speaker).fixedSize() }
-                Spacer(minLength: 8)
-                Text(share, format: .percent.precision(.fractionLength(0)))
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .help("Share of the words")
-                    .accessibilityLabel("\(Int((share * 100).rounded())) percent of the words")
+                Spacer(minLength: 12)
                 Menu {
                     if !SearchIndex.Person(id: "", name: meeting.name(for: speaker)).isPlaceholder {
                         Button(isMe ? "Open Your Page" : "Open \(meeting.name(for: speaker))\u{2019}s Page") {
@@ -208,17 +193,17 @@ private struct VoiceRow: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
             }
-            if !statusBeside { NameStatus(meeting: meeting, speaker: speaker) }
+            NameStatus(meeting: meeting, speaker: speaker)
             if needsHelp {
                 if let sample {
                     Text("\u{201C}\(sample)\u{201D}")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.quiet)
                         .lineLimit(2)
                         .frame(minWidth: 0, idealWidth: 300, maxWidth: .infinity, alignment: .leading)
                 }
                 if !waiting.isEmpty {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         ForEach(waiting.prefix(5), id: \.self) { person in
                             Button(person) { meetings.setSpeakerName(meeting.id, speaker: speaker, name: person) }
                                 .controlSize(.small)
@@ -255,17 +240,17 @@ private struct NameStatus: View {
                 let chosen = !(meeting.details.markedMine ?? []).isEmpty
                 Label(chosen ? "Picked by you" : "From your microphone", systemImage: chosen ? "checkmark" : "mic")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.quiet)
             } else {
                 Label("Named by you", systemImage: "checkmark")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.quiet)
             }
         case .recognized:
             HStack(spacing: 8) {
                 Label("Recognized by voice", systemImage: "waveform.badge.checkmark")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.quiet)
                 if speaker != MeetingSegment.me {
                     Button("Confirm") {
                         meetings.setSpeakerName(meeting.id, speaker: speaker, name: meeting.name(for: speaker))
@@ -275,9 +260,9 @@ private struct NameStatus: View {
                 }
             }
         case .suggested(let suggestion):
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text("Is this \(suggestion.name)?")
-                    .font(.callout.weight(.medium))
+                    .font(.callout)
                     .lineLimit(1)
                 Button("Yes") { meetings.acceptSuggestion(meeting.id, speaker: speaker) }
                     .controlSize(.small)
@@ -320,16 +305,13 @@ private struct EarlierRow: View {
 
     var body: some View {
         let count = offer.places.count
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(offer.name) also seems to talk in \(count == 1 ? "an earlier meeting" : "\(count) earlier meetings").")
-                Text("Only the name changes there. Lines, notes and Markdown files stay as they are.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Button("Not Now") { meetings.earlierOffer = nil }
-            Button("Name There Too") { meetings.acceptEarlier() }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(offer.name) may also be in \(count == 1 ? "an earlier meeting" : "\(count) earlier meetings").")
+            Spacer(minLength: 12)
+            Button("Not Now") { meetings.earlierOffer = nil }.fixedSize()
+            Button("Name Them Too") { meetings.acceptEarlier() }
+                .fixedSize()
+                .help("Only the name changes there")
         }
     }
 }
@@ -356,7 +338,7 @@ struct SpeakerLabel: View {
 
     var body: some View {
         if editable {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Menu {
                     if hasPage {
                         Button("Open \(pageName)") { navigation.openPerson(named: meeting.name(for: turn.speaker)) }
@@ -391,13 +373,15 @@ struct SpeakerLabel: View {
                 } label: {
                     Text(shortName)
                         .font(.subheadline.weight(.semibold))
-                        .accessibilityLabel("Said by \(meeting.name(for: turn.speaker)). Change who said this")
+                        .accessibilityLabel("Said by \(meeting.name(for: turn.speaker)). Change the speaker")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .tint(turn.speaker == MeetingSegment.me ? Theme.accent : Color.primary)
-                .help("Change who said this")
+                // A borderless menu draws its title 3 in: name and sentence share one left edge.
+                .padding(.leading, -3)
+                .tint(turn.speaker == MeetingSegment.me ? Theme.accentText : Color.primary)
+                .help("Change the speaker")
                 // Above the name, so the words it is about stay in sight.
                 .popover(item: $naming, arrowEdge: .top) { target in namePopover(target) }
                 sureness
@@ -405,7 +389,7 @@ struct SpeakerLabel: View {
         } else {
             Text(meeting.name(for: turn.speaker))
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(turn.speaker == MeetingSegment.me ? Theme.accent : Color.primary)
+                .foregroundStyle(turn.speaker == MeetingSegment.me ? Theme.accentText : Color.primary)
         }
     }
 
@@ -435,7 +419,7 @@ struct SpeakerLabel: View {
         case .recognized where turn.speaker != MeetingSegment.me:
             Image(systemName: "waveform")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Theme.quiet)
                 .help("Recognized by voice")
                 .accessibilityLabel("Recognized by voice")
         case .suggested(let suggestion):
@@ -506,11 +490,11 @@ extension NameSuggestion {
     var explanation: String {
         switch reason {
         case .voice: return "Sounds like \(name), but Sotto is not sure."
-        case .introduced: return "Someone with this voice said: \u{201C}\(quote ?? name)\u{201D}"
-        case .addressed: return "This voice answered after: \u{201C}\(quote ?? name)\u{201D}"
-        case .lastOne: return "\(name) is the only person you expected who has no voice yet."
-        case .brief: return "Too few words to tell. This voice sounds most like \(name)."
-        case .before: return "You called part of what this voice says \(name) before."
+        case .introduced: return "This speaker said: \u{201C}\(quote ?? name)\u{201D}"
+        case .addressed: return "This speaker answered after: \u{201C}\(quote ?? name)\u{201D}"
+        case .lastOne: return "\(name) is the only person you expected who is not named yet."
+        case .brief: return "Too few words to tell. Sounds most like \(name)."
+        case .before: return "You called part of what this speaker says \(name) before."
         }
     }
 }

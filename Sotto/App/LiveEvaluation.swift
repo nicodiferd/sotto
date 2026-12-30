@@ -147,7 +147,7 @@ extension VoiceEvaluation {
         for (track, file, name) in [(MeetingSegment.Track.mic, Optional(situation.mic), "mic"), (.system, situation.call, "call")] {
             let url = Paths.meetingAudioFile("\(id).\(name).sjournal")
             let recording = try file.map { try AVAudioFile(forReading: folder(entry).appendingPathComponent($0 + ".wav")) }
-            let chunks = try file.map { try JSONDecoder().decode([HeardChunk].self, from: Data(contentsOf: root.appendingPathComponent("cache/\(entry.id)/\($0).words.json"))) } ?? []
+            let chunks = try file.map { try JSONDecoder().decode([HeardChunk].self, from: Data(contentsOf: wordsFile(entry, $0))) } ?? []
             sides.append(Side(track: track, recording: recording, chunks: chunks, writer: try AudioJournalWriter(url: url, vault: model.vault), url: url))
         }
         let length = min(limit, entry.seconds)

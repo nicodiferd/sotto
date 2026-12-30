@@ -1,608 +1,453 @@
 import AppKit
-import KeyboardShortcuts
-import ServiceManagement
 import SwiftUI
-import UniformTypeIdentifiers
 
-struct SettingsView: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var store: Store
-    @EnvironmentObject private var controller: DictationController
-    @EnvironmentObject private var meetings: MeetingController
-    @EnvironmentObject private var settings: AppSettings
-    @EnvironmentObject private var models: ModelStatus
-    @EnvironmentObject private var permissions: Permissions
-    @EnvironmentObject private var backups: BackupService
-    @EnvironmentObject private var navigation: DashboardNavigation
+/// The groups of Settings, in the order they are shown.
+enum SettingsGroup: String, CaseIterable, Identifiable {
+    case dictation, sound, pill, cleanup, directory, captions, meetings, privacy, about
+    var id: String { rawValue }
 
-    @State private var launchAtLogin = !Practice.isOn && SMAppService.mainApp.status == .enabled
-    @State private var confirmDeleteOlder = false
-    @State private var confirmDeleteAll = false
-    @State private var confirmShowKey = false
-    @State private var showKey = false
-    @State private var showImportKey = false
-    @State private var importKeyText = ""
-    @State private var restoreTarget: BackupService.Snapshot?
-    @State private var message: String?
-    @State private var readingAloud = false
-    @State private var microphones: [AudioDevices.Input] = []
-    @State private var mediaPermission: [String: MediaPauser.Permission] = [:]
+    var title: String {
+        switch self {
+        case .dictation: return "Dictation"
+        case .sound: return "Sound"
+        case .pill: return "Pill"
+        case .cleanup: return "Cleanup"
+        case .directory: return "Directory"
+        case .captions: return "Captions"
+        case .meetings: return "Meetings"
+        case .privacy: return "Privacy"
+        case .about: return "About"
+        }
+    }
+}
+
+/// One setting, for the search field and for links from other screens
+/// ("settings:keep"). `name` is what the row is marked with, see `settingsRow`.
+struct SettingsEntry: Identifiable {
+    var name: String
+    var group: SettingsGroup
+    var title: String
+    /// Other words somebody might type for it.
+    var words = ""
+    var id: String { name }
+
+    static let all: [SettingsEntry] = [
+        .init(name: "keys", group: .dictation, title: "Dictate with Left Control and Left Option", words: "shortcut hotkey hold tap twice hands-free escape cancel"),
+        .init(name: "shortcut", group: .dictation, title: "Another shortcut to dictate", words: "hotkey keys custom"),
+        .init(name: "pasteLast", group: .dictation, title: "Paste the last dictation", words: "shortcut again"),
+        .init(name: "paste", group: .dictation, title: "Paste into the app I am using", words: "clipboard copy output accessibility cursor"),
+        .init(name: "cursor", group: .dictation, title: "Pasting", words: "clipboard after pasting never read text send it apps password cursor"),
+        .init(name: "login", group: .dictation, title: "Open Sotto at login", words: "launch start startup"),
+        .init(name: "microphone", group: .sound, title: "Microphone", words: "input device airpods"),
+        .init(name: "micOrder", group: .sound, title: "Use my microphones in this order", words: "input device first connected check hears best"),
+        .init(name: "sounds", group: .sound, title: "Sounds", words: "start stop tink pop quiet silent soft classic volume"),
+        .init(name: "media", group: .sound, title: "Pause Spotify and Music while I dictate", words: "player playing song"),
+        .init(name: "pill", group: .pill, title: "Pill: look, size and place", words: "indicator top bottom cursor appears delay words while talk quick note edit by voice fix last draft"),
+        .init(name: "cleanup", group: .cleanup, title: "Cleanup: Off, Tidy or Rewrite", words: "grammar punctuation style filler polish"),
+        .init(name: "model", group: .cleanup, title: "Cleanup model", words: "qwen download language llm"),
+        .init(name: "speech", group: .cleanup, title: "Speech model", words: "parakeet transcription download"),
+        .init(name: "apps", group: .cleanup, title: "Cleanup by app", words: "per app chat mail terminal coding notes period lists"),
+        .init(name: "boost", group: .directory, title: "Listen for Directory words", words: "vocabulary names boost spelling dictionary"),
+        .init(name: "projects", group: .directory, title: "Project folders", words: "repo code names teach learn wispr flow claude new words"),
+        .init(name: "captions", group: .captions, title: "Captions", words: "subtitles live words window size bigger dark light missed hear accessibility start launch open microphone"),
+        .init(name: "offer", group: .meetings, title: "Offer to record when a call starts", words: "zoom teams prompt panel"),
+        .init(name: "calendar", group: .meetings, title: "Use my calendar", words: "events attendees title"),
+        .init(name: "echo", group: .meetings, title: "Remove echo on speaker calls", words: "speakers cancellation microphone"),
+        .init(name: "name", group: .meetings, title: "Your name in notes", words: "me owner"),
+        .init(name: "voice", group: .meetings, title: "Learn my voice from my dictations", words: "speaker read aloud teach forget"),
+        .init(name: "liveNames", group: .meetings, title: "Name speakers during a meeting", words: "live who voices"),
+        .init(name: "notesModel", group: .meetings, title: "Notes model", words: "gemma summary bigger download meeting"),
+        .init(name: "meetingAudio", group: .meetings, title: "Meeting recordings", words: "audio keep retention delete"),
+        .init(name: "markdown", group: .meetings, title: "Save each meeting as Markdown", words: "export folder obsidian notes file"),
+        .init(name: "audio", group: .privacy, title: "Dictation recordings", words: "audio keep retention delete"),
+        .init(name: "keep", group: .privacy, title: "Keep for replay", words: "7 days corrected recordings play audio"),
+        .init(name: "folder", group: .privacy, title: "Data folder", words: "finder files encryption where"),
+        .init(name: "export", group: .privacy, title: "Export history", words: "json markdown save"),
+        .init(name: "backups", group: .privacy, title: "Back up automatically", words: "backup folder snapshot"),
+        .init(name: "restore", group: .privacy, title: "Restore from a backup", words: "backup undo go back snapshot"),
+        .init(name: "recoveryKey", group: .privacy, title: "Recovery key", words: "import key password another mac"),
+        .init(name: "words", group: .privacy, title: "Move my words to another Mac", words: "bring in directory snippets switches shortcuts transfer file passphrase new computer"),
+        .init(name: "delete", group: .privacy, title: "Delete All Data", words: "erase remove everything reset"),
+        .init(name: "new", group: .about, title: "What\u{2019}s new, Tests and Quality", words: "features switches version review numbers trials advanced 4.0 4.1"),
+    ]
+
+    /// Every word of what was typed has to begin a word of the setting.
+    static func search(_ text: String) -> [SettingsEntry] {
+        let wanted = words(text)
+        guard !wanted.isEmpty else { return [] }
+        return all.filter { has(wanted, in: $0.title + " " + $0.words) }
+    }
+
+    /// The switches whose title has every word that was typed. Most of them have no row in Settings,
+    /// so what is found is the switch itself.
+    static func switches(_ text: String) -> [Feature] {
+        let wanted = words(text)
+        guard !wanted.isEmpty else { return [] }
+        return Feature.all.filter { has(wanted, in: $0.title) }
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    private static func has(_ wanted: [String], in text: String) -> Bool {
+        let there = words(text)
+        return wanted.allSatisfy { want in there.contains { $0.hasPrefix(want) } }
+    }
+}
+
+/// The help shown in Settings, in one place so that it can be counted: under
+/// 200 words in all for the settings 3.0 had. What needs more is behind a question mark (`MoreHelp`).
+enum SettingsHelp {
+    static let keysHold = "Hold to talk, let go to finish"
+    static let keysTwice = "Tap twice to keep talking, once more to finish"
+    static let keysCancel = "Escape cancels"
+    static let keysAccess = "Needs Accessibility access, like pasting."
+    static let microphone = "Also used for meetings."
+    static let micOrder = "Uses the first one connected."
+    static let paste = "Otherwise the text is only copied."
+    /// 4.0's way of finding Directory words, and 3.0's.
+    static let boost = "Also names on screen and in your project."
+    static let boostBefore = "Uses a second small speech model, about 100 MB."
+    static let offer = "Sotto never records on its own."
+    static let calendar = "For the title and who is there."
+    static let voice = "So a meeting knows which voice is yours."
+    static let keep = "Play it in History or transcribe it again."
+    static let older = "Stays until you delete it."
+    static let before4 = "To go back, quit Sotto and open 3.0: it reads the same history, and this copy is the spare."
+
+    static let shown = [
+        keysHold, keysTwice, keysCancel, keysAccess, microphone, micOrder, paste, boost, offer, calendar, voice, keep, older, before4,
+    ] + AppSettings.CleanupStyle.allCases.map(\.summary)
+
+    static var words: Int { shown.reduce(0) { $0 + $1.wordCount } }
+}
+
+/// The rest of an explanation, for whoever asks.
+struct MoreHelp: View {
+    let text: String
+    @State private var shows = false
+    init(_ text: String) { self.text = text }
 
     var body: some View {
-        Form {
-            shortcutSection
-            microphoneSection
-            outputSection
-            whileDictatingSection
-            dictionarySection
-            cleanupSection
-            meetingsSection
-            privacySection
-            backupSection
-            dangerSection
+        Button("More about this", systemImage: "questionmark.circle") { shows = true }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("More about this")
+            .popover(isPresented: $shows, arrowEdge: .bottom) {
+                Text(text)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .frame(width: 300, alignment: .leading)
+            }
+    }
+}
+
+/// The words of a row: its title with the question mark right after it, and
+/// at most one short line under it.
+struct RowLabel: View {
+    let title: String
+    var caption: String?
+    var help: String?
+
+    init(_ title: String, caption: String? = nil, help: String? = nil) {
+        self.title = title
+        self.caption = caption
+        self.help = help
+    }
+
+    var body: some View {
+        if let help {
+            HStack(spacing: 4) {
+                Text(title)
+                MoreHelp(help)
+            }
+        } else {
+            Text(title)
         }
-        .formStyle(.grouped)
+        if let caption { Text(caption) }
+    }
+}
+
+/// A switch with its words on the left.
+struct SwitchRow: View {
+    let title: String
+    var caption: String?
+    var help: String?
+    @Binding var isOn: Bool
+
+    init(_ title: String, caption: String? = nil, help: String? = nil, isOn: Binding<Bool>) {
+        self.title = title
+        self.caption = caption
+        self.help = help
+        _isOn = isOn
+    }
+
+    var body: some View {
+        LabeledContent {
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch)
+        } label: {
+            RowLabel(title, caption: caption, help: help)
+        }
+    }
+}
+
+private struct SettingsRow: ViewModifier {
+    @EnvironmentObject private var navigation: DashboardNavigation
+    let name: String
+
+    func body(content: Content) -> some View {
+        content
+            .id("setting." + name)
+            .background {
+                // A link or a search result came here: show which row it meant.
+                // Not for a whole group that was opened: only for a row somebody asked for.
+                if navigation.settingsTarget == name, SettingsGroup(rawValue: name) == nil {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.match).padding(.horizontal, -8).padding(.vertical, -4)
+                }
+            }
+    }
+}
+
+extension View {
+    /// Gives a row of Settings its name, so that search and links find it.
+    func settingsRow(_ name: String) -> some View { modifier(SettingsRow(name: name)) }
+}
+
+/// Each section is in its own file in `Settings`. A new one is a file there
+/// and one line in `sections` below, under its group.
+struct SettingsView: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var navigation: DashboardNavigation
+    @State private var message: String?
+    @State private var group = SettingsGroup.dictation
+    @State private var search: String
+
+    /// `search`: what stands in the search field at first, for a picture.
+    init(search: String = "") { _search = State(initialValue: search) }
+
+    @ViewBuilder private func sections(_ group: SettingsGroup) -> some View {
+        switch group {
+        case .dictation:
+            ShortcutSection()
+            OutputSection()
+            LoginSection(message: $message)
+        case .sound:
+            MicrophoneOrderSection()
+            SoundsSection()
+            MediaSection()
+        case .pill:
+            PillSection()
+        case .cleanup:
+            CleanupSection()
+            AppsSection()
+        case .directory:
+            DirectorySection()
+        case .captions:
+            CaptionsSection()
+        case .meetings:
+            MeetingsSection(message: $message)
+        case .privacy:
+            PrivacySection(message: $message)
+            BackupsSection(message: $message)
+            DangerSection()
+        case .about:
+            AboutSection()
+        }
+    }
+
+    var body: some View {
+        Group {
+            if settings.isOn(.settingsGroups) { grouped } else { onePage }
+        }
         .navigationTitle("Settings")
         .alert("Sotto", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: {
             Text(message ?? "")
         }
-        .sheet(isPresented: $showKey) { recoveryKeySheet }
-        .sheet(isPresented: $readingAloud) { ReadAloudSheet() }
-        .sheet(isPresented: $showImportKey) { importKeySheet }
     }
 
-    // MARK: Shortcut
-
-    private var shortcutSection: some View {
-        Section("Shortcut") {
-            Toggle(isOn: $settings.modifierChordEnabled) {
-                Text("Dictate with Left Control + Left Option")
-                Text(
-                    permissions.accessibility
-                        ? "Uses the two keys on the left side only. Other shortcuts that start with them still work."
-                        : "Needs Accessibility access, the same permission as pasting."
-                )
-            }
-            if !Practice.isOn { KeyboardShortcuts.Recorder("Dictate, custom shortcut", name: .dictate) }
-            LabeledContent("Hold") { Text("Records while held, finishes when you let go") }
-            LabeledContent("Tap twice") { Text("Records hands-free, one more tap finishes") }
-            if !Practice.isOn { KeyboardShortcuts.Recorder("Paste last dictation", name: .pasteLast) }
-            LabeledContent("Cancel a recording", value: "Escape")
-            Toggle("Play start and stop sounds", isOn: $settings.playSounds)
-            Toggle("Open Sotto at login", isOn: $launchAtLogin)
-                .disabled(Practice.isOn)
-                .onChange(of: launchAtLogin) { _, enabled in
-                    do {
-                        if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                    } catch {
-                        message = "Could not change the login item: \(error.localizedDescription)"
-                        launchAtLogin = SMAppService.mainApp.status == .enabled
-                    }
-                }
+    /// As in 3.0: everything on one long page, in the order it had.
+    private var onePage: some View {
+        Form {
+            ShortcutSection()
+            OutputSection()
+            MicrophoneOrderSection()
+            SoundsSection()
+            MediaSection()
+            LoginSection(message: $message)
+            ForEach([SettingsGroup.pill, .cleanup, .directory, .captions, .meetings]) { sections($0) }
+            PrivacySection(message: $message)
+            BackupsSection(message: $message)
+            AboutSection()
+            DangerSection()
         }
+        .formStyle(.grouped)
     }
 
-    // MARK: Microphone
-
-    private var microphoneSection: some View {
-        Section {
-            Picker("Microphone", selection: $settings.microphoneUID) {
-                Text("System default").tag("")
-                ForEach(microphones) { Text($0.name).tag($0.uid) }
-                if !settings.microphoneUID.isEmpty, !microphones.contains(where: { $0.uid == settings.microphoneUID }) {
-                    Text("Not connected").tag(settings.microphoneUID)
-                }
-            }
-        } footer: {
-            Text("Used for dictation and meetings. If the chosen microphone is not connected, the system default is used.")
-        }
-        .onAppear { microphones = AudioDevices.inputs() }
-    }
-
-    // MARK: Output
-
-    private var outputSection: some View {
-        Section {
-            Toggle("Paste into the app I am using", isOn: $settings.autoPaste)
-            if settings.autoPaste && !permissions.accessibility {
-                HStack {
-                    Label("Accessibility access is needed to paste", systemImage: "exclamationmark.circle")
-                        .foregroundStyle(Theme.warning)
-                    Spacer()
-                    Button("Allow") { OutputService.requestAccessibility() }
-                }
-            }
-        } header: {
-            Text("Output")
-        } footer: {
-            Text("Finished text is always copied to the clipboard. Pasting is an extra step on top.")
-        }
-    }
-
-    // MARK: While dictating
-
-    private var whileDictatingSection: some View {
-        Section {
-            Toggle(isOn: $settings.pauseMediaWhileDictating) {
-                Text("Pause Spotify and Music while I dictate")
-                Text("Only a player that is playing is paused, and it resumes when you stop talking.")
-            }
-            .onChange(of: settings.pauseMediaWhileDictating) { _, enabled in
-                if enabled { checkMediaPermission() }
-            }
-            if settings.pauseMediaWhileDictating {
-                LabeledContent("Permission") {
-                    HStack {
-                        Text(mediaPermissionSummary)
-                            .foregroundStyle(mediaPermission.values.contains(.denied) ? Theme.warning : .secondary)
-                        Button("Check") { checkMediaPermission() }
-                        if mediaPermission.values.contains(.denied) {
-                            Button("Open Settings") { OutputService.openAutomationSettings() }
-                        }
-                    }
-                }
-            }
-        } header: {
-            Text("While dictating")
-        } footer: {
-            Text("macOS asks once to let Sotto control each player. Open Spotify or Music, then click Check to answer that now instead of during a dictation.")
-        }
-    }
-
-    private var mediaPermissionSummary: String {
-        guard !mediaPermission.isEmpty else { return "Not checked yet" }
-        return MediaPauser.players.map { player in
-            let state: String
-            switch mediaPermission[player.name] ?? .notRunning {
-            case .allowed: state = "allowed"
-            case .denied: state = "not allowed"
-            case .notAsked: state = "not asked yet"
-            case .notRunning: state = "not open"
-            }
-            return "\(player.name) \(state)"
-        }
-        .joined(separator: ", ")
-    }
-
-    private func checkMediaPermission() {
-        controller.requestMediaPermission { result in mediaPermission = result }
-    }
-
-    // MARK: Dictionary
-
-    private var dictionarySection: some View {
-        Section {
-            Toggle(isOn: $settings.vocabularyBoost) {
-                Text("Listen for my dictionary words while transcribing")
-                Text("Uses a second small speech model (about 100 MB, downloaded once from Hugging Face, runs on this Mac).")
-            }
-            LabeledContent("Directory") {
-                HStack {
-                    Text("\(store.terms.filter(\.enabled).count) words").foregroundStyle(.secondary)
-                    Button("Open Directory") { navigation.tab = .dictionary }
-                }
-            }
-        } header: {
-            Text("Directory")
-        } footer: {
-            Text("Misheard spellings in your dictionary are always fixed after transcription, and the cleanup model is told how to spell the words a dictation mentions. The original transcript is kept unchanged.")
-        }
-    }
-
-    // MARK: Cleanup
-
-    private var cleanupSection: some View {
-        Section {
-            Picker("Cleanup", selection: cleanupChoice) {
-                Text("Off").tag("off")
-                ForEach(AppSettings.CleanupStyle.allCases) { Text($0.title).tag($0.rawValue) }
-            }
-            .pickerStyle(.segmented)
-            Text(settings.cleanupEnabled ? settings.cleanupStyle.summary : "Dictations are delivered exactly as heard.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            if settings.cleanupEnabled {
-                Picker("Model", selection: $settings.polishModelID) {
-                    ForEach(AppSettings.polishModels) { Text($0.title).tag($0.id) }
-                }
-                .onChange(of: settings.polishModelID) { _, id in
-                    Task {
-                        await model.unloadPolishModel()
-                        if settings.isPolishModelDownloaded(id) { await model.loadPolishModel() }
-                    }
-                }
-                .disabled(models.polish.isBusy)
-                LabeledContent("Status") { polishStatus }
-            }
-            LabeledContent("Speech model") { speechStatus }
-        } header: {
-            Text("Cleanup and models")
-        } footer: {
-            Text("Both models run on this Mac. They are downloaded once from Hugging Face and nothing you say is sent anywhere. The original transcript is always kept next to the corrected one.")
-        }
-    }
-
-    /// Off, Tidy or Rewrite as one choice.
-    private var cleanupChoice: Binding<String> {
-        Binding(
-            get: { settings.cleanupEnabled ? settings.cleanupStyle.rawValue : "off" },
-            set: { value in
-                if let style = AppSettings.CleanupStyle(rawValue: value) {
-                    settings.cleanupStyle = style
-                    settings.cleanupEnabled = true
-                } else {
-                    settings.cleanupEnabled = false
-                }
-            })
-    }
-
-    @ViewBuilder private var polishStatus: some View {
-        switch models.polish {
-        case .ready: Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-        case .notDownloaded: Button("Download") { Task { await model.loadPolishModel() } }
-        case .downloading(let fraction): ProgressView(value: fraction).frame(width: 140)
-        case .loading: Text("Loading").foregroundStyle(.secondary)
-        case .failed(let error):
-            HStack {
-                Text(error).foregroundStyle(Theme.warning).lineLimit(2)
-                Button("Retry") { Task { await model.loadPolishModel() } }
-            }
-        }
-    }
-
-    @ViewBuilder private var speechStatus: some View {
-        switch models.speech {
-        case .ready: Label("Parakeet v3 ready", systemImage: "checkmark.circle.fill").foregroundStyle(Theme.success)
-        case .notDownloaded: Button("Download") { Task { await model.loadSpeechModel() } }
-        case .downloading(let fraction): ProgressView(value: fraction).frame(width: 140)
-        case .loading: Text("Loading").foregroundStyle(.secondary)
-        case .failed(let error):
-            HStack {
-                Text(error).foregroundStyle(Theme.warning).lineLimit(2)
-                Button("Retry") { Task { await model.loadSpeechModel() } }
-            }
-        }
-    }
-
-    // MARK: Privacy
-
-    private var meetingsSection: some View {
-        Section {
-            TextField("Your name in notes", text: $settings.meetingName, prompt: Text("Me"))
-            Toggle(isOn: $settings.meetingPromptEnabled) {
-                Text("Offer to record when a call starts")
-                Text("A small panel appears when Zoom, Teams, Discord, Slack, FaceTime, another call app or a browser call starts using the microphone. Sotto never records on its own.")
-            }
-            if !settings.meetingPromptMutedApps.isEmpty {
-                LabeledContent("Never offered for") {
-                    HStack {
-                        Text(settings.meetingPromptMutedApps.joined(separator: ", ")).foregroundStyle(.secondary)
-                        Button("Reset") { settings.meetingPromptMutedApps = [] }
-                    }
-                }
-            }
-            Toggle(isOn: $settings.meetingCalendarEnabled) {
-                Text("Use my calendar")
-                Text("Fills in the meeting's title and attendees, and offers to record a minute before a meeting with a call link. Read on this Mac only.")
-            }
-            .onChange(of: settings.meetingCalendarEnabled) { _, enabled in
-                guard enabled, !model.watcher.calendarAllowed else { return }
-                Task {
-                    if !(await model.watcher.requestCalendar()) {
-                        settings.meetingCalendarEnabled = false
-                        message = "Calendar access was not given. You can allow it in System Settings, Privacy & Security, Calendars."
-                    }
-                }
-            }
-            Toggle(isOn: $settings.meetingEchoCancellation) {
-                Text("Keep the call out of my microphone")
-                Text("For calls on speakers: what the Mac plays is removed from your microphone, so the others' words are not labelled as yours. Turn it off if your side sounds cut off.")
-            }
-            Toggle(isOn: $settings.learnOwnVoice) {
-                Text("Learn my voice from my dictations")
-                Text("Lets a meeting tell which voice is yours, also when others share your microphone. Only numbers that describe the voice are kept, encrypted, on this Mac.")
-            }
-            LabeledContent("My voice") {
-                HStack {
-                    Text(ownVoice).foregroundStyle(.secondary)
-                    Button("Read a Short Text\u{2026}") { readingAloud = true }
-                        .help("Teaches Sotto your voice right away, in about 20 seconds")
-                    if !store.ownerVoice.samples.isEmpty {
-                        Button("Forget") {
-                            // Left on, the next dictation would teach it again.
-                            settings.learnOwnVoice = false
-                            store.forgetOwnerVoice()
-                        }
-                        .help("Stops learning from your dictations. " + BackupService.voiceStays)
-                    }
-                }
-            }
-            Toggle(isOn: $settings.liveNames) {
-                Text("Name voices during a meeting")
-                Text("Names appear while people talk. A dictation goes first, and so does battery life in Low Power Mode. Without this, voices are named when the meeting ends.")
-            }
-            Picker(selection: $settings.meetingAudioRetention) {
-                ForEach(AppSettings.MeetingAudioRetention.allCases) { Text($0.title).tag($0) }
-            } label: {
-                Text("Meeting recordings")
-                Text("While a recording is kept, its voices can be told apart again.")
-            }
-            .onChange(of: settings.meetingAudioRetention) { _, _ in meetings.sweepAudio() }
-            LabeledContent("Save each meeting as Markdown") {
-                HStack {
-                    Text(settings.meetingExportFolderPath.isEmpty
-                        ? "Off" : (settings.meetingExportFolderPath as NSString).abbreviatingWithTildeInPath)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Button("Choose…") { chooseMeetingFolder() }
-                    if !settings.meetingExportFolderPath.isEmpty {
-                        Button("Turn Off") { settings.meetingExportFolderPath = "" }
-                    }
-                }
-            }
-        } header: {
-            Text("Meetings")
-        } footer: {
-            Text("Meeting notes use this name for what you said and for your action items. The transcript always labels you Me. A Markdown copy is a plain, unencrypted file that other apps and AI assistants can read: choose a folder only if you want that.")
-        }
-    }
-
-    private var ownVoice: String {
-        if store.ownerVoice.profile != nil { return "Known" }
-        let count = store.ownerVoice.samples.count
-        return count == 0 ? "Not known yet" : "Learning, \(count) \(count == 1 ? "dictation" : "dictations") so far"
-    }
-
-    private var privacySection: some View {
-        Section {
-            Picker("Audio recordings", selection: $settings.audioRetention) {
-                ForEach(AppSettings.AudioRetention.allCases) { Text($0.title).tag($0) }
-            }
-            .onChange(of: settings.audioRetention) { _, _ in
-                controller.sweepAudio()
-                meetings.sweepAudio()
-            }
-            LabeledContent("Encryption", value: "AES-256, key in your Keychain")
-            LabeledContent("Data folder") {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Paths.root]) }
-            }
-            LabeledContent("Export history") {
-                HStack {
-                    Button("JSON…") { export(json: true) }
-                    Button("Markdown…") { export(json: false) }
-                }
-                .disabled(store.items.isEmpty)
-            }
-        } header: {
-            Text("Privacy")
-        } footer: {
-            Text("Audio is encrypted while it is recorded. Cancelled or failed recordings keep their audio for 7 days so they can be transcribed from History. Exports are plain text: store them somewhere safe.")
-        }
-    }
-
-    // MARK: Backups
-
-    private var backupSection: some View {
-        Section {
-            Toggle("Back up automatically", isOn: $settings.backupsEnabled)
-            LabeledContent("Folder") {
-                HStack {
-                    Text(settings.backupFolder.path)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(.secondary)
-                    Button("Change…") { chooseBackupFolder() }.disabled(Practice.isOn)
-                    Button("Show") {
-                        try? Paths.ensureDirectory(settings.backupFolder)
-                        NSWorkspace.shared.activateFileViewerSelecting([settings.backupFolder])
-                    }
-                }
-            }
-            Stepper("Keep the newest \(settings.backupKeepCount) snapshots", value: $settings.backupKeepCount, in: 3...200)
-            LabeledContent("Last backup") {
-                HStack {
-                    Text(backups.lastBackup.map { $0.relativeDescription } ?? "None yet")
-                        .foregroundStyle(.secondary)
-                    Button("Back Up Now") {
-                        if backups.backupNow() == nil { message = backups.lastError ?? "The backup failed." }
-                    }
-                    .disabled(store.items.isEmpty)
-                }
-            }
-            if !backups.snapshots.isEmpty {
-                Picker("Restore from", selection: $restoreTarget) {
-                    Text("Choose a snapshot").tag(BackupService.Snapshot?.none)
-                    ForEach(backups.snapshots.prefix(30)) { snapshot in
-                        Text(snapshot.date.formatted(date: .abbreviated, time: .standard))
-                            .tag(BackupService.Snapshot?.some(snapshot))
-                    }
-                }
-                if let target = restoreTarget {
-                    Button("Restore This Snapshot") { restore(target) }
-                        .disabled(meetings.isBusy)
-                        .help(meetings.isBusy ? "Wait until the meeting is finished" : "Replaces the history with this snapshot")
-                }
-            }
-            if let older = backups.olderSnapshot {
-                LabeledContent {
-                    HStack {
-                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([older]) }
-                        Button("Delete…") { confirmDeleteOlder = true }
-                            .confirmationDialog("Delete the copy from before 0.3.0?", isPresented: $confirmDeleteOlder) {
-                                Button("Delete", role: .destructive) { backups.deleteOlderSnapshot() }
-                            } message: {
-                                Text("It is the only one, and what going back to 0.2.0 needs.")
+    private var grouped: some View {
+        let found = SettingsEntry.search(search)
+        let switches = SettingsEntry.switches(search)
+        return ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                // In the form's own column, so the first tab stands on the cards' left edge at every width.
+                tabs
+                    .frame(maxWidth: Theme.pageWidth, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity)
+                Form {
+                    if !search.isEmpty {
+                        Section(found.isEmpty && switches.isEmpty ? "No setting matches \u{201C}\(search)\u{201D}" : counted(found.count + switches.count, "setting")) {
+                            ForEach(found) { entry in
+                                Button {
+                                    search = ""
+                                    navigation.open("settings:" + entry.name)
+                                } label: {
+                                    LabeledContent(entry.title) { Text(entry.group.title) }.contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("\(entry.title), in \(entry.group.title)")
                             }
-                    }
-                } label: {
-                    Text("Copy from before 0.3.0")
-                    Text("Your history as the version before left it. It stays until you delete it.")
-                }
-            }
-            LabeledContent("Recovery key") {
-                HStack {
-                    Button("Show…") { confirmShowKey = true }
-                    Button("Import…") { showImportKey = true }
-                }
-            }
-        } header: {
-            Text("Backups")
-        } footer: {
-            Text("Snapshots contain encrypted text only. To read them on another Mac, or after erasing this one, you need the recovery key. Save it in your password manager.")
-        }
-        .confirmationDialog("Show the recovery key?", isPresented: $confirmShowKey) {
-            Button("Show Key") { showKey = true }
-        } message: {
-            Text("Anyone with this key and your backup files can read your dictation history. Make sure nobody can see your screen.")
-        }
-    }
-
-    // MARK: Danger
-
-    private var dangerSection: some View {
-        Section {
-            Button("Delete All Data…", role: .destructive) { confirmDeleteAll = true }
-                .confirmationDialog("Delete everything Sotto has stored?", isPresented: $confirmDeleteAll) {
-                    Button("Delete Everything and Quit", role: .destructive) { model.deleteEverything() }
-                } message: {
-                    Text(meetings.deleteAllMessage)
-                }
-        } footer: {
-            Text("\(store.items.count) dictations stored.")
-        }
-    }
-
-    // MARK: Sheets
-
-    private var recoveryKeySheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Recovery key").font(.title2.weight(.semibold))
-            Text("Store this in your password manager. It is never shown unless you ask.")
-                .foregroundStyle(.secondary)
-            Text(model.vault.recoveryKey)
-                .font(.body.monospaced())
-                .textSelection(.enabled)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            HStack {
-                Button("Copy") { OutputService.copy(model.vault.recoveryKey) }
-                Spacer()
-                Button("Done") { showKey = false }.keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(20)
-        .frame(width: 460)
-    }
-
-    private var importKeySheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Import a recovery key").font(.title2.weight(.semibold))
-            Text("Use this before restoring a backup made on another Mac. History encrypted with the current key will become unreadable until you import that key again, so save the current key first. Sotto quits after importing.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            SecureField("Recovery key", text: $importKeyText)
-            HStack {
-                Button("Cancel") {
-                    importKeyText = ""
-                    showImportKey = false
-                }
-                Spacer()
-                Button("Import and Quit") { importKey() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(importKeyText.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .padding(20)
-        .frame(width: 460)
-    }
-
-    // MARK: Actions
-
-    private func importKey() {
-        do {
-            try Vault.importRecoveryKey(importKeyText)
-            importKeyText = ""
-            NSApp.terminate(nil)
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    private func chooseMeetingFolder() {
-        // The practice copy has one folder to choose, its own.
-        if Practice.isOn { return settings.meetingExportFolderPath = Paths.root.appendingPathComponent("markdown").path }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Save Meetings Here"
-        if panel.runModal() == .OK, let url = panel.url { settings.meetingExportFolderPath = url.path }
-    }
-
-    private func chooseBackupFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Use This Folder"
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.backupFolderPath = url.path
-            backups.refresh()
-        }
-    }
-
-    private func restore(_ snapshot: BackupService.Snapshot) {
-        do {
-            try backups.restore(snapshot.url)
-            restoreTarget = nil
-            message = "Restored \(store.items.count) dictations. Your previous history was saved as a pre-restore snapshot in the backup folder."
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
-    private func export(json: Bool) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = json ? "sotto-history.json" : "sotto-history.md"
-        panel.allowedContentTypes = [json ? .json : .plainText]
-        panel.message = "This export is not encrypted."
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let items = store.items.filter { !$0.unreadable && !$0.rawText.isEmpty }
-        do {
-            let data: Data
-            if json {
-                let rows = items.map { item -> [String: Any] in
-                    var row: [String: Any] = [
-                        "id": item.id,
-                        "createdAt": item.createdAt.exportStamp,
-                        "durationSeconds": item.duration,
-                        "original": item.rawText,
-                    ]
-                    if let clean = item.cleanText { row["corrected"] = clean }
-                    if let app = item.targetApp { row["app"] = app }
-                    return row
-                }
-                data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
-            } else {
-                var text = "# Sotto history\n"
-                for item in items {
-                    text += "\n## \(item.createdAt.formatted(date: .abbreviated, time: .shortened))\n\n"
-                    if let clean = item.cleanText {
-                        text += "\(clean)\n\n**Original:** \(item.rawText)\n"
+                            ForEach(switches) { feature in
+                                Toggle(isOn: Binding(get: { settings.isOn(feature) }, set: { turn(feature, $0) })) {
+                                    Text(feature.title)
+                                    Text(feature.line)
+                                }
+                            }
+                        }
                     } else {
-                        text += "\(item.rawText)\n"
+                        sections(group)
                     }
                 }
-                data = Data(text.utf8)
+                .formStyle(.grouped)
             }
-            try data.write(to: url, options: .atomic)
-            Paths.restrictToOwner(url)
-        } catch {
-            message = error.localizedDescription
+            .searchable(text: $search, placement: .toolbar, prompt: "Search settings")
+            .onAppear {
+                show(navigation.settingsTarget, proxy)
+                letGo()
+            }
+            .onChange(of: group) { _, _ in letGo() }
+            .onChange(of: navigation.settingsTarget) { _, name in show(name, proxy) }
         }
+    }
+
+    /// A switch found by search. Off it stays when it needs a model first: then that is what opens.
+    private func turn(_ feature: Feature, _ isOn: Bool) {
+        if Review.turn(feature, on: isOn, settings) { return }
+        search = ""
+        navigation.open("settings:notesModel", hint: AppSettings.checkedNotesNeed)
+    }
+
+    private var tabs: some View {
+        // Nine names, each as wide as its bold form, in the 560 points a 780 window gives.
+        HStack(spacing: 0) {
+            ForEach(SettingsGroup.allCases) { item in
+                Button {
+                    group = item
+                    search = ""
+                } label: {
+                    // As wide as its bold form, so that the others stay where they are when it is chosen.
+                    Text(item.title)
+                        .fontWeight(.semibold)
+                        .hidden()
+                        .overlay { Text(item.title).fontWeight(group == item ? .semibold : .regular).fixedSize() }
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(group == item ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(group == item ? [.isSelected] : [])
+                .accessibilityLabel("\(item.title) settings")
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.callout)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Groups of settings")
+    }
+
+    /// Nothing has the keyboard on opening: a stray key must not land in a field.
+    private func letGo() {
+        DispatchQueue.main.async {
+            for window in NSApp.windows where window.firstResponder is NSText { window.makeFirstResponder(nil) }
+        }
+    }
+
+    /// Opens the group a row is in, brings the row into sight and marks it for a moment.
+    private func show(_ name: String?, _ proxy: ScrollViewProxy) {
+        guard let name else { return }
+        if let entry = SettingsEntry.all.first(where: { $0.name == name }) {
+            group = entry.group
+        } else if let named = SettingsGroup(rawValue: name) {
+            group = named
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo("setting." + name, anchor: .center) }
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if navigation.settingsTarget == name { navigation.settingsTarget = nil }
+        }
+    }
+}
+
+/// The pages about this version: what is new, the tests and how dictations went.
+struct AboutSection: View {
+    @EnvironmentObject private var settings: AppSettings
+    @EnvironmentObject private var navigation: DashboardNavigation
+
+    var body: some View {
+        Section("Sotto \(Review.version)") {
+            // No count of decisions here: 4.2 asks for none, and the older ones are counted on the page.
+            LabeledContent("What\u{2019}s new") { Button("Open") { navigation.open("review") }.accessibilityLabel("Open What\u{2019}s new") }
+            .settingsRow("new")
+            if settings.isOn(.trials) {
+                LabeledContent("Tests") { Button("Open") { navigation.open("trials") }.accessibilityLabel("Open Tests") }
+            }
+            if settings.isOn(.quality) {
+                LabeledContent("Quality") { Button("Open") { navigation.open("quality") }.accessibilityLabel("Open Quality") }
+            }
+        }
+    }
+}
+
+/// Left Control and Left Option on a keyboard's corner, and what they do.
+struct KeysPicture: View {
+    private func key(_ symbol: String, _ name: String, lit: Bool) -> some View {
+        VStack(spacing: 2) {
+            Text(symbol).font(.system(size: 13, weight: .medium))
+            if !name.isEmpty { Text(name).font(.system(size: 9, weight: .medium)) }
+        }
+        .frame(width: lit ? 52 : 34, height: 36)
+        .foregroundStyle(lit ? Color.white : Theme.quiet)
+        .background(lit ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.quaternary), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            HStack(spacing: 4) {
+                key("fn", "", lit: false)
+                key("\u{2303}", "control", lit: true)
+                key("\u{2325}", "option", lit: true)
+                key("\u{2318}", "", lit: false)
+            }
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SettingsHelp.keysHold)
+                Text(SettingsHelp.keysTwice)
+                Text(SettingsHelp.keysCancel)
+            }
+            .font(.callout)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Left Control and Left Option. \(SettingsHelp.keysHold). \(SettingsHelp.keysTwice). \(SettingsHelp.keysCancel).")
     }
 }

@@ -1,6 +1,14 @@
 build/
 DerivedData/
-*.xcodeproj
+# The project is made from project.yml. Only the exact package versions are kept.
+*.xcodeproj/*
+!Sotto.xcodeproj/project.xcworkspace/
+Sotto.xcodeproj/project.xcworkspace/*
+!Sotto.xcodeproj/project.xcworkspace/xcshareddata/
+Sotto.xcodeproj/project.xcworkspace/xcshareddata/*
+!Sotto.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
+Sotto.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/*
+!Sotto.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 .DS_Store
 xcuserdata/
 dist/

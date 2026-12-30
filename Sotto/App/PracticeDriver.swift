@@ -9,6 +9,7 @@ import SwiftUI
 ///
 ///     menus                     every menu button in the window, with its items
 ///     choose 3 > Same Person As > Priya
+///     tab dictionary            a tab, or a row of Settings: settings:keep
 ///     person dana lopez         the "Said by" filter; nothing for anyone
 ///     when Last 7 days          the date filter
 ///     press Delete All Data…   a button by its name, also one that opens a sheet
@@ -34,6 +35,9 @@ enum PracticeDriver {
 
     private static func run(_ command: String) -> String {
         let word = command.prefix { $0 != " " }
+        // Screens describe themselves only once somebody has asked the app the way VoiceOver does.
+        var asked: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier), kAXWindowsAttribute as CFString, &asked)
         let rest = command.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
         switch word {
         case "menus":
@@ -43,6 +47,9 @@ enum PracticeDriver {
             let buttons = menuButtons()
             guard let number = Int(path[0]), buttons.indices.contains(number - 1) else { return "no such menu" }
             return choose(menu(of: buttons[number - 1]), Array(path.dropFirst()))
+        case "tab":
+            DashboardWindow.shared.navigation.open(rest)
+            return rest
         case "person":
             // Its menu is not a button of its own, so only what it sets can be tried.
             DashboardWindow.shared.navigation.searchPerson = rest.isEmpty ? nil : rest
@@ -137,6 +144,9 @@ enum PracticeDriver {
     }
 
     // MARK: VoiceOver
+
+    /// Everything VoiceOver would read in a window, for the self test.
+    static func spoken(in window: NSWindow) -> String { read(window, "") }
 
     private static func read(_ element: NSObject, _ indent: String) -> String {
         guard indent.count < 60 else { return "" }

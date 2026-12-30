@@ -356,6 +356,13 @@ enum SearchBench {
         return code == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
     }
 
+    /// What the calling thread worked, without what it waited. Only for work that stays on it.
+    static func processorMilliseconds(_ work: () -> Void) -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        work()
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6
+    }
+
     static func milliseconds(_ work: () -> Void) -> Double {
         let start = DispatchTime.now().uptimeNanoseconds
         work()

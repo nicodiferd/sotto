@@ -10,7 +10,7 @@ final class MeetingPromptController {
     private var subscription: AnyCancellable?
 
     init(watcher: MeetingWatcher) {
-        let size = NSSize(width: 380, height: 132)
+        let size = Self.size(folded: false)
         panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -20,20 +20,27 @@ final class MeetingPromptController {
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.contentView = NSHostingView(rootView: MeetingPromptView(watcher: watcher))
+        let host = NSHostingView(rootView: MeetingPromptView(watcher: watcher))
+        // The panel says how large it is, not the words in it.
+        host.sizingOptions = []
+        panel.contentView = host
 
-        subscription = watcher.$offer
-            .removeDuplicates()
-            .sink { [weak self] offer in
-                if offer == nil { self?.panel.orderOut(nil) } else { self?.show() }
+        subscription = watcher.$offer.combineLatest(watcher.$isFolded)
+            .removeDuplicates { $0 == $1 }
+            .sink { [weak self] offer, isFolded in
+                if offer == nil { self?.panel.orderOut(nil) } else { self?.show(folded: isFolded) }
             }
     }
 
-    private func show() {
+    static func size(folded: Bool) -> NSSize { folded ? NSSize(width: 260, height: 44) : NSSize(width: 380, height: 132) }
+
+    private func show(folded: Bool) {
+        // One that is there already stays on its display.
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let screen = (panel.isVisible ? panel.screen : nil) ?? NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+        let size = Self.size(folded: folded)
         if let frame = screen?.visibleFrame {
-            panel.setFrameOrigin(NSPoint(x: frame.maxX - panel.frame.width - 12, y: frame.maxY - panel.frame.height - 8))
+            panel.setFrame(NSRect(x: frame.maxX - size.width - 12, y: frame.maxY - size.height - 8, width: size.width, height: size.height), display: true)
         }
         panel.orderFrontRegardless()
     }
@@ -45,18 +52,38 @@ struct MeetingPromptView: View {
     var body: some View {
         Group {
             if let offer = watcher.offer {
-                card(offer)
+                if watcher.isFolded { line(offer) } else { card(offer) }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .padding(watcher.isFolded ? 4 : 8)
+    }
+
+    /// A question nobody answered, out of the way until it is clicked.
+    private func line(_ offer: MeetingWatcher.Offer) -> some View {
+        Button { watcher.unfold() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "person.2.wave.2").foregroundStyle(.white.opacity(0.85)).accessibilityHidden(true)
+                Text(offer.line).font(.callout.weight(.semibold)).lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.88), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .colorScheme(.dark)
+        .help("Show")
+        .accessibilityHint("Shows the question")
     }
 
     private func card(_ offer: MeetingWatcher.Offer) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: offer.kind == .upcoming ? "calendar" : "person.2.wave.2")
-                    .font(.title3)
+                    .font(.title2)
                     .foregroundStyle(.white.opacity(0.85))
                     .frame(width: 24)
                     .accessibilityHidden(true)
@@ -72,31 +99,34 @@ struct MeetingPromptView: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
-                if case .call = offer.kind {
-                    Button("Never for This App") { watcher.mute() }
+                if case .call(let app) = offer.kind {
+                    Button("Never for \(app)") { watcher.mute() }
                         .buttonStyle(.plain)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.6))
                 }
                 Spacer()
-                Button(isEnded(offer) ? "Keep Recording" : "Not Now") { watcher.dismiss() }
+                Button(offer.answers.no) { watcher.dismiss() }
                     .buttonStyle(.bordered)
-                Button(isEnded(offer) ? "Stop Meeting" : "Record") { watcher.accept() }
+                Button(offer.answers.yes) { watcher.accept() }
                     .buttonStyle(.borderedProminent)
-                    .tint(isEnded(offer) ? Theme.accent : Theme.recording)
+                    .tint(records(offer) ? Theme.recording : Theme.accent)
             }
             .controlSize(.regular)
         }
-        .padding(14)
-        .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+        .padding(16)
+        .background(.black.opacity(0.88), in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
         .foregroundStyle(.white)
         .colorScheme(.dark)
     }
 
-    private func isEnded(_ offer: MeetingWatcher.Offer) -> Bool {
-        if case .ended = offer.kind { return true }
-        return false
+    /// Whether yes begins a recording.
+    private func records(_ offer: MeetingWatcher.Offer) -> Bool {
+        switch offer.kind {
+        case .call, .upcoming, .next, .over: return true
+        case .ended, .silent, .started, .trouble, .quietCall: return false
+        }
     }
 }

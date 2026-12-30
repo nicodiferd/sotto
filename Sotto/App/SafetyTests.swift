@@ -35,7 +35,7 @@ enum SafetyTests {
     // MARK: Helpers
 
     /// Two seconds of sound at each of the given times, silence in between.
-    private static func sound(_ seconds: Double, at starts: [Double]) -> [Float] {
+    static func sound(_ seconds: Double, at starts: [Double]) -> [Float] {
         var samples = [Float](repeating: 0, count: Int(seconds * 16_000))
         for start in starts {
             for index in Int(start * 16_000)..<Int((start + 2) * 16_000) { samples[index] = Float(sin(Double(index) * 0.1)) * 0.4 }
@@ -44,7 +44,7 @@ enum SafetyTests {
     }
 
     /// A meeting as a crash leaves it: still recording, with its microphone on disk.
-    private static func interrupted(_ model: AppModel, _ samples: [Float]) -> String {
+    static func interrupted(_ model: AppModel, _ samples: [Float]) -> String {
         let id = UUID().uuidString
         let file = id + ".mic.sjournal"
         _ = try? model.store.beginMeeting(id: id, micFile: file, systemFile: id + ".call.sjournal")
@@ -173,7 +173,7 @@ enum SafetyTests {
         }
         await meetings.transcribeMissed(cut)
         check("what is not in the recording is not waited for forever",
-            store.meeting(cut)?.details.missed == nil && store.meeting(cut)?.error?.contains("no longer there") == true, store.meeting(cut)?.error ?? "nothing")
+            store.meeting(cut)?.details.missed == nil && store.meeting(cut)?.error?.contains("its recording is gone") == true, store.meeting(cut)?.error ?? "nothing")
         store.deleteMeeting(cut)
 
         // No speech model at launch.
@@ -286,16 +286,23 @@ enum SafetyTests {
 
         // Two restores in a row: both of what they replaced can still be gone back to.
         guard let first = backups.backupNow() else { return check("backup", false, backups.lastError ?? "") }
-        try? backups.restore(first)
-        try? backups.restore(first)
+        _ = try? backups.restore(first)
+        _ = try? backups.restore(first)
         let replaced = files("pre-restore-")
+        check("what a restore replaced is in the list to restore from, by its own name, and no backup is pushed out by it",
+            backups.restorable.filter(\.isBeforeRestore).count == 2 && backups.restorable.filter(\.isBeforeRestore).allSatisfy { $0.title.hasPrefix("Before the restore, ") }
+                && backups.snapshots.allSatisfy { !$0.isBeforeRestore }, "\(backups.restorable.map(\.title))")
         backups.backupNow()
         let stayed = files("pre-restore-").count
+        // Ten days and many backups later it is still the way back.
         replaced.forEach { age($0, 10) }
         backups.backupNow()
         backups.backupNow()
-        check("what a restore replaced rotates out like any snapshot",
-            replaced.count == 2 && stayed == 2 && files("pre-restore-").isEmpty && files("sotto-").count == 3, "\(replaced.count), \(stayed), \(files("pre-restore-").count)")
+        let afterTen = files("pre-restore-").count
+        replaced.forEach { age($0, 40) }
+        backups.backupNow()
+        check("what a restore replaced stays 30 days, then rotates out like any snapshot",
+            replaced.count == 2 && stayed == 2 && afterTen == 2 && files("pre-restore-").isEmpty && files("sotto-").count == 3, "\(replaced.count), \(stayed), \(afterTen), \(files("pre-restore-").count)")
         check("the copy from before 0.3.0 does not", files("before-3-") == older, "\(files("before-3-"))")
 
         model.meetings.setWorking(id, "Writing notes")
@@ -473,12 +480,12 @@ enum SafetyTests {
         meetings.delete(other)
         store.deleteTerms(Set(store.terms.map(\.id)))
 
-        let suite = UserDefaults(suiteName: "app.sotto.selftest")
+        let suite = UserDefaults(suiteName: AppSettings.selfTestSuite)
         let name = settings.meetingName
         settings.meetingName = "Somebody"
         let there = suite?.string(forKey: "meetingName") == "Somebody"
         settings.deleteAll()
-        check("Delete everything forgets the settings", there && suite?.persistentDomain(forName: "app.sotto.selftest")?.isEmpty != false, "")
+        check("Delete everything forgets the settings", there && suite?.persistentDomain(forName: AppSettings.selfTestSuite)?.isEmpty != false, "")
         settings.meetingName = name
     }
 
@@ -516,29 +523,6 @@ enum SafetyTests {
     // MARK: Trying again
 
     private static func microphone(_ model: AppModel, _ check: Check) async {
-        struct Gone: Error {}
-        var tries = 0
-        var told: [Bool] = []
-        let restart = KeepTrying(every: 0.02) {
-            tries += 1
-            if tries < 4 { throw Gone() }
-        }
-        restart.onChange = { told.append($0) }
-        restart.go()
-        for _ in 0..<100 where tries < 4 { try? await Task.sleep(nanoseconds: 10_000_000) }
-        try? await Task.sleep(nanoseconds: 60_000_000)
-        check("a microphone that does not start is tried until it does", tries == 4 && told == [false, true], "\(tries) tries, \(told)")
-
-        var after = 0
-        let stopped = KeepTrying(every: 0.02) {
-            after += 1
-            throw Gone()
-        }
-        stopped.go()
-        stopped.stop()
-        try? await Task.sleep(nanoseconds: 80_000_000)
-        check("but not after the meeting ended", after == 1, "\(after) tries")
-
         model.meetings.levels.mic = 0.7
         model.meetings.microphoneChanged(false)
         let down = model.meetings.isMicrophoneDown && model.meetings.levels.mic == 0

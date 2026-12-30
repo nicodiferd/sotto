@@ -43,16 +43,20 @@ struct AskEvidence {
     var isEmpty: Bool { lines.isEmpty }
     func line(_ number: Int) -> Line? { lines.first { $0.number == number } }
 
-    static let sections: Set<String> = ["summary", "decisions", "action items", "open questions"]
+    static let sections: Set<String> = MeetingKind.headings.union(["summary", "decisions", "action items", "open questions"])
 
     /// About two thousand tokens with the instructions. With more the small model
     /// starts to drop the line numbers, and takes longer.
     static let wordLimit = 900
 
     static func find(
-        _ asked: MeetingQuestion, in core: SearchCore, finding: Finding = .related, base: SearchFilter = SearchFilter()
+        _ asked: MeetingQuestion, in core: SearchCore, finding: Finding = .related, base: SearchFilter = SearchFilter(), doubts: [String: Set<String>] = [:]
     ) -> AskEvidence {
         var evidence = AskEvidence()
+        // A task of the notes that the transcript does not bear out proves nothing. What was said about it is still here.
+        func isDoubted(_ line: SearchCore.RankedLine) -> Bool {
+            line.hit.field == .note && doubts[String(line.hit.item.dropFirst(2))]?.contains(line.text.trimmingCharacters(in: .whitespaces)) == true
+        }
         var question = asked
         guard !question.isEmpty else { return evidence }
         // No meeting in "March": then March is what the question is about.
@@ -89,7 +93,7 @@ struct AskEvidence {
 
         var everyone = filter
         everyone.person = nil
-        var ranked = core.rank(wanted, filter: everyone, limit: 400)
+        var ranked = core.rank(wanted, filter: everyone, limit: 400).filter { !isDoubted($0) }
         // A title is no evidence, but it says what the whole meeting was about.
         let titled = ranked.filter { $0.hit.field == .title && $0.matched.contains { $0 < topicCount } }
         ranked.removeAll { $0.hit.field == .title || $0.hit.field == .people }
@@ -104,7 +108,7 @@ struct AskEvidence {
         var read: [String: [SearchCore.RankedLine]] = [:]
         func meeting(_ key: String) -> [SearchCore.RankedLine] {
             if let known = read[key] { return known }
-            read[key] = core.lines(of: key)
+            read[key] = core.lines(of: key).filter { !isDoubted($0) }
             return read[key]!
         }
 
@@ -116,7 +120,7 @@ struct AskEvidence {
             var anytime = asked
             anytime.topic += asked.withoutTime
             (anytime.from, anytime.to, anytime.time, anytime.isTimeLoose) = (nil, nil, nil, false)
-            var found = find(anytime, in: core, finding: finding, base: base)
+            var found = find(anytime, in: core, finding: finding, base: base, doubts: doubts)
             found.isTimeDropped = true
             return found
         }
@@ -172,7 +176,7 @@ struct AskEvidence {
             if evidence.closest.isEmpty, question.from != nil || question.to != nil {
                 var anytime = question
                 (anytime.from, anytime.to, anytime.isLatest) = (nil, nil, false)
-                evidence.closest = find(anytime, in: core, finding: finding, base: base).closest
+                evidence.closest = find(anytime, in: core, finding: finding, base: base, doubts: doubts).closest
             }
             return evidence
         }

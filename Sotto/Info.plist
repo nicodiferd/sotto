@@ -27,12 +27,14 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Sotto pauses Spotify or Music while you dictate and resumes it when you stop talking.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Sotto records the other side of a call only while a meeting you started is running, and transcribes it on this Mac.</string>
+	<string>Sotto listens to what this Mac plays only while a meeting or captions you started are running, and turns it into text on this Mac.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Sotto reads your calendar on this Mac to fill in a meeting's title and attendees, and to offer recording when one is about to start.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Sotto records your voice only while you dictate or while a meeting you started is running, and transcribes it on this Mac.</string>
+	<string>Sotto uses your microphone only while you dictate, or while a meeting or captions you started are running, and turns it into text on this Mac.</string>
+	<key>SottoKnowsOthers</key>
+	<true/>
 </dict>
 </plist>

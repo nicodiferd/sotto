@@ -139,7 +139,7 @@ enum PracticeMeeting {
             $0.createdAt = Date().addingTimeInterval(-3 * 3_600)
             $0.duration = 86
             $0.status = .done
-            $0.error = "Part of this meeting could not be transcribed. Its recording is kept so you can try again."
+            $0.error = "Part of this meeting was not transcribed."
             $0.details.title = "Shed roof"
             $0.details.autoTitle = false
             $0.details.people = ["Ilse", "Bram"]
@@ -150,6 +150,7 @@ enum PracticeMeeting {
                 ])
             }
             $0.details.unsure = unsure
+            $0.details.unclear = [.init(track: MeetingSegment.Track.mic.rawValue, start: 40, end: 80)]
             $0.details.missed = [.init(track: MeetingSegment.Track.system.rawValue, start: shed[missedLine][0].start, end: shed[missedLine][0].end)]
         }
         tries = 0
